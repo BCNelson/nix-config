@@ -1,15 +1,15 @@
-# The M3 acceptance target (DESIGN.md, "Example 1"): the daily flake bump in
-# .forgejo/workflows/update.yml failed check-hosts, so an agent tries to fix it.
+# The acceptance target (DESIGN.md, "Example 1"): the daily flake bump in
+# .forgejo/workflows/update.yml failed check-hosts, so an agent fixes it,
+# foreman re-runs the gate itself, opens a PR, and either auto-merges a
+# low-risk fix or asks for approval.
 #
-# Branches are plain `if:` steps. A skipped step skips its dependents unless
-# they have their own `if:` (GitHub Actions semantics), which is how
-# `wait_live` joins the auto-merge and approved-merge paths.
+# Trigger from CI with an API token scoped to `workflow:flake-bump-fix:trigger`:
+#   curl -fsS -H "Authorization: Bearer $TOKEN" -d '{"input": {...}}' \
+#     https://foreman.h.b.nel.family/api/v1/workflows/flake-bump-fix/trigger
 name: flake-bump-fix
 description: Fix a failed daily flake.lock bump and land it (auto-merge if low risk).
 
 triggers:
-  # The `if: failure()` step in update.yml POSTs here with an API token scoped
-  # to exactly `workflow:flake-bump-fix:trigger`.
   - webhook: {auth: token}
   - manual: {}
 
@@ -18,14 +18,12 @@ inputs:
   properties:
     run_url: {type: string}
     sha: {type: string}
-    failed_hosts: {type: array, items: {type: string}}
     log_tail: {type: string}
 
 concurrency: {key: "'nix-config'", max: 1}
-# A second failure while a fix is still open is fed into the live run.
+# A second failure while a fix is still open is delivered to the live run.
 singleton: {key: "'flake-bump-fix'", on_conflict: signal}
 environment: nix-config
-connections: [forgejo-bot]
 
 steps:
   - id: checkout
@@ -38,25 +36,26 @@ steps:
   - id: reproduce
     kind: shell.run
     needs: [checkout]
-    timeout: 30m
+    timeout: 45m
     with:
-      cmd: nix flake update && CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh
+      cmd: cd repo && nix flake update && CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh
       allow_failure: true
-      parse: {failed_hosts: "file:failed-hosts.txt", log: "tail:400"}
+      parse: {log: "tail:300"}
 
   - id: transient
     kind: notify.ntfy
     needs: [reproduce]
     if: "steps.reproduce.output.exit_code == 0"
-    with: {message: "flake bump failure did not reproduce: {{ input.run_url }}"}
+    with: {title: "flake bump", message: "The bump failure did not reproduce; nothing to fix."}
 
   - id: triage
     kind: llm.classify
     needs: [reproduce]
     if: "steps.reproduce.output.exit_code != 0"
     with:
-      provider: [ollama/qwen3, anthropic/claude-haiku-5-5]
+      provider: [ollama/qwen3.5:9b, proxy/gpt-5.4]
       labels: [option_renamed, package_removed, upstream_build_break, input_api_change, hash_mismatch, unknown]
+      instructions: Classify why this NixOS flake evaluation failed.
       input: "{{ steps.reproduce.output.log }}"
 
   - id: fix
@@ -66,17 +65,25 @@ steps:
     retry: {max_attempts: 2, backoff: 1m}   # a retry resumes the same session
     with:
       driver: claude
+      cwd: repo
+      trust: repo                            # our repo: AGENTS.md, skills and the guard hook apply
       session_key: "flake-fix/{{ run.date }}"
       permission_mode: acceptEdits
       budget_usd: 5
-      trust: repo
-      toolset: [foreman, nixos-search, "nixcfg:read"]
       prompt: |
-        The daily flake bump fails to evaluate on {{ steps.reproduce.output.failed_hosts | join(", ") }}.
-        Category guess: {{ steps.triage.output.label }}. The log tail is below.
-        Fix it following AGENTS.md. Prefer option renames, overlays/bumps, or a
+        The daily flake bump (nix flake update) fails to evaluate.
+        Category guess: {{ steps.triage.output.label }}.
+        Fix it following AGENTS.md: prefer option renames, overlays/bumps or a
         nixpkgs patch; pin an input back only as a last resort. Never touch
-        sensitive.nix or secrets. Done means check-hosts.sh passes for ALL hosts.
+        sensitive.nix or secrets. Done means `CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh`
+        passes. Do not commit; foreman commits and opens the PR.
+        {% if feedback.fix and feedback.fix.from == 'verify' %}
+        Your previous attempt still fails check-hosts:
+        {{ feedback.fix.error.data.tail }}
+        {% elif feedback.fix %}
+        The reviewer asked for changes: {{ feedback.fix.output.note }}
+        {% endif %}
+        Log tail:
         {{ steps.reproduce.output.log }}
       output_schema:
         type: object
@@ -86,60 +93,83 @@ steps:
           fix_kind: {enum: [option_rename, bump, patch, pin_input, other]}
           files: {type: array, items: {type: string}}
           confidence: {enum: [low, med, high]}
-          followups: {type: array, items: {type: string}}
 
-  # Don't take the agent's word for it: re-run the gate. On failure the log
-  # goes back into the same session, up to three times.
+  # Don't take the agent's word for it: re-run the gate; on failure go back
+  # to `fix` (same agent session, with this log as feedback), up to 3 times.
   - id: verify
     kind: shell.run
     needs: [fix]
-    timeout: 30m
+    timeout: 45m
+    loop_back: {to: fix, max_iters: 3}
+    with: {cmd: "cd repo && CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh"}
+
+  - id: push
+    kind: git.commit_push
+    needs: [verify]
     with:
-      cmd: CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh
-      on_failure: {loop_back: fix, max_iters: 3, feed: log}
+      message: "fix(flake): {{ steps.fix.output.output.root_cause | truncate(60) }}"
 
   - id: pr
     kind: forge.open_pr
-    needs: [verify]
+    needs: [push]
     with:
-      title: "fix(flake): {{ steps.fix.output.root_cause | truncate(60) }}"
-      body_template: pr-body.md.j2
+      repo: bcnelson/nix-config
+      head: "{{ steps.push.output.branch }}"
+      base: main
+      title: "fix(flake): {{ steps.fix.output.output.root_cause | truncate(60) }}"
+      body: |
+        Automated fix for the failed daily flake bump ({{ input.run_url | default("manual run") }}).
+
+        **Root cause:** {{ steps.fix.output.output.root_cause }}
+        **Kind:** {{ steps.fix.output.output.fix_kind }} · **confidence:** {{ steps.fix.output.output.confidence }}
+        **Agent cost:** ${{ steps.fix.output.cost_usd }}
+
+        check-hosts passed in foreman: {{ run.url }}
 
   - id: auto_merge
     kind: forge.merge_pr
     needs: [pr]
     if: >-
-      steps.fix.output.confidence == 'high'
+      steps.fix.output.output.confidence == 'high'
       && steps.pr.output.files.all(f, f == 'flake.lock' || f.startsWith('overlays/bumps/') || f.startsWith('patches/'))
       && steps.pr.output.lines_changed < 200
-      && steps.fix.output.fix_kind != 'pin_input'
-    with: {pr: "{{ steps.pr.output.number }}", notify_after: [ntfy, matrix]}
+      && steps.fix.output.output.fix_kind != 'pin_input'
+    with: {repo: bcnelson/nix-config, pr: "{{ steps.pr.output.number }}"}
 
   - id: approve
     kind: wait.approval
-    needs: [pr]
+    needs: [auto_merge]
     if: "steps.auto_merge.status == 'skipped'"
+    loop_back: {to: fix, max_iters: 2, when: "steps.approve.output.action == 'revise'"}
     with:
-      notify: [ntfy, matrix]
-      form: {action: [merge, close, revise], note: text}
+      title: "Merge the flake fix? PR #{{ steps.pr.output.number }}"
+      message: "{{ steps.fix.output.output.root_cause }} ({{ steps.pr.output.url }})"
+      form: {action: [merge, revise, close]}
       timeout: 72h
       step_up: true
-      on_action: {revise: {loop_back: fix, feed: note}}
 
   - id: approved_merge
     kind: forge.merge_pr
     needs: [approve]
     if: "steps.approve.output.action == 'merge'"
-    with: {pr: "{{ steps.pr.output.number }}"}
+    with: {repo: bcnelson/nix-config, pr: "{{ steps.pr.output.number }}"}
 
   - id: wait_live
     kind: nixcfg.wait
     needs: [auto_merge, approved_merge]
     if: "steps.auto_merge.status == 'completed' || steps.approved_merge.status == 'completed'"
     timeout: 3h
-    with: {sha: "{{ steps.pr.output.merge_sha }}", until: live}
+    with: {sha: "{{ steps.pr.output.head }}", until: ci_passed}
+
+  - id: done
+    kind: notify.ntfy
+    needs: [wait_live]
+    with:
+      title: "flake fix landed"
+      message: "PR #{{ steps.pr.output.number }}: {{ steps.fix.output.output.root_cause }}"
+      click: "{{ steps.pr.output.url }}"
 
 on_failure:
   - id: gave_up
     kind: notify.ntfy
-    with: {message: "flake-bump-fix gave up: {{ run.url }}"}
+    with: {title: "flake-bump-fix gave up", message: "{{ run.url }}", click: "{{ run.url }}"}

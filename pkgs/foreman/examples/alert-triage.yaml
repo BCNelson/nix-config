@@ -1,0 +1,38 @@
+# Grafana alert triage (DESIGN.md, "Example 4"): debounce a flapping alert,
+# let a read-only agent investigate, post findings, and let a human decide
+# whether to escalate.
+name: alert-triage
+description: Investigate a Grafana alert read-only and report findings.
+triggers:
+  - webhook: {auth: token, filter: "input.status == 'firing'"}
+debounce: {key: "string(input.commonLabels.alertname) + '/' + string(input.commonLabels.instance)", window: 5m}
+environment: nix-config
+steps:
+  - id: seen
+    kind: kv.get
+    with: {key: "{{ input.groupKey }}"}
+  - id: investigate
+    kind: agent.run
+    needs: [seen]
+    if: "!steps.seen.output.found"
+    timeout: 20m
+    with:
+      permission_mode: plan
+      trust: repo
+      budget_usd: 1
+      prompt: |
+        A Grafana alert is firing: {{ input.commonLabels | tojson }}
+        Annotations: {{ input.commonAnnotations | tojson }}
+        Investigate read-only (do not change anything) and summarise the likely cause
+        and the fix you would propose.
+  - id: remember
+    kind: kv.set
+    needs: [investigate]
+    with: {key: "{{ input.groupKey }}", value: "{{ run.id }}"}
+  - id: tell
+    kind: notify.ntfy
+    needs: [investigate]
+    with:
+      title: "alert: {{ input.commonLabels.alertname }}"
+      message: "{{ steps.investigate.output.result | truncate(1500) }}"
+      click: "{{ run.url }}"

@@ -3,6 +3,9 @@ resolver = "3"
 members = [
   "crates/foreman-core",
   "crates/foreman-store",
+  "crates/foreman-engine",
+  "crates/foreman-worker",
+  "crates/foreman-sdk",
   "crates/foreman",
 ]
 
@@ -18,6 +21,8 @@ publish = false
 [workspace.dependencies]
 foreman-core = { path = "crates/foreman-core" }
 foreman-store = { path = "crates/foreman-store" }
+foreman-engine = { path = "crates/foreman-engine" }
+foreman-worker = { path = "crates/foreman-worker" }
 
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
 axum = "0.8"
@@ -30,6 +35,24 @@ schemars = "1"
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
 humantime = "2"
 sha2 = "0.11"
+cel = { version = "0.16", features = ["json"] }
+minijinja = { version = "3", features = ["json", "builtins", "fuel", "loop_controls", "serde"] }
+croner = "5"
+chrono-tz = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream", "query", "form"] }
+rand = "0.9"
+futures = "0.3"
+tokio-util = "0.7"
+genai = "0.7"
+base64 = "0.22"
+rmcp = { version = "3", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+axum-extra = { version = "0.12", features = ["cookie", "typed-header"] }
+hmac = "0.13"
+subtle = "2"
+time = "0.3"
 hex = "0.4"
 
 clap = { version = "4", features = ["derive", "env"] }

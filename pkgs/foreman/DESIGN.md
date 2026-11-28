@@ -547,3 +547,45 @@ Scope: single user, SSO-gated, with roles but no tenant isolation in the schema.
 - `nix build .#foreman-test` (VM test). The key cases: a worker killed mid-step leads to lease expiry, reclaim and a resumed agent session; an approval wait frees the slot and resumes on resolve; cron dedup; concurrency key limits.
 - `just check-host romeo-2` / `whiskey-1`, then `nixcfg preseed romeo-2`, commit with a pathspec, push, and `nixcfg wait <sha> --until live`.
 - End to end on romeo: log in through Authentik, trigger a sample "review this repo" workflow, watch the live log, approve a tool call from ntfy, and confirm the branch lands on Forgejo.
+
+## Implementation notes (as built)
+
+Where the implementation deliberately differs from the plan above:
+
+- **Name and paths.** The project is `foreman` (crates `foreman-*`); the
+  run-scoped agent gateway is `/agent-mcp/<run>` (not `/mcp/run/<run>`), so
+  it can't collide with `/mcp`.
+- **Worker protocol.** Workers talk to Postgres directly (claim with
+  `SKIP LOCKED`, heartbeat the lease, write an outcome onto the task) instead
+  of an HTTP long-poll protocol: every worker runs on a host with the
+  database, and it removes a whole layer. Remote workers can still be added
+  behind the same task table later.
+- **Outcomes, not state.** Workers never touch steps; the engine applies
+  outcomes (retries, loop-backs, failure handling, completion) in one
+  transaction per run. Steps carry a `generation` so a late outcome from
+  before a loop-back can never land on the reset step.
+- **Containers.** The Podman backend shells out to `podman run --userns=keep-id`
+  rather than using bollard; images are Nix `dockerTools` archives loaded on
+  first use. The worker unit drops the /proc- and /sys-masking systemd
+  hardening when Podman is enabled (crun needs them unmasked); the slice,
+  ProtectSystem and the containers do the confining.
+- **Workflow shape.** Kind-specific arguments live under `with:`; branches
+  are `if:` steps with GitHub-Actions-style skip propagation; loop-backs are
+  a step field (`loop_back: {to, max_iters, when}`) rather than a
+  `with.on_failure` key.
+- **Templates** use minijinja's SemiStrict mode: a typo fails the step, but
+  `{% if feedback.fix %}` can test optional values.
+- **UI.** Server-rendered HTML with one inline script (the live log over
+  SSE) instead of a SvelteKit SPA. No build toolchain, nothing to embed.
+- **OIDC.** Hand-rolled authorization code + PKCE (the ID token arrives over
+  the TLS back-channel, per OIDC Core 3.1.3.7); machine JWTs are verified
+  against the issuer's JWKS with `jsonwebtoken`. Sessions live in Postgres.
+- **SDK durability.** `ctx.sleep` / `wait_for_event` / `wait_run` suspend
+  the task (it goes back to the queue with `available_at` and the slot is
+  freed) and the body re-runs from the top later; `checkpoint`s make that
+  cheap. No determinism rule, as planned.
+- **Not built yet:** tool approval policies inside agent sessions
+  (`--permission-prompt-tool` bridged to approvals), proxied remote MCP
+  servers with connection auth, OpenBao secret references, egress
+  allowlists, the systemd-run and microVM backends, prepared-environment
+  snapshots and warm pools, `agent.best_of_n`, `poll` triggers.

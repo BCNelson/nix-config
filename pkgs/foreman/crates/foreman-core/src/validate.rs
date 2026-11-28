@@ -9,6 +9,7 @@ use std::fmt;
 use petgraph::algo::toposort;
 use petgraph::graphmap::DiGraphMap;
 
+use crate::expr::{check_template, compile_cel};
 use crate::{Step, Trigger, Workflow};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +61,25 @@ fn is_kind(s: &str) -> bool {
     !name.is_empty() && name.split('.').all(is_ident)
 }
 
+fn check_cel(errs: &mut Errors, path: String, expr: &str) {
+    if let Err(e) = compile_cel(expr) {
+        errs.push(path, e.to_string());
+    }
+}
+
+fn check_templates(errs: &mut Errors, path: &str, v: &serde_json::Value) {
+    match v {
+        serde_json::Value::String(s) if s.contains("{{") || s.contains("{%") => {
+            if let Err(e) = check_template(s) {
+                errs.push(path, e.to_string());
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().enumerate().for_each(|(i, x)| check_templates(errs, &format!("{path}[{i}]"), x)),
+        serde_json::Value::Object(m) => m.iter().for_each(|(k, x)| check_templates(errs, &format!("{path}.{k}"), x)),
+        _ => {}
+    }
+}
+
 fn check_duration(errs: &mut Errors, path: String, value: &str) {
     match humantime::parse_duration(value) {
         Ok(d) if d.is_zero() => errs.push(path, "duration must be greater than zero"),
@@ -90,10 +110,27 @@ pub fn validate(wf: &Workflow) -> Result<(), Vec<ValidationError>> {
         }
     }
 
-    if let Some(c) = &wf.concurrency
-        && c.max == 0
-    {
-        errs.push("concurrency.max", "must be at least 1");
+    for (i, t) in wf.triggers.iter().enumerate() {
+        if let Trigger::Webhook { filter: Some(f), .. } | Trigger::Event { filter: Some(f), .. } = t {
+            check_cel(&mut errs, format!("triggers[{i}].filter"), f);
+        }
+        if let Trigger::Cron { schedule, .. } = t
+            && let Err(e) = crate::schedule::parse_cron(schedule)
+        {
+            errs.push(format!("triggers[{i}].cron.schedule"), format!("invalid cron `{schedule}`: {e}"));
+        }
+    }
+    if let Some(c) = &wf.concurrency {
+        if c.max == 0 {
+            errs.push("concurrency.max", "must be at least 1");
+        }
+        check_cel(&mut errs, "concurrency.key".into(), &c.key);
+    }
+    if let Some(s) = &wf.singleton {
+        check_cel(&mut errs, "singleton.key".into(), &s.key);
+    }
+    if let Some(d) = &wf.debounce {
+        check_cel(&mut errs, "debounce.key".into(), &d.key);
     }
     if let Some(d) = &wf.debounce {
         check_duration(&mut errs, "debounce.window".into(), &d.window);
@@ -148,6 +185,24 @@ fn check_section(errs: &mut Errors, section: &str, steps: &[Step]) {
             }
         }
 
+        if let Some(c) = &step.condition {
+            check_cel(errs, format!("{at}.if"), c);
+        }
+        for (k, v) in &step.with {
+            check_templates(errs, &format!("{at}.with.{k}"), v);
+        }
+        if let Some(lb) = &step.loop_back {
+            if lb.max_iters == 0 {
+                errs.push(format!("{at}.loop_back.max_iters"), "must be at least 1");
+            }
+            if let Some(w) = &lb.when {
+                check_cel(errs, format!("{at}.loop_back.when"), w);
+            }
+            if !ancestors(steps, &step.id).contains(lb.to.as_str()) {
+                errs.push(format!("{at}.loop_back.to"), format!("`{}` is not an ancestor of `{}`", lb.to, step.id));
+            }
+        }
+
         graph.add_node(step.id.as_str());
         let mut needs_seen = HashSet::new();
         for dep in &step.needs {
@@ -166,6 +221,21 @@ fn check_section(errs: &mut Errors, section: &str, steps: &[Step]) {
     if let Err(cycle) = toposort(&graph, None) {
         errs.push(section, format!("dependency cycle through step `{}`", cycle.node_id()));
     }
+}
+
+/// Every step `id` transitively needs (not including itself).
+fn ancestors<'a>(steps: &'a [Step], id: &str) -> HashSet<&'a str> {
+    let by_id: HashMap<&str, &Step> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut out = HashSet::new();
+    let mut stack: Vec<&str> = by_id.get(id).map(|s| s.needs.iter().map(String::as_str).collect()).unwrap_or_default();
+    while let Some(cur) = stack.pop() {
+        if let Some(s) = by_id.get(cur)
+            && out.insert(s.id.as_str())
+        {
+            stack.extend(s.needs.iter().map(String::as_str));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -239,6 +309,31 @@ steps:
         )
         .unwrap_err();
         assert!(errs.iter().any(|e| e.contains("unknown step `a` in on_failure")), "{errs:?}");
+    }
+
+    #[test]
+    fn checks_expressions_and_loop_back() {
+        let errs = load(
+            r#"
+name: e
+triggers: [{cron: {schedule: "not cron"}}]
+steps:
+  - {id: a, kind: x.y, if: "input.n >", with: {p: "{{ broken"}}
+  - {id: b, kind: x.y, needs: [a], loop_back: {to: c}}
+  - {id: c, kind: x.y}
+"#,
+        )
+        .unwrap_err()
+        .join("\n");
+        for want in ["invalid cron", "steps[a].if", "steps[a].with.p", "not an ancestor"] {
+            assert!(errs.contains(want), "missing `{want}` in:\n{errs}");
+        }
+    }
+
+    #[test]
+    fn descendants_follow_needs() {
+        let wf = load("name: d\nsteps:\n  - {id: a, kind: x.y}\n  - {id: b, kind: x.y, needs: [a]}\n  - {id: c, kind: x.y, needs: [b]}\n  - {id: z, kind: x.y}\n").unwrap();
+        assert_eq!(wf.descendants("a"), ["a", "b", "c"]);
     }
 
     #[test]

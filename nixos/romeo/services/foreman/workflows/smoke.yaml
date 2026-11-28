@@ -1,0 +1,34 @@
+# Live smoke test for foreman on romeo: host shell, a rootless container,
+# the local LLM (with the ChatGPT proxy as fallback), and templating between
+# steps. Trigger it from the UI, `foreman trigger foreman-smoke`, or the API.
+name: foreman-smoke
+description: Smoke test - shell, container, local LLM and templating.
+triggers:
+  - manual: {}
+steps:
+  - id: host
+    kind: shell.run
+    timeout: 2m
+    with: {cmd: "echo \"$(uname -n) $(nix --version)\""}
+  - id: container
+    kind: shell.run
+    timeout: 5m
+    with: {environment: box, cmd: "test -f /run/.containerenv && echo container-ok"}
+  - id: classify
+    kind: llm.classify
+    timeout: 5m
+    retry: {max_attempts: 2, backoff: 10s}
+    with:
+      provider: [ollama/qwen3.5:4b, proxy/gpt-5.4]
+      labels: [option_renamed, package_removed, hash_mismatch, unknown]
+      instructions: Classify why this NixOS evaluation failed.
+      input: "error: The option `services.foo.enable' has been renamed to `services.bar.enable'."
+  - id: summary
+    kind: transform
+    needs: [host, container, classify]
+    with:
+      value:
+        host: "{{ steps.host.output.stdout }}"
+        container: "{{ steps.container.output.stdout }}"
+        label: "{{ steps.classify.output.label }}"
+        model: "{{ steps.classify.output.model }}"

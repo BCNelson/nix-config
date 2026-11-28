@@ -1,0 +1,42 @@
+# Deterministic, no LLM (DESIGN.md, "Example 3"): when nixpkgs catches up,
+# overlays/bumps/<attr>.nix warns that it is obsolete; delete those files
+# and open one PR.
+name: obsolete-bumps
+description: Remove overlays/bumps files that nixpkgs has caught up with.
+triggers:
+  - cron: {schedule: "0 30 10 * * *"}
+  - manual: {}
+singleton: {key: "'obsolete-bumps'"}
+environment: nix-config
+steps:
+  - id: checkout
+    kind: git.checkout
+    with: {repo: bcnelson/nix-config, ref: main, branch: "foreman/obsolete-bumps-{{ run.date }}"}
+  - id: find
+    kind: shell.run
+    needs: [checkout]
+    timeout: 30m
+    with:
+      cmd: |
+        cd repo
+        nix eval .#nixosConfigurations.romeo-2.config.system.build.toplevel.drvPath 2>&1 >/dev/null \
+          | grep -o 'overlays/bumps/[A-Za-z0-9_-]*\.nix is obsolete' | cut -d' ' -f1 | sort -u > ../obsolete.txt || true
+      parse: {files: "lines:obsolete.txt"}
+  - id: remove
+    kind: shell.run
+    needs: [find]
+    if: "size(steps.find.output.files) > 0"
+    with:
+      cmd: "cd repo && git rm -q {{ steps.find.output.files | join(' ') }} && CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh"
+  - id: push
+    kind: git.commit_push
+    needs: [remove]
+    with: {message: "chore(overlays): drop bumps nixpkgs caught up with"}
+  - id: pr
+    kind: forge.open_pr
+    needs: [push]
+    with:
+      repo: bcnelson/nix-config
+      head: "{{ steps.push.output.branch }}"
+      title: "chore(overlays): drop obsolete bumps"
+      body: "Removed: {{ steps.find.output.files | join(', ') }}"

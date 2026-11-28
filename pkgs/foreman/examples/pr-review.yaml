@@ -1,0 +1,55 @@
+# Review agent on Forgejo pull requests (DESIGN.md, "Example 5"). Pushes to
+# the same PR within 2 minutes are debounced into one run, and a newer run
+# for the same PR cancels the stale one. Forks run untrusted (--bare).
+name: pr-review
+description: Review pull requests with an agent and keep one living status comment.
+triggers:
+  - webhook: {auth: hmac_forgejo, filter: "input.event == 'pull_request' && input.payload.action in ['opened', 'synchronized', 'reopened']"}
+debounce: {key: "string(input.payload.repository.full_name) + '#' + string(input.payload.number)", window: 2m}
+concurrency: {key: "string(input.payload.repository.full_name) + '#' + string(input.payload.number)", strategy: cancel_in_progress}
+environment: base
+steps:
+  - id: status
+    kind: forge.comment
+    with:
+      repo: "{{ input.payload.repository.full_name }}"
+      issue: "{{ input.payload.number }}"
+      key: review
+      body: "foreman is reviewing this PR… ({{ run.url }})"
+  - id: checkout
+    kind: git.checkout
+    with:
+      repo: "{{ input.payload.repository.full_name }}"
+      ref: "{{ input.payload.pull_request.base.ref }}"
+      branch: "{{ input.payload.pull_request.head.ref }}"
+  - id: review
+    kind: agent.run
+    needs: [checkout]
+    timeout: 30m
+    with:
+      cwd: repo
+      permission_mode: plan
+      trust: untrusted
+      budget_usd: 2
+      prompt: |
+        Review the changes on this branch against {{ input.payload.pull_request.base.ref }}
+        (git diff origin/{{ input.payload.pull_request.base.ref }}...HEAD). Report real bugs only.
+      output_schema:
+        type: object
+        required: [verdict, issues]
+        properties:
+          verdict: {enum: [approve, comment, request_changes]}
+          issues: {type: array, items: {type: object}}
+  - id: report
+    kind: forge.comment
+    needs: [review, status]
+    with:
+      repo: "{{ input.payload.repository.full_name }}"
+      issue: "{{ input.payload.number }}"
+      key: review
+      body: |
+        **foreman review: {{ steps.review.output.output.verdict }}**
+        {% for i in steps.review.output.output.issues %}
+        - {{ i | tojson }}
+        {% endfor %}
+        ({{ run.url }})

@@ -10,6 +10,9 @@
 //! validation arrives with the `StepKind` registry in M1, and CEL/minijinja
 //! syntax checks with the expression layer.
 
+mod builder;
+pub mod expr;
+pub mod schedule;
 mod validate;
 
 use std::collections::BTreeMap;
@@ -17,6 +20,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use builder::{StepBuilder, WorkflowBuilder};
 pub use validate::{ValidationError, validate};
 
 /// A workflow definition: a DAG of steps plus triggers and flow control.
@@ -177,6 +181,27 @@ pub struct Step {
     /// Worker tag to route to (Windmill-style trust zones). Defaults by kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// Re-enter an earlier step when this one fails (or when `when` holds):
+    /// the target and everything downstream of it go back to pending, and
+    /// this step's output/error is available to them as `feedback.<to>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_back: Option<LoopBack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopBack {
+    /// An ancestor of this step (through `needs`).
+    pub to: String,
+    #[serde(default = "three")]
+    pub max_iters: u32,
+    /// CEL over the usual context; default: this step failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+}
+
+fn three() -> u32 {
+    3
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -215,5 +240,34 @@ impl Workflow {
     /// Every step, main DAG first, then `on_failure`.
     pub fn all_steps(&self) -> impl Iterator<Item = &Step> {
         self.steps.iter().chain(self.on_failure.iter())
+    }
+
+    pub fn step(&self, id: &str) -> Option<&Step> {
+        self.all_steps().find(|s| s.id == id)
+    }
+
+    /// `id` and every step that (transitively) needs it, within its section.
+    pub fn descendants(&self, id: &str) -> Vec<String> {
+        let section = if self.steps.iter().any(|s| s.id == id) { &self.steps } else { &self.on_failure };
+        let mut out = vec![id.to_owned()];
+        let mut i = 0;
+        while i < out.len() {
+            let cur = out[i].clone();
+            for s in section {
+                if s.needs.contains(&cur) && !out.contains(&s.id) {
+                    out.push(s.id.clone());
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// Cron schedules declared in `triggers`, with their index.
+    pub fn crons(&self) -> impl Iterator<Item = (usize, &str, Option<&str>)> {
+        self.triggers.iter().enumerate().filter_map(|(i, t)| match t {
+            Trigger::Cron { schedule, timezone } => Some((i, schedule.as_str(), timezone.as_deref())),
+            _ => None,
+        })
     }
 }
