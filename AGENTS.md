@@ -81,7 +81,7 @@ always pass a real machine.
 
 1. A commit lands on `main`. **CI only runs if it touches a watched path**
    (`.forgejo/workflows/check.yml`, `on.push.paths`): `**.nix`, `**.age`,
-   `nixos/**/*.{yaml,yml,py,cjs}`, `flake.lock`, `.forgejo/scripts/**`,
+   `nixos/**/*.{yaml,yml,py,cjs,sh}`, `modules/**/*.py`, `flake.lock`, `.forgejo/scripts/**`,
    `check.yml` itself. Anything else -- including Go/Rust sources under `pkgs/`
    -- never deploys on its own; it rides along with the next watched change or
    the daily flake bump (`update.yml`, 09:00 UTC). `nixcfg explain` tells you.

@@ -23,6 +23,8 @@ on:
       - "nixos/**/*.py"
       - "nixos/**/*.cjs"
       - "nixos/**/*.sh"
+      # modules/ data files: the forgejoProvision reconciler (provision.py).
+      - "modules/**/*.py"
       - ".forgejo/workflows/check.yml"
       - ".forgejo/scripts/**"
       - "flake.lock"
@@ -37,6 +39,8 @@ on:
       - "nixos/**/*.py"
       - "nixos/**/*.cjs"
       - "nixos/**/*.sh"
+      # modules/ data files: the forgejoProvision reconciler (provision.py).
+      - "modules/**/*.py"
       - ".forgejo/workflows/check.yml"
       - ".forgejo/scripts/**"
       - "flake.lock"
