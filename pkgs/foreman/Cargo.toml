@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/foreman-core",
+  "crates/foreman-store",
+  "crates/foreman",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# sqlx 0.9 needs 1.94.
+rust-version = "1.94"
+license = "MIT"
+publish = false
+
+# Every shared dependency is pinned here; crates opt in with `workspace = true`.
+[workspace.dependencies]
+foreman-core = { path = "crates/foreman-core" }
+foreman-store = { path = "crates/foreman-store" }
+
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
+axum = "0.8"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "json", "uuid", "chrono"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-saphyr = "2"
+schemars = "1"
+petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
+humantime = "2"
+sha2 = "0.11"
+hex = "0.4"
+
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

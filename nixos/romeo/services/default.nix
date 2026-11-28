@@ -37,6 +37,7 @@ in {
     ./forgejo-runner.nix
     ./openbao.nix
     ./opengym.nix
+    ./foreman.nix
     ./trilium.nix
     ./peertube.nix
     ./factorio.nix

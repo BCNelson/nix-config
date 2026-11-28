@@ -13,6 +13,7 @@
   thinClient = import ./thinClient;
   thinClientBuilder = import ./thinClientBuilder;
   opengym = import ./opengym.nix;
+  foreman = import ./foreman.nix;
   checks = import ./checks;
   postgresqlLevel = import ./postgresqlLevel;
 }

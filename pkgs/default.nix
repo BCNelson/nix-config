@@ -23,6 +23,10 @@ pkgs: rec {
   spool-test = pkgs.callPackage ./spool/nixos-test.nix {
     inherit spool;
   };
+  foreman = pkgs.callPackage ./foreman { };
+  foreman-test = pkgs.callPackage ./foreman/nixos-test.nix {
+    inherit foreman;
+  };
   gamestream-agent = pkgs.callPackage ./gamestream-agent { };
   gamestream-agent-test = pkgs.callPackage ./gamestream-agent/nixos-test.nix {
     inherit gamestream-agent;

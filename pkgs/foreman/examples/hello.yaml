@@ -1,0 +1,14 @@
+# Smallest useful workflow: the M1 smoke test (a shell step in a sandbox).
+name: hello
+triggers:
+  - manual: {}
+  - cron: {schedule: "0 0 9 * * *"}
+steps:
+  - id: greet
+    kind: shell.run
+    timeout: 1m
+    with: {image: base, cmd: "echo hello from foreman"}
+  - id: tell_me
+    kind: notify.ntfy
+    needs: [greet]
+    with: {message: "{{ steps.greet.output.stdout }}"}

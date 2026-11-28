@@ -1,0 +1,145 @@
+# The M3 acceptance target (DESIGN.md, "Example 1"): the daily flake bump in
+# .forgejo/workflows/update.yml failed check-hosts, so an agent tries to fix it.
+#
+# Branches are plain `if:` steps. A skipped step skips its dependents unless
+# they have their own `if:` (GitHub Actions semantics), which is how
+# `wait_live` joins the auto-merge and approved-merge paths.
+name: flake-bump-fix
+description: Fix a failed daily flake.lock bump and land it (auto-merge if low risk).
+
+triggers:
+  # The `if: failure()` step in update.yml POSTs here with an API token scoped
+  # to exactly `workflow:flake-bump-fix:trigger`.
+  - webhook: {auth: token}
+  - manual: {}
+
+inputs:
+  type: object
+  properties:
+    run_url: {type: string}
+    sha: {type: string}
+    failed_hosts: {type: array, items: {type: string}}
+    log_tail: {type: string}
+
+concurrency: {key: "'nix-config'", max: 1}
+# A second failure while a fix is still open is fed into the live run.
+singleton: {key: "'flake-bump-fix'", on_conflict: signal}
+environment: nix-config
+connections: [forgejo-bot]
+
+steps:
+  - id: checkout
+    kind: git.checkout
+    with:
+      repo: bcnelson/nix-config
+      ref: main
+      branch: "foreman/flake-fix-{{ run.date }}"
+
+  - id: reproduce
+    kind: shell.run
+    needs: [checkout]
+    timeout: 30m
+    with:
+      cmd: nix flake update && CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh
+      allow_failure: true
+      parse: {failed_hosts: "file:failed-hosts.txt", log: "tail:400"}
+
+  - id: transient
+    kind: notify.ntfy
+    needs: [reproduce]
+    if: "steps.reproduce.output.exit_code == 0"
+    with: {message: "flake bump failure did not reproduce: {{ input.run_url }}"}
+
+  - id: triage
+    kind: llm.classify
+    needs: [reproduce]
+    if: "steps.reproduce.output.exit_code != 0"
+    with:
+      provider: [ollama/qwen3, anthropic/claude-haiku-5-5]
+      labels: [option_renamed, package_removed, upstream_build_break, input_api_change, hash_mismatch, unknown]
+      input: "{{ steps.reproduce.output.log }}"
+
+  - id: fix
+    kind: agent.run
+    needs: [triage]
+    timeout: 90m
+    retry: {max_attempts: 2, backoff: 1m}   # a retry resumes the same session
+    with:
+      driver: claude
+      session_key: "flake-fix/{{ run.date }}"
+      permission_mode: acceptEdits
+      budget_usd: 5
+      trust: repo
+      toolset: [foreman, nixos-search, "nixcfg:read"]
+      prompt: |
+        The daily flake bump fails to evaluate on {{ steps.reproduce.output.failed_hosts | join(", ") }}.
+        Category guess: {{ steps.triage.output.label }}. The log tail is below.
+        Fix it following AGENTS.md. Prefer option renames, overlays/bumps, or a
+        nixpkgs patch; pin an input back only as a last resort. Never touch
+        sensitive.nix or secrets. Done means check-hosts.sh passes for ALL hosts.
+        {{ steps.reproduce.output.log }}
+      output_schema:
+        type: object
+        required: [root_cause, fix_kind, files, confidence]
+        properties:
+          root_cause: {type: string}
+          fix_kind: {enum: [option_rename, bump, patch, pin_input, other]}
+          files: {type: array, items: {type: string}}
+          confidence: {enum: [low, med, high]}
+          followups: {type: array, items: {type: string}}
+
+  # Don't take the agent's word for it: re-run the gate. On failure the log
+  # goes back into the same session, up to three times.
+  - id: verify
+    kind: shell.run
+    needs: [fix]
+    timeout: 30m
+    with:
+      cmd: CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh
+      on_failure: {loop_back: fix, max_iters: 3, feed: log}
+
+  - id: pr
+    kind: forge.open_pr
+    needs: [verify]
+    with:
+      title: "fix(flake): {{ steps.fix.output.root_cause | truncate(60) }}"
+      body_template: pr-body.md.j2
+
+  - id: auto_merge
+    kind: forge.merge_pr
+    needs: [pr]
+    if: >-
+      steps.fix.output.confidence == 'high'
+      && steps.pr.output.files.all(f, f == 'flake.lock' || f.startsWith('overlays/bumps/') || f.startsWith('patches/'))
+      && steps.pr.output.lines_changed < 200
+      && steps.fix.output.fix_kind != 'pin_input'
+    with: {pr: "{{ steps.pr.output.number }}", notify_after: [ntfy, matrix]}
+
+  - id: approve
+    kind: wait.approval
+    needs: [pr]
+    if: "steps.auto_merge.status == 'skipped'"
+    with:
+      notify: [ntfy, matrix]
+      form: {action: [merge, close, revise], note: text}
+      timeout: 72h
+      step_up: true
+      on_action: {revise: {loop_back: fix, feed: note}}
+
+  - id: approved_merge
+    kind: forge.merge_pr
+    needs: [approve]
+    if: "steps.approve.output.action == 'merge'"
+    with: {pr: "{{ steps.pr.output.number }}"}
+
+  - id: wait_live
+    kind: nixcfg.wait
+    needs: [auto_merge, approved_merge]
+    if: "steps.auto_merge.status == 'completed' || steps.approved_merge.status == 'completed'"
+    timeout: 3h
+    with: {sha: "{{ steps.pr.output.merge_sha }}", until: live}
+
+on_failure:
+  - id: gave_up
+    kind: notify.ntfy
+    with: {message: "flake-bump-fix gave up: {{ run.url }}"}
