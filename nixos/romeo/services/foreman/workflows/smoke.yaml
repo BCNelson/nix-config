@@ -19,7 +19,7 @@ steps:
     timeout: 5m
     retry: {max_attempts: 2, backoff: 10s}
     with:
-      provider: [ollama/qwen3.5:4b, proxy/gpt-5.4]
+      provider: [ollama/qwen3.5:4b, proxy/gpt-6.2-sol]
       labels: [option_renamed, package_removed, hash_mismatch, unknown]
       instructions: Classify why this NixOS evaluation failed.
       input: "error: The option `services.foo.enable' has been renamed to `services.bar.enable'."

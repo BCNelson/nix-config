@@ -64,7 +64,7 @@ steps:
     needs: [reproduce]
     if: "steps.reproduce.output.exit_code != 0"
     with:
-      provider: [ollama/qwen3.5:9b, proxy/gpt-5.4]
+      provider: [ollama/qwen3.5:9b, proxy/gpt-6.2-sol]
       labels: [option_renamed, package_removed, upstream_build_break, input_api_change, hash_mismatch, unknown]
       instructions: Classify why this NixOS flake evaluation failed.
       input: "{{ steps.reproduce.output.log }}"
@@ -77,7 +77,7 @@ steps:
     with:
       driver: codex
       connection: proxy
-      model: gpt-5.4
+      model: gpt-6.2-sol
       sandbox: workspace-write
       cwd: repo
       trust: repo

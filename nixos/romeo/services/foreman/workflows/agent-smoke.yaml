@@ -13,7 +13,7 @@ steps:
     with:
       driver: codex
       connection: proxy
-      model: "{{ input.model | default('gpt-5.4') }}"
+      model: "{{ input.model | default('gpt-6.2-sol') }}"
       sandbox: workspace-write
       session_key: "agent-smoke/{{ run.date }}"
       prompt: >-
