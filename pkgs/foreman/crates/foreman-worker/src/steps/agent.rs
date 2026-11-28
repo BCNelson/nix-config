@@ -255,6 +255,7 @@ async fn lock_session(ctx: &StepCtx, key: &str, driver: &str) -> Result<(), Step
 
 /// Credentials for the driver, as env vars (or files written into HOME).
 async fn credentials(ctx: &StepCtx, input: &Value, driver: &str, home: &std::path::Path) -> Result<(BTreeMap<String, String>, bool), StepError> {
+    // (wire_api travels as a pseudo-variable the codex branch consumes.)
     let mut vars = BTreeMap::new();
     let default_kind = if driver == "codex" { "openai" } else { "anthropic" };
     let conn = match input.get("connection").and_then(Value::as_str) {
@@ -281,6 +282,9 @@ async fn credentials(ctx: &StepCtx, input: &Value, driver: &str, home: &std::pat
         }
         if let Some(url) = &c.url {
             vars.insert(if driver == "codex" { "OPENAI_BASE_URL".into() } else { "ANTHROPIC_BASE_URL".into() }, url.clone());
+        }
+        if let Some(w) = &c.wire_api {
+            vars.insert("FOREMAN_WIRE_API".into(), w.clone());
         }
     }
     Ok((vars, subscription))
@@ -374,6 +378,7 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
             // Codex ignores OPENAI_BASE_URL: another endpoint (a gateway, the
             // cli-proxy-api ChatGPT proxy, ...) needs a custom model provider,
             // with the key in a variable only that provider reads.
+            let wire_api = vars.remove("FOREMAN_WIRE_API").unwrap_or_else(|| "responses".into());
             if let Some(url) = vars.remove("OPENAI_BASE_URL") {
                 if let Some(key) = vars.remove("CODEX_API_KEY") {
                     vars.insert("FOREMAN_CODEX_KEY".into(), key);
@@ -383,7 +388,7 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
                     ("model_providers.foreman.name", json!("foreman")),
                     ("model_providers.foreman.base_url", json!(url)),
                     ("model_providers.foreman.env_key", json!("FOREMAN_CODEX_KEY")),
-                    ("model_providers.foreman.wire_api", json!("responses")),
+                    ("model_providers.foreman.wire_api", json!(wire_api)),
                     ("model_providers.foreman.supports_websockets", json!(false)),
                 ] {
                     argv.extend(["-c".into(), format!("{k}={v}")]);

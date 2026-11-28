@@ -41,6 +41,10 @@ pub struct Connection {
     /// for this audience (the value Forgejo shows for the Authorized
     /// Integration) instead of a stored token.
     pub audience: Option<String>,
+    /// Codex through this connection's url: the provider's `wire_api`
+    /// (`responses`, the default, or `chat` for chat-completions-only
+    /// endpoints).
+    pub wire_api: Option<String>,
 }
 
 impl Connection {

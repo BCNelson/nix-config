@@ -83,6 +83,7 @@
       lib.mapAttrs (n: c:
         lib.filterAttrs (_: v: v != null) {
           inherit (c) kind url env headers audience;
+          wire_api = c.wireApi;
           token_file =
             if c.tokenFile != null
             then "connection-${n}"
@@ -173,6 +174,11 @@
       headers = mkOption {
         type = types.attrsOf types.str;
         default = {};
+      };
+      wireApi = mkOption {
+        type = types.nullOr (types.enum ["responses" "chat"]);
+        default = null;
+        description = "For Codex through this connection's url: the provider's wire API (null = responses).";
       };
       audience = mkOption {
         type = types.nullOr types.str;
