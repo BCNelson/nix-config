@@ -371,6 +371,24 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
         }
         "codex" => {
             argv.extend(["codex", "exec", "--json", "--skip-git-repo-check"].map(String::from));
+            // Codex ignores OPENAI_BASE_URL: another endpoint (a gateway, the
+            // cli-proxy-api ChatGPT proxy, ...) needs a custom model provider,
+            // with the key in a variable only that provider reads.
+            if let Some(url) = vars.remove("OPENAI_BASE_URL") {
+                if let Some(key) = vars.remove("CODEX_API_KEY") {
+                    vars.insert("FOREMAN_CODEX_KEY".into(), key);
+                }
+                for (k, v) in [
+                    ("model_provider", json!("foreman")),
+                    ("model_providers.foreman.name", json!("foreman")),
+                    ("model_providers.foreman.base_url", json!(url)),
+                    ("model_providers.foreman.env_key", json!("FOREMAN_CODEX_KEY")),
+                    ("model_providers.foreman.wire_api", json!("responses")),
+                    ("model_providers.foreman.supports_websockets", json!(false)),
+                ] {
+                    argv.extend(["-c".into(), format!("{k}={v}")]);
+                }
+            }
             argv.extend(["--sandbox".into(), input.get("sandbox").and_then(Value::as_str).unwrap_or("workspace-write").into()]);
             argv.extend(["-C".into(), ws_seen.join(cwd_rel).display().to_string()]);
             if !trust_repo {

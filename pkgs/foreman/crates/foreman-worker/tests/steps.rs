@@ -187,6 +187,7 @@ exit 1
 
 const FAKE_CODEX: &str = r#"
 printf '%s\n' "$*" >> "$WORKSPACE/codex-calls"
+if [[ " $* " == *model_providers* ]]; then test -n "${FOREMAN_CODEX_KEY:-}" && test -z "${OPENAI_BASE_URL:-}"; fi
 echo '{"type":"thread.started","thread_id":"thread-9"}'
 echo '{"type":"item.completed","item":{"type":"command_execution","command":"nix flake check","exit_code":0}}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"ok\": true}"}}'
@@ -255,7 +256,11 @@ steps:
 async fn codex_driver_parses_events() {
     let h = harness!(|dir, cfg| {
         std::fs::write(dir.join("key"), "sk-test").unwrap();
-        cfg.connections = serde_json::from_value(json!({"openai": {"kind": "openai", "token_file": dir.join("key")}})).unwrap();
+        cfg.connections = serde_json::from_value(json!({
+            "openai": {"kind": "openai", "token_file": dir.join("key")},
+            "proxy": {"kind": "openai_compat", "url": "http://127.0.0.1:8317/v1/", "token_file": dir.join("key")}
+        }))
+        .unwrap();
     });
     h.script("codex", FAKE_CODEX);
     h.register("name: cx\nsteps:\n  - {id: a, kind: agent.run, with: {driver: codex, prompt: go, output_schema: {type: object}}}\n").await;
@@ -268,6 +273,21 @@ async fn codex_driver_parses_events() {
     assert!(calls.contains("exec --json --skip-git-repo-check --sandbox workspace-write"), "{calls}");
     assert!(calls.contains("--output-schema"), "{calls}");
     assert!(h.log(run).await.contains("$ \"nix flake check\" (exit 0)") || h.log(run).await.contains("nix flake check"));
+    assert!(!calls.contains("model_providers"), "no custom provider without a url: {calls}");
+
+    // Through an OpenAI-compatible endpoint: a custom provider, not OPENAI_BASE_URL.
+    h.register("name: cx2\nsteps:\n  - {id: a, kind: agent.run, with: {driver: codex, connection: proxy, prompt: go}}\n").await;
+    let run = h.start("cx2", json!({})).await;
+    assert_eq!(h.finish(run).await, "succeeded", "{}", h.log(run).await);
+    let calls = std::fs::read_to_string(h.dir.path().join("ws").join(run.to_string()).join("codex-calls")).unwrap();
+    for want in [
+        "model_provider=\"foreman\"",
+        "model_providers.foreman.base_url=\"http://127.0.0.1:8317/v1/\"",
+        "model_providers.foreman.env_key=\"FOREMAN_CODEX_KEY\"",
+        "model_providers.foreman.wire_api=\"responses\"",
+    ] {
+        assert!(calls.contains(want), "missing {want} in {calls}");
+    }
     h.shutdown().await;
 }
 
