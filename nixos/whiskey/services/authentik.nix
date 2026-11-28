@@ -107,6 +107,12 @@ in {
     rekeyFile = ../../../secrets/store/shared/mealie_auth_client_secret.age;
     generator.script = "alnum";
   };
+  # OAuth2 client secret for the foreman provider — same rekeyFile as
+  # nixos/romeo/services/foreman.nix, so the two sides can never drift.
+  age.secrets.foreman-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/foreman_auth_client_secret.age;
+    generator.script = "alnum";
+  };
   age.secrets.paperless-oauth-client-secret = {
     rekeyFile = ../../../secrets/store/shared/paperless_auth_client_secret.age;
     generator.script = "alnum";
@@ -131,6 +137,7 @@ in {
       MEALIE_SECRET = config.age.secrets.mealie-oauth-client-secret.path;
       PAPERLESS_SECRET = config.age.secrets.paperless-oauth-client-secret.path;
       IMMICH_SECRET = config.age.secrets.immich-oauth-client-secret.path;
+      FOREMAN_SECRET = config.age.secrets.foreman-oauth-client-secret.path;
     };
     content = ''
       AUTHENTIK_SECRET_KEY=$SECRET_KEY
@@ -149,6 +156,7 @@ in {
       MEALIE_OAUTH_CLIENT_SECRET=$MEALIE_SECRET
       PAPERLESS_OAUTH_CLIENT_SECRET=$PAPERLESS_SECRET
       IMMICH_OAUTH_CLIENT_SECRET=$IMMICH_SECRET
+      FOREMAN_OAUTH_CLIENT_SECRET=$FOREMAN_SECRET
     '';
   };
 

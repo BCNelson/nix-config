@@ -111,13 +111,14 @@ Rust (same IR): see the `foreman-sdk` crate docs and `crates/foreman-sdk/tests/s
 ## Deploying on romeo
 
 `nixos/romeo/services/foreman.nix` enables it at `foreman.h.b.nel.family`
-(LAN/tailnet only) with the local ollama and the cli-proxy-api connections,
-and registers `nixos/romeo/services/foreman/workflows/`. Still to do, each
-needing a secret only a human can create:
+(LAN/tailnet only) with Authentik login (blueprint
+`nixos/whiskey/services/authentik/blueprints/foreman.yaml`; `service_admins`
+are admins, `foreman_operators` operators), the local ollama and the
+cli-proxy-api connections, and registers
+`nixos/romeo/services/foreman/workflows/`. Still to do, each needing a secret
+only a human can create:
 
-1. **SSO**: the Authentik blueprint `nixos/whiskey/services/authentik/blueprints/foreman.yaml`
-   and a shared generated client secret. `just generate-secrets`, then
-   (human, key touch) `just rekey`, then enable `oidc` in the romeo config.
+1. ~~SSO~~ (done).
 2. **Forge**: a Forgejo token for a bot user (repo write on the repos
    workflows touch): `agenix edit` a new secret, `just rekey`, add a
    `forgejo` connection.

@@ -4,13 +4,21 @@
 # Connections use only credentials romeo already has: the local ollama and
 # the cli-proxy-api ChatGPT proxy. Forge, Anthropic/Codex and ntfy
 # connections need hand-entered secrets and are added once those exist
-# (see pkgs/foreman/README.md, "Deploying on romeo"). The vhost is
-# LAN/tailnet-only until OIDC (Authentik) is wired up.
+# (see pkgs/foreman/README.md, "Deploying on romeo"). The vhost stays
+# LAN/tailnet-only; humans log in through Authentik.
 {
   config,
   pkgs,
   ...
 }: {
+  # The OIDC client secret is shared with authentik on whiskey: same
+  # rekeyFile on both sides, so the two cannot drift. foreman reads it through
+  # LoadCredential (as root, before dropping privileges).
+  age.secrets.foreman-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/foreman_auth_client_secret.age;
+    generator.script = "alnum";
+  };
+
   services.bcnelson.foreman = {
     enable = true;
     host = "foreman.h.b.nel.family";
@@ -36,6 +44,16 @@
         memory = "4g";
         cpus = "2";
       };
+    };
+
+    oidc = {
+      enable = true;
+      issuer = "https://auth.nel.family/application/o/foreman/";
+      clientSecretFile = config.age.secrets.foreman-oauth-client-secret.path;
+      # bcnelson is in service_admins; foreman_operators comes from the
+      # blueprint (nixos/whiskey/services/authentik/blueprints/foreman.yaml).
+      adminGroup = "service_admins";
+      operatorGroup = "foreman_operators";
     };
 
     connections = {
