@@ -194,25 +194,68 @@ async fn persist_session(ctx: &StepCtx, key: Option<&str>, driver: &str, id: &st
 
 /// A session to resume: this step's own checkpoint (retry after a crash)
 /// wins over the session_key's last session (loop-back / follow-up).
-async fn find_session(ctx: &StepCtx, key: Option<&str>, driver: &str) -> Result<Option<(String, bool)>, StepError> {
+/// A session to resume: (id, from this step's own checkpoint, the run that
+/// last used it).
+type Resume = (String, bool, Option<uuid::Uuid>);
+
+async fn find_session(ctx: &StepCtx, key: Option<&str>, driver: &str) -> Result<Option<Resume>, StepError> {
     if let Some(cp) = ctx.checkpoint_get("agent_session").await?
         && cp.get("driver").and_then(Value::as_str) == Some(driver)
         && let Some(id) = cp.get("session_id").and_then(Value::as_str)
     {
-        return Ok(Some((id.to_owned(), true)));
+        return Ok(Some((id.to_owned(), true, Some(ctx.task.run_id))));
     }
     if let Some(key) = key {
-        let row: Option<(String, Option<String>)> = sqlx::query_as("SELECT driver, session_id FROM agent_sessions WHERE key = $1")
-            .bind(key)
-            .fetch_optional(ctx.pool())
-            .await?;
-        if let Some((d, Some(id))) = row
+        let row: Option<(String, Option<String>, Option<uuid::Uuid>)> =
+            sqlx::query_as("SELECT driver, session_id, run_id FROM agent_sessions WHERE key = $1")
+                .bind(key)
+                .fetch_optional(ctx.pool())
+                .await?;
+        if let Some((d, Some(id), prev_run)) = row
             && d == driver
         {
-            return Ok(Some((id, false)));
+            return Ok(Some((id, false, prev_run)));
         }
     }
     Ok(None)
+}
+
+/// The CLIs keep their transcripts under HOME, which is per run: bring the
+/// previous run's agent state over so a session_key resume can find it.
+/// Claude Code also files transcripts by working directory, so the session
+/// file is copied to the new directory's project folder too. Best effort: a
+/// failed resume falls back to a fresh session anyway.
+async fn carry_over_session(ctx: &StepCtx, prev_run: uuid::Uuid, home: &std::path::Path, cwd_seen: &std::path::Path, session: &str) {
+    let prev_home = ctx.config().worker.workspaces_dir.join(prev_run.to_string()).join(".home");
+    for dir in [".codex", ".claude"] {
+        let src = prev_home.join(dir);
+        if tokio::fs::metadata(&src).await.is_err() {
+            continue;
+        }
+        let dst = home.join(dir);
+        let _ = tokio::fs::create_dir_all(&dst).await;
+        let _ = tokio::process::Command::new("cp").arg("-a").arg(format!("{}/.", src.display())).arg(&dst).status().await;
+    }
+    let projects = home.join(".claude/projects");
+    let encoded: String = cwd_seen.display().to_string().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    if let Ok(mut dirs) = tokio::fs::read_dir(&projects).await {
+        while let Ok(Some(d)) = dirs.next_entry().await {
+            let f = d.path().join(format!("{session}.jsonl"));
+            if tokio::fs::metadata(&f).await.is_ok() {
+                let target = projects.join(&encoded);
+                let _ = tokio::fs::create_dir_all(&target).await;
+                let _ = tokio::fs::copy(&f, target.join(format!("{session}.jsonl"))).await;
+                break;
+            }
+        }
+    }
+}
+
+/// Did the CLI fail because the session to resume doesn't exist (on this
+/// worker, or any more)?
+fn resume_not_found(e: &StepError) -> bool {
+    let m = e.message.to_lowercase();
+    m.contains("no rollout found") || m.contains("no conversation found") || m.contains("thread/resume failed") || m.contains("session not found")
 }
 
 /// Exclusive use of a session key: one live runner per key.
@@ -307,6 +350,17 @@ async fn mcp_servers(ctx: &StepCtx, input: &Value) -> Result<serde_json::Map<Str
 }
 
 pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
+    match run_inner(ctx, &input, true).await {
+        Err(e) if resume_not_found(&e) => {
+            ctx.log("system", "the session to resume is gone; starting a fresh one");
+            run_inner(ctx, &input, false).await
+        }
+        r => r,
+    }
+}
+
+async fn run_inner(ctx: &StepCtx, input: &Value, allow_resume: bool) -> StepResult {
+    let input = input.clone();
     let driver = input.get("driver").and_then(Value::as_str).unwrap_or("claude").to_owned();
     let prompt = str_field(&input, "prompt")?.to_owned();
     let key = input.get("session_key").and_then(Value::as_str).map(str::to_owned);
@@ -321,7 +375,7 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
     if let Some(k) = &key {
         lock_session(ctx, k, &driver).await?;
     }
-    let resume = find_session(ctx, key.as_deref(), &driver).await?;
+    let resume = if allow_resume { find_session(ctx, key.as_deref(), &driver).await? } else { None };
     let (mut vars, subscription) = credentials(ctx, &input, &driver, &home).await?;
     vars.extend(env_vars(&input));
     let servers = mcp_servers(ctx, &input).await?;
@@ -329,8 +383,14 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
 
     // Prompt for a resumed session: the step's own crash-retry continues;
     // a loop-back sends the (re-rendered) prompt, which carries feedback.
+    if let Some((id, _, Some(prev))) = &resume
+        && *prev != ctx.task.run_id
+    {
+        let cwd_path = if cwd_rel == "." { ws_seen.clone() } else { ws_seen.join(cwd_rel) };
+        carry_over_session(ctx, *prev, &home, &cwd_path, id).await;
+    }
     let prompt = match &resume {
-        Some((_, true)) => format!("You were interrupted. Continue the task where you left off.\n\nOriginal task:\n{prompt}"),
+        Some((_, true, _)) => format!("You were interrupted. Continue the task where you left off.\n\nOriginal task:\n{prompt}"),
         _ => prompt,
     };
 
@@ -349,7 +409,7 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
                     argv.push("--bare".into());
                 }
             }
-            if let Some((id, _)) = &resume {
+            if let Some((id, _, _)) = &resume {
                 argv.extend(["--resume".into(), id.clone()]);
             }
             if let Some(m) = input.get("model").and_then(Value::as_str) {
@@ -418,7 +478,7 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
                     }
                 }
             }
-            if let Some((id, _)) = &resume {
+            if let Some((id, _, _)) = &resume {
                 argv.extend(["resume".into(), id.clone()]);
             }
             argv.push(prompt.clone());
@@ -427,7 +487,7 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
             let cmd = input.get("command").and_then(Value::as_array).ok_or_else(|| StepError::fatal("generic driver needs `command`"))?;
             argv = cmd.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
             vars.insert("FOREMAN_PROMPT".into(), prompt.clone());
-            if let Some((id, _)) = &resume {
+            if let Some((id, _, _)) = &resume {
                 vars.insert("FOREMAN_RESUME".into(), id.clone());
             }
         }
@@ -441,7 +501,7 @@ pub async fn run(ctx: &StepCtx, input: Value) -> StepResult {
     } else {
         argv
     };
-    if let Some((id, own)) = &resume {
+    if let Some((id, own, _)) = &resume {
         ctx.log("system", format!("resuming {driver} session {id} ({})", if *own { "after an interrupted attempt" } else { "from session_key" }));
     }
 

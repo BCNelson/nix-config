@@ -42,9 +42,22 @@ testers.runNixOSTest {
               self.wfile.write(data)
       http.server.HTTPServer(("127.0.0.1", 9999), H).serve_forever()
     '';
+    # Like Claude Code, files transcripts under $HOME by working directory and
+    # refuses to resume a session it can't find there.
     fakeClaude = pkgs.writeShellScriptBin "claude" ''
       cat >/dev/null
       echo "key=$ANTHROPIC_API_KEY" > "$WORKSPACE/claude-env"
+      projects="$HOME/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\n' -)"
+      session=vm-session
+      for a in "$@"; do
+        if [ "''${prev:-}" = --resume ]; then session=$a; echo resumed > "$WORKSPACE/claude-resumed"; fi
+        prev=$a
+      done
+      if [ -e "$WORKSPACE/claude-resumed" ] && [ ! -f "$projects/$session.jsonl" ]; then
+        echo "No conversation found with session ID: $session" >&2
+        exit 1
+      fi
+      mkdir -p "$projects" && echo '{}' >> "$projects/$session.jsonl"
       echo '{"type":"system","subtype":"init","session_id":"vm-session","model":"fake"}'
       echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done in the VM"}]}}'
       echo '{"type":"result","subtype":"success","is_error":false,"result":"done in the VM","session_id":"vm-session","total_cost_usd":0.01,"num_turns":1}'
@@ -214,6 +227,14 @@ testers.runNixOSTest {
         steps = finish(trigger("vm-agent"))
         assert steps["work"]["output"]["session_id"] == "vm-session", steps
         assert steps["env"]["output"]["stdout"] == "key=sk-ant-vm-test", steps
+
+    with subtest("a second run resumes the session_key's Claude session"):
+        run = trigger("vm-agent")
+        steps = finish(run)
+        runlog = machine.succeed(f"curl -fsS {auth} {api}/runs/{run}/log")
+        assert "resuming claude session vm-session" in runlog, runlog
+        assert "starting a fresh one" not in runlog, runlog
+        machine.succeed(f"test -e /var/lib/foreman/workspaces/{run}/claude-resumed")
 
     with subtest("HMAC webhook"):
         body = '{"n": 42}'

@@ -408,3 +408,55 @@ async fn forge_steps_authenticate_with_minted_jwts() {
     assert_eq!(claims["step_id"], "c");
     h.shutdown().await;
 }
+
+/// A Codex that keeps sessions under $HOME like the real one, and refuses to
+/// resume one it can't find.
+const STATEFUL_CODEX: &str = r#"
+printf '%s\n' "$*" >> "$WORKSPACE/codex-calls"
+args=" $* "
+if [[ "$args" == *" resume "* ]]; then
+  id=$(sed -E 's/.* resume ([^ ]+).*/\1/' <<<"$args")
+  if [ ! -f "$HOME/.codex/sessions/$id" ]; then
+    echo "Error: thread/resume: thread/resume failed: no rollout found for thread id $id (code -32600)" >&2
+    exit 1
+  fi
+else
+  id="thread-$RANDOM$RANDOM"
+  mkdir -p "$HOME/.codex/sessions"
+  touch "$HOME/.codex/sessions/$id"
+fi
+echo "{\"type\":\"thread.started\",\"thread_id\":\"$id\"}"
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+echo '{"type":"turn.completed"}'
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_key_resumes_across_runs_and_falls_back_when_gone() {
+    let h = harness!(|dir, cfg| {
+        std::fs::write(dir.join("key"), "sk").unwrap();
+        cfg.connections = serde_json::from_value(json!({"openai": {"kind": "openai", "token_file": dir.join("key")}})).unwrap();
+    });
+    h.script("codex", STATEFUL_CODEX);
+    h.register("name: sess\nsteps:\n  - {id: a, kind: agent.run, with: {driver: codex, prompt: go, session_key: shared, foreman_tools: false}}\n").await;
+    let calls = |run: uuid::Uuid| std::fs::read_to_string(h.dir.path().join("ws").join(run.to_string()).join("codex-calls")).unwrap();
+
+    let r1 = h.start("sess", json!({})).await;
+    assert_eq!(h.finish(r1).await, "succeeded", "{}", h.log(r1).await);
+    let id1 = h.step(r1, "a").await["output"]["session_id"].as_str().unwrap().to_owned();
+
+    // A new run (new workspace, new HOME) resumes the same session.
+    let r2 = h.start("sess", json!({})).await;
+    assert_eq!(h.finish(r2).await, "succeeded", "{}", h.log(r2).await);
+    assert!(calls(r2).contains(&format!("resume {id1}")), "{}", calls(r2));
+    assert_eq!(h.step(r2, "a").await["output"]["session_id"], id1);
+
+    // With the earlier workspaces gone, the resume can't work: a fresh session.
+    for r in [r1, r2] {
+        std::fs::remove_dir_all(h.dir.path().join("ws").join(r.to_string())).unwrap();
+    }
+    let r3 = h.start("sess", json!({})).await;
+    assert_eq!(h.finish(r3).await, "succeeded", "{}", h.log(r3).await);
+    assert!(h.log(r3).await.contains("starting a fresh one"), "{}", h.log(r3).await);
+    assert_ne!(h.step(r3, "a").await["output"]["session_id"], id1);
+    h.shutdown().await;
+}
