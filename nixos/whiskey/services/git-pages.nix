@@ -48,11 +48,13 @@ in
     git-pages.settings = {
       server = {
         pages = "tcp/127.0.0.1:${toString pagesPort}";
-        # The `caddy` listener exists to answer Caddy's on-demand-TLS
-        # permission queries. nginx holds every certificate here, and
-        # bcnelson.dev/.page carry a CAA record restricting issuance to
-        # dns-01, which on-demand TLS cannot satisfy. Nothing to answer.
-        caddy = "-";
+        # The `proxy` listener (called `caddy` before 0.10; the config parser
+        # rejects unknown keys, so the old name stops the service) exists to
+        # answer Caddy's on-demand-TLS permission queries. nginx holds every
+        # certificate here, and bcnelson.dev/.page carry a CAA record
+        # restricting issuance to dns-01, which on-demand TLS cannot satisfy.
+        # Nothing to answer.
+        proxy = "-";
         metrics = "-";
       };
 
