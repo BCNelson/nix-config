@@ -143,6 +143,7 @@ in
     # declared too and are then kept in sync.
     provision = {
       enable = true;
+      runners.romeo.secretFile = config.age.secrets.forgejo-runner-romeo.path;
 
       # foreman (romeo) acts as this bot through an Authorized Integration: it
       # signs a short-lived JWT per step, and no token is stored anywhere.
@@ -175,6 +176,12 @@ in
     };
   };
 
+  # romeo's runner secret, registered by services.forgejo.provision below:
+  # same rekeyFile as nixos/romeo/services/forgejo-runner.nix.
+  age.secrets.forgejo-runner-romeo = {
+    rekeyFile = ../../../secrets/store/shared/forgejo_runner_romeo.age;
+    generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
+  };
 
   # The dump otherwise includes the repo-archive cache: regenerable downloads,
   # and the reason dump sizes swung between 0.5 and 6GB.

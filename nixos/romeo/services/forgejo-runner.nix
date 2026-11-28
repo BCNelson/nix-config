@@ -23,9 +23,20 @@ let
   # loopback-only services are not.
   hostFromJobs = "host.containers.internal";
   cacheProxyPort = 4101;
+
+  runnerSecretFile = ../../../secrets/store/shared/forgejo_runner_romeo.age;
+  # Written by the generator (modules/nixos/forgejoProvision/runner-secret.nix).
+  runnerUuidFile = ../../../secrets/store/shared/forgejo_runner_romeo.pub;
 in
 {
-  age.secrets.forgejo_runner_token.rekeyFile = ./secrets/forgejo_runner_token.age;
+  # The runner's secret is generated, and shared with whiskey (same rekeyFile in
+  # nixos/whiskey/services/forgejo.nix), where forgejo-provision registers it
+  # with Forgejo. No UI registration step: the secret is the runner's token,
+  # and its UUID is derived from it and committed next to it as the .pub.
+  age.secrets.forgejo-runner-romeo = {
+    rekeyFile = runnerSecretFile;
+    generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
+  };
 
   users.users.${runnerUser} = {
     # isNormalUser for the automatic subuid/subgid range rootless Podman needs.
@@ -104,10 +115,10 @@ in
       };
       server.connections.forgejo = {
         url = "https://git.bcnelson.dev/";
-        uuid = "54f6999c-067c-4ce5-93d7-0f7b97cce5ab";
+        uuid = lib.removeSuffix "\n" (builtins.readFile runnerUuidFile);
       };
     };
-    secrets.server.connections.forgejo.token_url = config.age.secrets.forgejo_runner_token.path;
+    secrets.server.connections.forgejo.token_url = config.age.secrets.forgejo-runner-romeo.path;
   };
 
   systemd.services.forgejo-runner-romeo = {
