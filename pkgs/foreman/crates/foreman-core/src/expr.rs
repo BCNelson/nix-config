@@ -157,6 +157,15 @@ mod tests {
     }
 
     #[test]
+    fn cel_guards_for_optional_and_skipped_values() {
+        let ctx = json!({"input": {}, "steps": {"pr": {"status": "skipped", "output": null}}});
+        assert!(!eval_bool("has(input.dry_run) && input.dry_run == true", &ctx).unwrap());
+        assert!(eval_bool("!(has(input.dry_run) && input.dry_run == true)", &ctx).unwrap());
+        // A guard on status keeps a skipped step's null output from erroring.
+        assert!(!eval_bool("steps.pr.status == 'completed' && steps.pr.output.files.all(f, f == 'x')", &ctx).unwrap());
+    }
+
+    #[test]
     fn templates() {
         assert_eq!(render_str("hosts: {{ input.hosts | join(', ') }}", &ctx()).unwrap(), "hosts: a, b");
         assert!(render_str("{{ input.missing }}", &ctx()).is_err(), "strict undefined");

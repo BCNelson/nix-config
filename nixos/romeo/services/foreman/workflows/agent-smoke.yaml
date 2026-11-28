@@ -1,0 +1,25 @@
+# Live check of a real coding agent: Codex through the cli-proxy-api
+# connection (no Anthropic/OpenAI key needed), asked to create a file, with an
+# independent shell step verifying it.
+name: agent-smoke
+description: Real Codex run through cli-proxy-api; verifies the agent's edit.
+triggers:
+  - manual: {}
+steps:
+  - id: agent
+    kind: agent.run
+    timeout: 10m
+    retry: {max_attempts: 2, backoff: 30s}
+    with:
+      driver: codex
+      connection: proxy
+      model: "{{ input.model | default('gpt-5.4') }}"
+      sandbox: workspace-write
+      session_key: "agent-smoke/{{ run.date }}"
+      prompt: >-
+        Create a file named hello.txt in the current directory whose entire
+        content is the single word: foreman. Then reply with one short sentence.
+  - id: verify
+    kind: shell.run
+    needs: [agent]
+    with: {cmd: "test \"$(cat hello.txt)\" = foreman && echo verified"}

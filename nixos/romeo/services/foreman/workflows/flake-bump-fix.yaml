@@ -1,0 +1,197 @@
+# The flake-bump-fix workflow (pkgs/foreman/DESIGN.md, "Example 1") as romeo
+# runs it: Codex through the cli-proxy-api connection, forge access through
+# the Authorized Integration (nixos/romeo/services/foreman/forge.nix).
+#
+# Inputs (all optional):
+#   run_url   link to the failed CI run (shown in the PR)
+#   hosts     check only these hosts instead of every host (faster)
+#   dry_run   stop after the verified fix: no push, no PR, no merge
+#   inject    break evaluation on purpose in the sandbox clone first (a live
+#             test of the agent loop; combine with dry_run)
+name: flake-bump-fix
+description: Fix a failed daily flake.lock bump and land it (auto-merge if low risk).
+triggers:
+  - webhook: {auth: token}
+  - manual: {}
+concurrency: {key: "'nix-config'", max: 1}
+singleton: {key: "'flake-bump-fix'", on_conflict: signal}
+
+steps:
+  - id: checkout
+    kind: git.checkout
+    with:
+      repo: bcnelson/nix-config
+      ref: main
+      branch: "foreman/flake-fix-{{ run.date }}"
+      depth: 1
+
+  - id: reproduce
+    kind: shell.run
+    needs: [checkout]
+    timeout: 45m
+    with:
+      env:
+        HOSTS: "{{ input.hosts | default([]) | join(' ') }}"
+        INJECT: "{{ input.inject | default(false) }}"
+        CHECK_JOBS: "3"
+      cmd: |
+        cd repo
+        if [ "$INJECT" = true ]; then
+          # A renamed-option style break the agent has to find and fix.
+          sed -i 's|^    enable = true;$|    enable = true;\n    foremanInjectedTypo = true;|' nixos/romeo/services/foreman.nix
+        fi
+        nix flake update 2>&1 | tail -3
+        if [ -n "$HOSTS" ]; then
+          rc=0
+          for h in $HOSTS; do
+            nix build ".#nixosConfigurations.$h.config.system.build.toplevel" --dry-run 2>&1 | tail -15 || rc=1
+            nix eval --raw ".#nixosConfigurations.$h.config.system.build.toplevel.drvPath" >/dev/null 2>&1 || rc=1
+          done
+          exit $rc
+        fi
+        CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh
+      allow_failure: true
+      parse: {log: "tail:150"}
+
+  - id: transient
+    kind: transform
+    needs: [reproduce]
+    if: "steps.reproduce.output.exit_code == 0"
+    with: {value: "the bump evaluates fine; nothing to fix"}
+
+  - id: triage
+    kind: llm.classify
+    needs: [reproduce]
+    if: "steps.reproduce.output.exit_code != 0"
+    with:
+      provider: [ollama/qwen3.5:9b, proxy/gpt-5.4]
+      labels: [option_renamed, package_removed, upstream_build_break, input_api_change, hash_mismatch, unknown]
+      instructions: Classify why this NixOS flake evaluation failed.
+      input: "{{ steps.reproduce.output.log }}"
+
+  - id: fix
+    kind: agent.run
+    needs: [triage]
+    timeout: 60m
+    retry: {max_attempts: 2, backoff: 1m}
+    with:
+      driver: codex
+      connection: proxy
+      model: gpt-5.4
+      sandbox: workspace-write
+      cwd: repo
+      trust: repo
+      session_key: "flake-fix/{{ run.date }}"
+      env: {CHECK_JOBS: "3"}
+      prompt: |
+        This is the NixOS flake in the current directory. After `nix flake update`
+        it fails to evaluate{% if input.hosts %} for {{ input.hosts | join(", ") }}{% endif %}.
+        Category guess: {{ steps.triage.output.label }}.
+        Fix it following AGENTS.md: prefer option renames, overlays/bumps or a nixpkgs
+        patch; pin an input back only as a last resort. Never touch sensitive.nix,
+        secrets, or anything under secrets/. Do not commit; foreman commits.
+        Verify with `nix build .#nixosConfigurations.<host>.config.system.build.toplevel --dry-run`
+        for the failing hosts.
+        {% if feedback.fix and feedback.fix.from == 'verify' %}
+        Your previous attempt still fails:
+        {{ feedback.fix.error.data.tail }}
+        {% elif feedback.fix %}
+        The reviewer asked for changes: {{ feedback.fix.output.note }}
+        {% endif %}
+        Failure log:
+        {{ steps.reproduce.output.log }}
+      output_schema:
+        type: object
+        additionalProperties: false
+        required: [root_cause, fix_kind, files, confidence]
+        properties:
+          root_cause: {type: string}
+          fix_kind: {type: string, enum: [option_rename, bump, patch, pin_input, other]}
+          files: {type: array, items: {type: string}}
+          confidence: {type: string, enum: [low, med, high]}
+
+  # Re-run the gate independently; on failure go back to `fix` with the log.
+  - id: verify
+    kind: shell.run
+    needs: [fix]
+    timeout: 45m
+    loop_back: {to: fix, max_iters: 3}
+    with:
+      env:
+        HOSTS: "{{ input.hosts | default([]) | join(' ') }}"
+        CHECK_JOBS: "3"
+      cmd: |
+        cd repo
+        if [ -n "$HOSTS" ]; then
+          for h in $HOSTS; do nix build ".#nixosConfigurations.$h.config.system.build.toplevel" --dry-run >/dev/null; done
+          exit 0
+        fi
+        CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh
+
+  - id: diff
+    kind: shell.run
+    needs: [verify]
+    with: {cmd: "cd repo && git status --short && git diff --stat"}
+
+  - id: push
+    kind: git.commit_push
+    needs: [diff]
+    # Only after a verified fix, and not in a dry run.
+    if: "steps.verify.status == 'completed' && !(has(input.dry_run) && input.dry_run == true)"
+    with:
+      message: "fix(flake): {{ steps.fix.output.output.root_cause | truncate(60) }}"
+
+  - id: pr
+    kind: forge.open_pr
+    needs: [push]
+    with:
+      repo: bcnelson/nix-config
+      head: "{{ steps.push.output.branch }}"
+      base: main
+      title: "fix(flake): {{ steps.fix.output.output.root_cause | truncate(60) }}"
+      body: |
+        Automated fix for the failed daily flake bump ({{ input.run_url | default("manual run") }}).
+
+        **Root cause:** {{ steps.fix.output.output.root_cause }}
+        **Kind:** {{ steps.fix.output.output.fix_kind }} · **confidence:** {{ steps.fix.output.output.confidence }}
+
+        foreman re-ran the evaluation gate before opening this: {{ run.url }}
+
+  - id: auto_merge
+    kind: forge.merge_pr
+    needs: [pr]
+    if: >-
+      steps.pr.status == 'completed'
+      && steps.fix.output.output.confidence == 'high'
+      && steps.pr.output.files.all(f, f == 'flake.lock' || f.startsWith('overlays/bumps/') || f.startsWith('patches/'))
+      && steps.pr.output.lines_changed < 200
+      && steps.fix.output.output.fix_kind != 'pin_input'
+    with: {repo: bcnelson/nix-config, pr: "{{ steps.pr.output.number }}"}
+
+  - id: approve
+    kind: wait.approval
+    needs: [auto_merge]
+    if: "steps.auto_merge.status == 'skipped' && steps.pr.status == 'completed'"
+    loop_back: {to: fix, max_iters: 2, when: "steps.approve.status == 'completed' && steps.approve.output.action == 'revise'"}
+    with:
+      title: "Merge the flake fix? PR #{{ steps.pr.output.number }}"
+      message: "{{ steps.fix.output.output.root_cause }} ({{ steps.pr.output.url }})"
+      form: {action: [merge, revise, close]}
+      timeout: 72h
+      step_up: true
+
+  - id: approved_merge
+    kind: forge.merge_pr
+    needs: [approve]
+    if: "steps.approve.status == 'completed' && steps.approve.output.action == 'merge'"
+    with: {repo: bcnelson/nix-config, pr: "{{ steps.pr.output.number }}"}
+
+  - id: report
+    kind: forge.comment
+    needs: [auto_merge, approved_merge]
+    if: "steps.auto_merge.status == 'completed' || steps.approved_merge.status == 'completed'"
+    with:
+      repo: bcnelson/nix-config
+      issue: "{{ steps.pr.output.number }}"
+      key: flake-fix
+      body: "Merged by foreman ({{ run.url }}). CI now gates the deploy."

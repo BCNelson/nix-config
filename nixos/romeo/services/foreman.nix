@@ -43,7 +43,8 @@ in {
     };
 
     environments = {
-      local.packages = with pkgs; [jq curl nix];
+      # codex: agent steps through the cli-proxy-api connection.
+      local.packages = with pkgs; [jq curl nix codex];
       # Rootless container (pasta networking) for steps that should not touch
       # the host.
       box = {
