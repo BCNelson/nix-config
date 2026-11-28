@@ -28,6 +28,10 @@ in {
     # are what gets backed up (same as linkwarden, tendant, gotosocial).
     backup.dir = "${config.data.dirs.level2}/foreman/db-dumps";
     podman.enable = true;
+    # The account already exists as 955 (created before the module pinned a
+    # uid); NixOS never renumbers an existing user, and rootless Podman's
+    # /run/user/<uid> must match the real uid.
+    uid = 955;
     # Forgejo Authorized Integrations trust JWTs from
     # https://foreman.h.b.nel.family/.well-known/openid-configuration.
     issuer.enable = true;

@@ -260,7 +260,11 @@ in {
     uid = mkOption {
       type = types.int;
       default = 1012;
-      description = "Fixed uid (rootless Podman's runtime dir is /run/user/<uid>).";
+      description = ''
+        Fixed uid (rootless Podman's runtime dir is /run/user/<uid>). Must
+        match the account's real uid: NixOS never renumbers an existing user,
+        so on a host where it already exists set this to that uid.
+      '';
     };
 
     workflows = mkOption {
@@ -408,9 +412,10 @@ in {
 
     users = {
       users.foreman = {
-        # isNormalUser for the subuid/subgid range rootless Podman needs.
-        isNormalUser = cfg.podman.enable;
-        isSystemUser = !cfg.podman.enable;
+        isSystemUser = true;
+        # The subuid/subgid range rootless Podman needs (system users don't
+        # get one by default).
+        autoSubUidGidRange = cfg.podman.enable;
         inherit (cfg) uid;
         group = "foreman";
         inherit home;

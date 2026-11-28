@@ -252,7 +252,9 @@ testers.runNixOSTest {
     with subtest("backup and health check"):
         machine.succeed("systemctl start foreman-db-backup.service")
         # The newest dump (the timer may have produced one too).
-        machine.succeed("pg_restore --list \"$(ls -t /var/backup/foreman/foreman-*.dump | head -n1)\" | grep -q 'TABLE public runs'")
+        print(machine.succeed("ls -la --time-style=full-iso /var/backup/foreman"))
+        listing = machine.succeed("pg_restore --list \"$(ls -t /var/backup/foreman/foreman-*.dump | head -n1)\" 2>&1")
+        assert "TABLE public runs" in listing, listing
         machine.succeed("systemctl start check-foreman.service")
   '';
 }
