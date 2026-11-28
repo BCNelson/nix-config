@@ -1,8 +1,8 @@
 # Foreman workflow engine (pkgs/foreman, module modules/nixos/foreman.nix,
 # design in pkgs/foreman/DESIGN.md).
 #
-# Connections use only credentials romeo already has: the local ollama and
-# the cli-proxy-api ChatGPT proxy. Forge, Anthropic/Codex and ntfy
+# Connections: Forgejo through foreman's own JWTs (./foreman/forge.nix), the
+# local ollama and the cli-proxy-api ChatGPT proxy. Anthropic/Codex and ntfy
 # connections need hand-entered secrets and are added once those exist
 # (see pkgs/foreman/README.md, "Deploying on romeo"). The vhost stays
 # LAN/tailnet-only; humans log in through Authentik.
@@ -10,7 +10,9 @@
   config,
   pkgs,
   ...
-}: {
+}: let
+  forge = import ./foreman/forge.nix;
+in {
   # The OIDC client secret is shared with authentik on whiskey: same
   # rekeyFile on both sides, so the two cannot drift. foreman reads it through
   # LoadCredential (as root, before dropping privileges).
@@ -60,6 +62,12 @@
     };
 
     connections = {
+      # Forgejo trusts foreman's own JWTs (Authorized Integration declared on
+      # whiskey from the same ./foreman/forge.nix); no token is stored.
+      forgejo = {
+        kind = "forgejo";
+        inherit (forge) url audience;
+      };
       ollama = {
         kind = "ollama";
         url = "http://127.0.0.1:11434/";

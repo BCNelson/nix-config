@@ -152,7 +152,7 @@ impl StepCtx {
     /// A short-lived JWT for a forge Authorized Integration, carrying claims
     /// Forgejo's claim rules can match on (`workflow`, `repository`, …).
     pub async fn forge_jwt(&self, audience: &str, input: &Value) -> Result<String, StepError> {
-        let issuer = self.worker.issuer().map_err(StepError::fatal)?;
+        let issuer = self.worker.issuer().map_err(StepError::retryable)?;
         let (workflow, triggered_by): (String, String) = sqlx::query_as(
             "SELECT w.name, r.triggered_by FROM runs r JOIN workflows w ON w.id = r.workflow_id WHERE r.id = $1",
         )

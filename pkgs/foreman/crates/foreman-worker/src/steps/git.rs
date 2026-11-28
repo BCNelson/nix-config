@@ -31,8 +31,12 @@ async fn auth_env(ctx: &StepCtx, input: &Value) -> Result<(BTreeMap<String, Stri
     };
     let base_url = conn.as_ref().and_then(|c| c.url.clone());
     let header = match &conn {
-        // Authorized Integration: a fresh JWT as a bearer token.
-        Some(c) if c.audience.is_some() => Some(format!("Authorization: Bearer {}", ctx.forge_jwt(c.audience.as_deref().unwrap_or_default(), input).await?)),
+        // Authorized Integration: a fresh JWT, presented the way git
+        // credentials are (Basic, the JWT as the password).
+        Some(c) if c.audience.is_some() => {
+            let jwt = ctx.forge_jwt(c.audience.as_deref().unwrap_or_default(), input).await?;
+            Some(format!("Authorization: Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("foreman:{jwt}"))))
+        }
         Some(c) => c
             .secret()
             .map_err(|e| StepError::fatal(format!("reading git token: {e}")))?

@@ -23,7 +23,7 @@ pub struct App {
     pub dev_login: bool,
     pub machine: SharedMachineAuth,
     discovery: Arc<RwLock<Option<Discovery>>>,
-    issuer: Option<Arc<foreman_worker::issuer::Issuer>>,
+    issuer_enabled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,19 +49,29 @@ impl App {
             dev_login,
             machine: Arc::new(MachineAuth::default()),
             discovery: Arc::default(),
-            issuer: config.issuer.as_ref().and_then(|c| match foreman_worker::issuer::Issuer::load(c, &base_url) {
-                Ok(i) => Some(Arc::new(i)),
+            // The server is the one process that creates the signing key
+            // (workers only read it), and it does so at start.
+            issuer_enabled: config.issuer.as_ref().is_some_and(|c| match foreman_worker::issuer::Issuer::load(c, &base_url) {
+                Ok(_) => true,
                 Err(e) => {
                     tracing::error!(error = %e, "JWT issuer disabled");
-                    None
+                    false
                 }
             }),
             config: Arc::new(config),
         }
     }
 
-    pub fn issuer(&self) -> Option<&foreman_worker::issuer::Issuer> {
-        self.issuer.as_deref()
+    /// The issuer as the key file says now (so a replaced key shows up in
+    /// the JWKS without a restart).
+    pub fn issuer(&self) -> Option<foreman_worker::issuer::Issuer> {
+        if !self.issuer_enabled {
+            return None;
+        }
+        let cfg = self.config.issuer.as_ref()?;
+        foreman_worker::issuer::Issuer::load(cfg, &self.base_url)
+            .inspect_err(|e| tracing::error!(error = %e, "loading the issuer key failed"))
+            .ok()
     }
 
     pub fn secure_cookies(&self) -> bool {

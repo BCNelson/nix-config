@@ -1,0 +1,27 @@
+# Live check of foreman's Forgejo integration: clone, commit, push a branch,
+# open (or update) a PR and leave one living comment in foreman/sandbox,
+# authenticated only by JWTs foreman signs (nixos/romeo/services/foreman/forge.nix).
+name: forge-smoke
+description: Forgejo smoke test through the Authorized Integration (foreman/sandbox).
+triggers:
+  - manual: {}
+steps:
+  - id: checkout
+    kind: git.checkout
+    with: {repo: foreman/sandbox, ref: main, branch: foreman/smoke}
+  - id: edit
+    kind: shell.run
+    needs: [checkout]
+    with: {cmd: "date -u +%FT%TZ > repo/last-smoke.txt"}
+  - id: push
+    kind: git.commit_push
+    needs: [edit]
+    with: {message: "smoke {{ run.id }}"}
+  - id: pr
+    kind: forge.open_pr
+    needs: [push]
+    with: {repo: foreman/sandbox, head: foreman/smoke, base: main, title: "foreman smoke test", body: "Updated by foreman runs; see {{ run.url }}"}
+  - id: comment
+    kind: forge.comment
+    needs: [pr]
+    with: {repo: foreman/sandbox, issue: "{{ steps.pr.output.number }}", key: smoke, body: "Last smoke run {{ run.id }} pushed {{ steps.push.output.sha }}."}

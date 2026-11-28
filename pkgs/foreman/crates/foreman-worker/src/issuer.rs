@@ -78,8 +78,23 @@ fn load_or_create_pem(path: &Path) -> Result<String, String> {
 }
 
 impl Issuer {
+    /// Load the key, creating it if `create` (the server does, at start;
+    /// workers only read it, so exactly one process ever writes the key).
     pub fn load(cfg: &IssuerConfig, base_url: &str) -> Result<Self, String> {
-        let pem = load_or_create_pem(&cfg.key_file)?;
+        Self::load_with(cfg, base_url, true)
+    }
+
+    pub fn load_existing(cfg: &IssuerConfig, base_url: &str) -> Result<Self, String> {
+        Self::load_with(cfg, base_url, false)
+    }
+
+    fn load_with(cfg: &IssuerConfig, base_url: &str, create: bool) -> Result<Self, String> {
+        let pem = if create {
+            load_or_create_pem(&cfg.key_file)?
+        } else {
+            std::fs::read_to_string(&cfg.key_file)
+                .map_err(|e| format!("issuer key {} not readable yet (the server creates it): {e}", cfg.key_file.display()))?
+        };
         let private = rsa::PrivateKey::from_pkcs8_pem(&pem).map_err(|e| format!("issuer key: {e}"))?;
         let (n, e) = (private.n_bytes(), private.e_bytes());
         let kid = hex::encode(&Sha256::digest(&n)[..8]);

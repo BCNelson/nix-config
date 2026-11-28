@@ -14,6 +14,7 @@
   thinClientBuilder = import ./thinClientBuilder;
   opengym = import ./opengym.nix;
   foreman = import ./foreman.nix;
+  forgejoProvision = import ./forgejoProvision;
   checks = import ./checks;
   postgresqlLevel = import ./postgresqlLevel;
 }

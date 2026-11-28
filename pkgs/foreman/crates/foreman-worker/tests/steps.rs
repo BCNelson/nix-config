@@ -357,7 +357,10 @@ async fn forge_steps_authenticate_with_minted_jwts() {
     let kf = key_file.clone();
     let h = harness!(move |dir, cfg| {
         cfg.base_url = Some("https://foreman.example".into());
-        cfg.issuer = Some(serde_json::from_value(json!({"key_file": dir.join("issuer/key.pem"), "ttl": "2m"})).unwrap());
+        let ic: foreman_worker::issuer::IssuerConfig = serde_json::from_value(json!({"key_file": dir.join("issuer/key.pem"), "ttl": "2m"})).unwrap();
+        // The server creates the key; workers only read it.
+        foreman_worker::issuer::Issuer::load(&ic, "https://foreman.example").unwrap();
+        cfg.issuer = Some(ic);
         *kf.lock().unwrap() = dir.join("issuer/key.pem");
         cfg.connections = serde_json::from_value(json!({
             "forge": {"kind": "forgejo", "url": format!("http://{addr}"), "audience": "aud-xyz"}

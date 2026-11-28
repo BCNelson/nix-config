@@ -143,9 +143,13 @@ async fn janitor(pool: &PgPool, cfg: &EngineConfig) -> Result<()> {
 
 /// Run the engine forever: wake on NOTIFY (run dirtied) or every second.
 pub async fn run_engine(pool: PgPool, cfg: EngineConfig, shutdown: tokio::sync::watch::Receiver<bool>) -> Result<()> {
-    sync_schedules(&pool).await?;
+    // Listen before the first sync, so a workflow registered in between
+    // can't slip through; the periodic re-sync below covers anything else
+    // (a dropped connection loses notifications).
     let mut listener = PgListener::connect_with(&pool).await?;
     listener.listen_all(["foreman_runs", "foreman_workflows"]).await?;
+    sync_schedules(&pool).await?;
+    let mut last_sync = Instant::now();
     let mut last_tick = Utc::now() - chrono::Duration::seconds(5);
     let mut last_janitor = Instant::now() - Duration::from_secs(3600);
     let mut shutdown = shutdown;
@@ -156,6 +160,12 @@ pub async fn run_engine(pool: PgPool, cfg: EngineConfig, shutdown: tokio::sync::
             tracing::error!(error = %e, "engine tick failed");
         }
         last_tick = now;
+        if last_sync.elapsed() > Duration::from_secs(60) {
+            if let Err(e) = sync_schedules(&pool).await {
+                tracing::warn!(error = %e, "schedule sync failed");
+            }
+            last_sync = Instant::now();
+        }
         if last_janitor.elapsed() > Duration::from_secs(3600) {
             if let Err(e) = janitor(&pool, &cfg).await {
                 tracing::warn!(error = %e, "janitor failed");
@@ -167,9 +177,11 @@ pub async fn run_engine(pool: PgPool, cfg: EngineConfig, shutdown: tokio::sync::
             n = tokio::time::timeout(Duration::from_secs(1), listener.recv()) => {
                 if let Ok(Ok(note)) = n
                     && note.channel() == "foreman_workflows"
-                    && let Err(e) = sync_schedules(&pool).await
                 {
-                    tracing::warn!(error = %e, "schedule sync failed");
+                    if let Err(e) = sync_schedules(&pool).await {
+                        tracing::warn!(error = %e, "schedule sync failed");
+                    }
+                    last_sync = Instant::now();
                 }
             }
         }

@@ -122,20 +122,15 @@ cli-proxy-api connections, and registers
 only a human can create:
 
 1. ~~SSO~~ (done).
-2. **Forge** (no stored token): foreman is a JWT issuer
-   (`issuer.enable`, `https://foreman.h.b.nel.family/.well-known/openid-configuration`).
-   In Forgejo, as the user the automation should act as: *Settings →
-   Authorized Integrations → New → Generic JWT*, issuer
-   `https://foreman.h.b.nel.family`, capabilities e.g. `write:repository`
-   and `write:issue` limited to the repos foreman may touch, and claim rules
-   such as
-   `{"rules": [{"claim": "workflow", "compare": "in", "values": ["flake-bump-fix", "obsolete-bumps", "pr-review"]}]}`.
-   Save, copy the generated audience, and add
-   `connections.forgejo = { kind = "forgejo"; url = "https://git.bcnelson.dev"; audience = "<audience>"; };`.
-   Every forge API call and git operation then carries a fresh 10-minute
-   JWT with `workflow`, `run_id`, `step_id`, `repository` and
-   `triggered_by` claims. (Forgejo documents git-over-HTTP for the
-   Actions-local integration type; verify a push works with Generic JWT.)
+2. ~~Forge~~ (done, no stored token): foreman is a JWT issuer
+   (`issuer.enable`), and whiskey's `services.forgejo.provision` declares
+   the `foreman` bot, its repository access and an Authorized Integration
+   trusting `https://foreman.h.b.nel.family`. Both ends read issuer,
+   audience, allowed workflows and repos from
+   `nixos/romeo/services/foreman/forge.nix`; to let another workflow or
+   repo use the forge, add it there. `forge-smoke` exercises it live in
+   `foreman/sandbox`. `nix build .#foreman-forgejo-test` covers the whole
+   chain (clone, push, PR, comment, and a rejected workflow).
 3. **Agents**: an Anthropic API key (or a `claude setup-token` token with
    `env = "CLAUDE_CODE_OAUTH_TOKEN"`) and/or a Codex key, as connections.
 4. **Notifications**: a dedicated ntfy topic (not the auto-update topic) as

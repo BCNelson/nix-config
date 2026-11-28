@@ -1,5 +1,6 @@
 { config, lib, pkgs, ... }:
 let
+  foremanForge = import ../../romeo/services/foreman/forge.nix;
   dataDirs = {
     level3 = "/data/level3"; # High
   };
@@ -135,7 +136,45 @@ in
       # off-site every 6h without pruning, so older dumps still exist there.
       age = "3d";
     };
+
+    # Declarative users/orgs/repos/runners/integrations
+    # (modules/nixos/forgejoProvision). Anything not declared here is left
+    # alone, so this can grow one object at a time; existing objects can be
+    # declared too and are then kept in sync.
+    provision = {
+      enable = true;
+
+      # foreman (romeo) acts as this bot through an Authorized Integration: it
+      # signs a short-lived JWT per step, and no token is stored anywhere.
+      users.${foremanForge.user} = {
+        email = "foreman@noreply.git.bcnelson.dev";
+        fullName = "foreman";
+      };
+      repos = {
+        # Scratch repository for foreman's live forge smoke test.
+        "foreman/sandbox".create = {
+          auto_init = true;
+          default_branch = "main";
+          description = "foreman forge smoke tests";
+        };
+        "bcnelson/nix-config".collaborators.${foremanForge.user} = "write";
+      };
+      integrations.foreman = {
+        owner = foremanForge.user;
+        inherit (foremanForge) issuer audience repos;
+        scopes = ["write:repository" "write:issue"];
+        claimRules.rules = [
+          {
+            claim = "workflow";
+            compare = "in";
+            values = foremanForge.workflows;
+          }
+        ];
+        description = "foreman workflows (nixos/romeo/services/foreman/forge.nix)";
+      };
+    };
   };
+
 
   # The dump otherwise includes the repo-archive cache: regenerable downloads,
   # and the reason dump sizes swung between 0.5 and 6GB.

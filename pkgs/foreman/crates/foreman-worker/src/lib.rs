@@ -34,7 +34,7 @@ pub struct Worker {
     pub name: String,
     pub lease: Duration,
     pub custom: Arc<std::collections::HashMap<String, Handler>>,
-    issuer: Arc<std::sync::OnceLock<Result<Arc<issuer::Issuer>, String>>>,
+    issuer: Arc<std::sync::Mutex<Option<Arc<issuer::Issuer>>>>,
 }
 
 impl Worker {
@@ -42,15 +42,18 @@ impl Worker {
         Self { pool, config: Arc::new(config), name, lease: Duration::from_secs(30), custom: Arc::default(), issuer: Arc::default() }
     }
 
-    /// The JWT issuer (key loaded or created on first use).
+    /// The JWT issuer. Workers only read the key the server created (and
+    /// retry later if it isn't there yet); it is cached once loaded.
     pub fn issuer(&self) -> Result<Arc<issuer::Issuer>, String> {
-        self.issuer
-            .get_or_init(|| {
-                let cfg = self.config.issuer.as_ref().ok_or("no `issuer` configured (needed for audience-based connections)")?;
-                let base = self.config.base_url.as_deref().ok_or("no `base_url` configured (it is the JWT issuer)")?;
-                issuer::Issuer::load(cfg, base).map(Arc::new)
-            })
-            .clone()
+        let mut slot = self.issuer.lock().expect("issuer lock");
+        if let Some(i) = &*slot {
+            return Ok(i.clone());
+        }
+        let cfg = self.config.issuer.as_ref().ok_or("no `issuer` configured (needed for audience-based connections)")?;
+        let base = self.config.base_url.as_deref().ok_or("no `base_url` configured (it is the JWT issuer)")?;
+        let i = Arc::new(issuer::Issuer::load_existing(cfg, base)?);
+        *slot = Some(i.clone());
+        Ok(i)
     }
 
     /// Add custom step kinds (`sdk:<worker>/<fn>` → handler).
