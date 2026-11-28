@@ -82,7 +82,7 @@
     connections =
       lib.mapAttrs (n: c:
         lib.filterAttrs (_: v: v != null) {
-          inherit (c) kind url env headers;
+          inherit (c) kind url env headers audience;
           token_file =
             if c.tokenFile != null
             then "connection-${n}"
@@ -112,6 +112,13 @@
           operator_group = cfg.oidc.operatorGroup;
           viewer_group = cfg.oidc.viewerGroup;
         }
+      else null;
+    issuer =
+      if cfg.issuer.enable
+      then {
+        key_file = "${home}/issuer/signing-key.pem";
+        inherit (cfg.issuer) ttl;
+      }
       else null;
     worker = {
       inherit (cfg.worker) tags slots;
@@ -166,6 +173,11 @@
       headers = mkOption {
         type = types.attrsOf types.str;
         default = {};
+      };
+      audience = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Forge connections: the audience of a Forgejo Authorized Integration (Generic JWT) trusting foreman's issuer; steps then authenticate with short-lived JWTs foreman signs instead of a stored token. Needs `issuer.enable`.";
       };
     };
   };
@@ -352,6 +364,15 @@ in {
 
     podman.enable = mkEnableOption "rootless Podman for the foreman user (needed by podman environments)";
 
+    issuer = {
+      enable = mkEnableOption "foreman as a JWT issuer (/.well-known/openid-configuration + JWKS at baseUrl), for Forgejo Authorized Integrations";
+      ttl = mkOption {
+        type = types.str;
+        default = "10m";
+        description = "Lifetime of the JWTs foreman mints for steps.";
+      };
+    };
+
     backup = {
       dir = mkOption {
         type = types.nullOr types.str;
@@ -374,6 +395,10 @@ in {
       {
         assertion = cfg.notifyConnection == null || (cfg.connections ? ${cfg.notifyConnection});
         message = "services.bcnelson.foreman.notifyConnection names an unknown connection.";
+      }
+      {
+        assertion = cfg.issuer.enable || lib.all (c: c.audience == null) (lib.attrValues cfg.connections);
+        message = "services.bcnelson.foreman: a connection with `audience` needs issuer.enable = true.";
       }
       {
         assertion = !cfg.oidc.enable || (cfg.oidc.issuer != "" && cfg.oidc.clientSecretFile != "");
@@ -488,6 +513,8 @@ in {
               UMask = "0077";
               LoadCredential = loadCredential;
               ProtectSystem = "strict";
+              # The issuer's signing key is created here on first start.
+              ReadWritePaths = ["${home}/issuer"];
               ProtectHome = true;
               PrivateTmp = true;
               PrivateDevices = true;
@@ -574,7 +601,7 @@ in {
       };
 
       tmpfiles.rules =
-        ["d ${home}/workspaces 0700 foreman foreman - -"]
+        ["d ${home}/workspaces 0700 foreman foreman - -" "d ${home}/issuer 0700 foreman foreman - -"]
         ++ lib.optional (cfg.backup.dir != null) "d ${cfg.backup.dir} 0750 postgres postgres - -";
 
       timers.foreman-db-backup = mkIf (cfg.backup.dir != null) {

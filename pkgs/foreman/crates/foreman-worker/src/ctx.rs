@@ -149,6 +149,28 @@ impl StepCtx {
 }
 
 impl StepCtx {
+    /// A short-lived JWT for a forge Authorized Integration, carrying claims
+    /// Forgejo's claim rules can match on (`workflow`, `repository`, …).
+    pub async fn forge_jwt(&self, audience: &str, input: &Value) -> Result<String, StepError> {
+        let issuer = self.worker.issuer().map_err(StepError::fatal)?;
+        let (workflow, triggered_by): (String, String) = sqlx::query_as(
+            "SELECT w.name, r.triggered_by FROM runs r JOIN workflows w ON w.id = r.workflow_id WHERE r.id = $1",
+        )
+        .bind(self.task.run_id)
+        .fetch_one(self.pool())
+        .await?;
+        let mut claims = serde_json::Map::new();
+        claims.insert("workflow".into(), Value::String(workflow.clone()));
+        claims.insert("run_id".into(), Value::String(self.task.run_id.to_string()));
+        claims.insert("step_id".into(), Value::String(self.task.step_id.clone()));
+        claims.insert("attempt".into(), Value::from(self.task.attempt));
+        claims.insert("triggered_by".into(), Value::String(triggered_by));
+        if let Some(repo) = input.get("repo").and_then(Value::as_str) {
+            claims.insert("repository".into(), Value::String(repo.to_owned()));
+        }
+        issuer.mint(audience, &format!("foreman:{workflow}:{}", self.task.run_id), claims).map_err(StepError::fatal)
+    }
+
     fn next_seq(&self, name: &str) -> i32 {
         let mut m = self.seq.lock().expect("seq lock");
         let n = m.entry(name.to_owned()).or_insert(0);

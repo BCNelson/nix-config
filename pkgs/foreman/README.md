@@ -83,6 +83,9 @@ Rust (same IR): see the `foreman-sdk` crate docs and `crates/foreman-sdk/tests/s
   (admins) or on the host: `sudo -u foreman foreman token create --name ci --scope workflow:flake-bump-fix:trigger`.
 - Authentik **machine tokens** (client_credentials JWTs for the foreman
   client) are accepted too, mapped to roles by their groups.
+- **Forges** trust foreman itself: with `issuer.enable`, foreman serves OIDC
+  discovery + a JWKS and signs short-lived JWTs per step for connections
+  with an `audience` (Forgejo Authorized Integrations, Generic JWT).
 - **Webhooks**: `/hooks/<workflow>` with a per-workflow HMAC secret
   (Forgejo/Gitea or GitHub signatures); redeliveries are deduplicated.
 - **Agents in runs** get a short-lived `run:<id>:agent` token for their run's
@@ -119,9 +122,20 @@ cli-proxy-api connections, and registers
 only a human can create:
 
 1. ~~SSO~~ (done).
-2. **Forge**: a Forgejo token for a bot user (repo write on the repos
-   workflows touch): `agenix edit` a new secret, `just rekey`, add a
-   `forgejo` connection.
+2. **Forge** (no stored token): foreman is a JWT issuer
+   (`issuer.enable`, `https://foreman.h.b.nel.family/.well-known/openid-configuration`).
+   In Forgejo, as the user the automation should act as: *Settings →
+   Authorized Integrations → New → Generic JWT*, issuer
+   `https://foreman.h.b.nel.family`, capabilities e.g. `write:repository`
+   and `write:issue` limited to the repos foreman may touch, and claim rules
+   such as
+   `{"rules": [{"claim": "workflow", "compare": "in", "values": ["flake-bump-fix", "obsolete-bumps", "pr-review"]}]}`.
+   Save, copy the generated audience, and add
+   `connections.forgejo = { kind = "forgejo"; url = "https://git.bcnelson.dev"; audience = "<audience>"; };`.
+   Every forge API call and git operation then carries a fresh 10-minute
+   JWT with `workflow`, `run_id`, `step_id`, `repository` and
+   `triggered_by` claims. (Forgejo documents git-over-HTTP for the
+   Actions-local integration type; verify a push works with Generic JWT.)
 3. **Agents**: an Anthropic API key (or a `claude setup-token` token with
    `env = "CLAUDE_CODE_OAUTH_TOKEN"`) and/or a Codex key, as connections.
 4. **Notifications**: a dedicated ntfy topic (not the auto-update topic) as

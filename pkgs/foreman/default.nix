@@ -57,6 +57,9 @@ in
     cargoBuildFlags = ["--workspace"];
     doCheck = true;
     cargoTestFlags = ["--workspace"];
+    # Test binaries in debug: release + thin LTO made each one take 15+
+    # minutes to link on romeo, and only the shipped binary needs it.
+    checkType = "debug";
 
     postInstall = ''
       mkdir -p $out/share/foreman

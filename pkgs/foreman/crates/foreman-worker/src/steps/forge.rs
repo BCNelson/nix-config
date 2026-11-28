@@ -23,12 +23,19 @@ struct Forge {
 }
 
 impl Forge {
-    fn new(conn: &Connection) -> Result<Self, StepError> {
+    async fn new(ctx: &StepCtx, conn: &Connection, input: &Value) -> Result<Self, StepError> {
         let github = conn.kind == "github";
         let base = conn.url.clone().unwrap_or_else(|| "https://api.github.com".into());
         let api = if github { base.trim_end_matches('/').to_owned() } else { format!("{}/api/v1", base.trim_end_matches('/')) };
-        let token = conn.secret().map_err(|e| StepError::fatal(format!("reading forge token: {e}")))?;
-        let auth = token.map(|t| if github { format!("Bearer {t}") } else { format!("token {t}") });
+        // An audience means a Forgejo Authorized Integration: a fresh JWT
+        // per step instead of a stored token.
+        let auth = match &conn.audience {
+            Some(aud) => Some(format!("Bearer {}", ctx.forge_jwt(aud, input).await?)),
+            None => {
+                let token = conn.secret().map_err(|e| StepError::fatal(format!("reading forge token: {e}")))?;
+                token.map(|t| if github { format!("Bearer {t}") } else { format!("token {t}") })
+            }
+        };
         Ok(Self { api, auth, github })
     }
 
@@ -51,7 +58,7 @@ impl Forge {
     }
 }
 
-fn forge_for(ctx: &StepCtx, input: &Value) -> Result<Forge, StepError> {
+async fn forge_for(ctx: &StepCtx, input: &Value) -> Result<Forge, StepError> {
     let conn = match input.get("connection").and_then(Value::as_str) {
         Some(n) => ctx.config().connection(n).map_err(StepError::fatal)?.clone(),
         None => ctx
@@ -61,7 +68,7 @@ fn forge_for(ctx: &StepCtx, input: &Value) -> Result<Forge, StepError> {
             .map(|(_, c)| c.clone())
             .ok_or_else(|| StepError::fatal("no forgejo/github connection configured"))?,
     };
-    Forge::new(&conn)
+    Forge::new(ctx, &conn, input).await
 }
 
 fn number(v: &Value, field: &str) -> Result<u64, StepError> {
@@ -78,7 +85,7 @@ pub async fn open_pr(ctx: &StepCtx, input: Value) -> StepResult {
     let base = input.get("base").and_then(Value::as_str).unwrap_or("main");
     let title = str_field(&input, "title")?;
     let body = input.get("body").and_then(Value::as_str).unwrap_or_default();
-    let f = forge_for(ctx, &input)?;
+    let f = forge_for(ctx, &input).await?;
     use reqwest::Method;
     let open = f.call(Method::GET, &format!("/repos/{repo}/pulls?state=open&limit=50&per_page=50"), None).await?;
     let existing = open
@@ -114,7 +121,7 @@ pub async fn merge_pr(ctx: &StepCtx, input: Value) -> StepResult {
     let n = number(&input, "pr")?;
     let method = input.get("method").and_then(Value::as_str).unwrap_or("merge");
     let delete = input.get("delete_branch").and_then(Value::as_bool).unwrap_or(true);
-    let f = forge_for(ctx, &input)?;
+    let f = forge_for(ctx, &input).await?;
     use reqwest::Method;
     if f.github {
         f.call(Method::PUT, &format!("/repos/{repo}/pulls/{n}/merge"), Some(json!({ "merge_method": method }))).await?;
@@ -131,7 +138,7 @@ pub async fn comment(ctx: &StepCtx, input: Value) -> StepResult {
     let repo = str_field(&input, "repo")?;
     let n = number(&input, "issue")?;
     let body = str_field(&input, "body")?;
-    let f = forge_for(ctx, &input)?;
+    let f = forge_for(ctx, &input).await?;
     use reqwest::Method;
     let (body, marker) = match input.get("key").and_then(Value::as_str) {
         Some(k) => {

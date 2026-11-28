@@ -6,6 +6,7 @@
 
 pub mod config;
 mod ctx;
+pub mod issuer;
 mod sandbox;
 mod steps;
 
@@ -33,11 +34,23 @@ pub struct Worker {
     pub name: String,
     pub lease: Duration,
     pub custom: Arc<std::collections::HashMap<String, Handler>>,
+    issuer: Arc<std::sync::OnceLock<Result<Arc<issuer::Issuer>, String>>>,
 }
 
 impl Worker {
     pub fn new(pool: PgPool, config: Config, name: String) -> Self {
-        Self { pool, config: Arc::new(config), name, lease: Duration::from_secs(30), custom: Arc::default() }
+        Self { pool, config: Arc::new(config), name, lease: Duration::from_secs(30), custom: Arc::default(), issuer: Arc::default() }
+    }
+
+    /// The JWT issuer (key loaded or created on first use).
+    pub fn issuer(&self) -> Result<Arc<issuer::Issuer>, String> {
+        self.issuer
+            .get_or_init(|| {
+                let cfg = self.config.issuer.as_ref().ok_or("no `issuer` configured (needed for audience-based connections)")?;
+                let base = self.config.base_url.as_deref().ok_or("no `base_url` configured (it is the JWT issuer)")?;
+                issuer::Issuer::load(cfg, base).map(Arc::new)
+            })
+            .clone()
     }
 
     /// Add custom step kinds (`sdk:<worker>/<fn>` → handler).

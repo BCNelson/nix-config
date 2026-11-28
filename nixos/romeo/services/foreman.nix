@@ -26,6 +26,9 @@
     # are what gets backed up (same as linkwarden, tendant, gotosocial).
     backup.dir = "${config.data.dirs.level2}/foreman/db-dumps";
     podman.enable = true;
+    # Forgejo Authorized Integrations trust JWTs from
+    # https://foreman.h.b.nel.family/.well-known/openid-configuration.
+    issuer.enable = true;
     workflows = [./foreman/workflows];
 
     worker = {

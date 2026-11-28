@@ -411,9 +411,18 @@ async fn dedup_key_returns_same_run() {
 async fn cron_fires_once_per_slot() {
     let h = harness!();
     h.register("name: ticker\ntriggers: [{cron: {schedule: \"* * * * * *\"}}]\nsteps:\n  - {id: a, kind: noop}\n").await;
-    tokio::time::sleep(Duration::from_millis(3500)).await;
+    // Every second; under a loaded test machine ticks can be slow, so wait
+    // for two fires rather than a fixed time.
+    let mut n = 0;
+    for _ in 0..150 {
+        n = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM runs").fetch_one(&h.pool).await.unwrap();
+        if n >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(n >= 2, "cron should have fired twice (got {n})");
     let (n, distinct): (i64, i64) = sqlx::query_as("SELECT count(*), count(DISTINCT dedup_key) FROM runs").fetch_one(&h.pool).await.unwrap();
-    assert!(n >= 2, "cron should have fired (got {n})");
     assert_eq!(n, distinct, "one run per fire time");
     h.shutdown().await;
 }

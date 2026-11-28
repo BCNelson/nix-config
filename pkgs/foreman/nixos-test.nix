@@ -136,6 +136,7 @@ testers.runNixOSTest {
           };
         };
         notifyConnection = "ntfy";
+        issuer.enable = true;
         webhooks.hooky = {
           kind = "hmac_forgejo";
           secretFile = secret "hook-secret" "whsecret";
@@ -241,9 +242,17 @@ testers.runNixOSTest {
         assert steps["s"]["attempt"] >= 2, steps
         assert steps["s"]["output"]["stdout"] == "survived", steps
 
+    with subtest("foreman serves its JWT issuer metadata"):
+        d = json.loads(machine.succeed("curl -fsS http://127.0.0.1:8470/.well-known/openid-configuration"))
+        assert d["jwks_uri"].endswith("/.well-known/jwks.json"), d
+        k = json.loads(machine.succeed("curl -fsS http://127.0.0.1:8470/.well-known/jwks.json"))
+        assert k["keys"][0]["alg"] == "RS256", k
+        machine.succeed("test \"$(stat -c %a /var/lib/foreman/issuer/signing-key.pem)\" = 600")
+
     with subtest("backup and health check"):
         machine.succeed("systemctl start foreman-db-backup.service")
-        machine.succeed("pg_restore --list /var/backup/foreman/foreman-*.dump | grep -q 'TABLE public runs'")
+        # The newest dump (the timer may have produced one too).
+        machine.succeed("pg_restore --list \"$(ls -t /var/backup/foreman/foreman-*.dump | head -n1)\" | grep -q 'TABLE public runs'")
         machine.succeed("systemctl start check-foreman.service")
   '';
 }

@@ -81,9 +81,11 @@ async fn serve_mock() -> (SocketAddr, Mock) {
         .route(
             "/api/v1/repos/{o}/{r}/issues/{n}/comments",
             get(|State(m): State<Mock>| async move { Json(Value::Array(m.comments.lock().unwrap().clone())) }).post(
-                |State(m): State<Mock>, Json(b): Json<Value>| async move {
+                |State(m): State<Mock>, headers: axum::http::HeaderMap, Json(b): Json<Value>| async move {
                     let c = json!({"id": 99, "body": b["body"], "html_url": "http://forge/c/99"});
                     m.comments.lock().unwrap().push(c.clone());
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+                    m.record("auth", json!(auth));
                     m.record("comment.create", b);
                     Json(c)
                 },
@@ -345,5 +347,41 @@ steps:
     assert_eq!(s["s"]["output"]["data"], json!({"a": 1}));
     assert_eq!(s["s"]["output"]["last"], "done");
     assert_eq!(s["branch"]["status"], "completed");
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forge_steps_authenticate_with_minted_jwts() {
+    let (addr, mock) = serve_mock().await;
+    let key_file = std::sync::Arc::new(std::sync::Mutex::new(std::path::PathBuf::new()));
+    let kf = key_file.clone();
+    let h = harness!(move |dir, cfg| {
+        cfg.base_url = Some("https://foreman.example".into());
+        cfg.issuer = Some(serde_json::from_value(json!({"key_file": dir.join("issuer/key.pem"), "ttl": "2m"})).unwrap());
+        *kf.lock().unwrap() = dir.join("issuer/key.pem");
+        cfg.connections = serde_json::from_value(json!({
+            "forge": {"kind": "forgejo", "url": format!("http://{addr}"), "audience": "aud-xyz"}
+        }))
+        .unwrap();
+    });
+    h.register("name: jwt\nsteps:\n  - {id: c, kind: forge.comment, with: {repo: o/r, issue: 1, body: hi}}\n").await;
+    let run = h.start("jwt", json!({})).await;
+    assert_eq!(h.finish(run).await, "succeeded", "{}", h.log(run).await);
+    let auth = mock.calls("auth");
+    let token = auth[0].as_str().unwrap().strip_prefix("Bearer ").expect("bearer JWT").to_owned();
+
+    // Verify it exactly as Forgejo would: against the issuer's JWKS.
+    let cfg = foreman_worker::issuer::IssuerConfig { key_file: key_file.lock().unwrap().clone(), ttl: "2m".into() };
+    let issuer = foreman_worker::issuer::Issuer::load(&cfg, "https://foreman.example").unwrap();
+    let jwks: jsonwebtoken::jwk::JwkSet = serde_json::from_value(issuer.jwks()).unwrap();
+    let kid = jsonwebtoken::decode_header(&token).unwrap().kid.unwrap();
+    let mut v = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+    v.set_audience(&["aud-xyz"]);
+    v.set_issuer(&["https://foreman.example"]);
+    let claims = jsonwebtoken::decode::<Value>(&token, &jsonwebtoken::DecodingKey::from_jwk(jwks.find(&kid).unwrap()).unwrap(), &v).unwrap().claims;
+    assert_eq!(claims["workflow"], "jwt");
+    assert_eq!(claims["repository"], "o/r");
+    assert_eq!(claims["run_id"], run.to_string());
+    assert_eq!(claims["step_id"], "c");
     h.shutdown().await;
 }

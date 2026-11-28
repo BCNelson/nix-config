@@ -23,6 +23,7 @@ pub struct App {
     pub dev_login: bool,
     pub machine: SharedMachineAuth,
     discovery: Arc<RwLock<Option<Discovery>>>,
+    issuer: Option<Arc<foreman_worker::issuer::Issuer>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -38,7 +39,6 @@ impl App {
         let base_url = config.base_url.clone().unwrap_or_else(|| engine.base_url.clone());
         Self {
             pool,
-            config: Arc::new(config),
             engine,
             base_url: base_url.trim_end_matches('/').to_owned(),
             http: reqwest::Client::builder()
@@ -49,7 +49,19 @@ impl App {
             dev_login,
             machine: Arc::new(MachineAuth::default()),
             discovery: Arc::default(),
+            issuer: config.issuer.as_ref().and_then(|c| match foreman_worker::issuer::Issuer::load(c, &base_url) {
+                Ok(i) => Some(Arc::new(i)),
+                Err(e) => {
+                    tracing::error!(error = %e, "JWT issuer disabled");
+                    None
+                }
+            }),
+            config: Arc::new(config),
         }
+    }
+
+    pub fn issuer(&self) -> Option<&foreman_worker::issuer::Issuer> {
+        self.issuer.as_deref()
     }
 
     pub fn secure_cookies(&self) -> bool {

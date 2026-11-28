@@ -19,7 +19,7 @@ use crate::ctx::{StepCtx, StepError, StepResult, str_field};
 use crate::sandbox::{self, Spec};
 use crate::steps::shell::environment_of;
 
-fn auth_env(ctx: &StepCtx, input: &Value) -> Result<(BTreeMap<String, String>, Option<String>), StepError> {
+async fn auth_env(ctx: &StepCtx, input: &Value) -> Result<(BTreeMap<String, String>, Option<String>), StepError> {
     let mut vars = BTreeMap::new();
     let conn = match input.get("connection").and_then(Value::as_str) {
         Some(n) => Some(ctx.config().connection(n).map_err(StepError::fatal)?.clone()),
@@ -30,13 +30,19 @@ fn auth_env(ctx: &StepCtx, input: &Value) -> Result<(BTreeMap<String, String>, O
             .map(|(_, c)| c.clone()),
     };
     let base_url = conn.as_ref().and_then(|c| c.url.clone());
-    if let Some(c) = &conn
-        && let Some(token) = c.secret().map_err(|e| StepError::fatal(format!("reading git token: {e}")))?
-    {
-        let basic = base64::engine::general_purpose::STANDARD.encode(format!("foreman:{token}"));
+    let header = match &conn {
+        // Authorized Integration: a fresh JWT as a bearer token.
+        Some(c) if c.audience.is_some() => Some(format!("Authorization: Bearer {}", ctx.forge_jwt(c.audience.as_deref().unwrap_or_default(), input).await?)),
+        Some(c) => c
+            .secret()
+            .map_err(|e| StepError::fatal(format!("reading git token: {e}")))?
+            .map(|token| format!("Authorization: Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("foreman:{token}")))),
+        None => None,
+    };
+    if let Some(h) = header {
         vars.insert("GIT_CONFIG_COUNT".into(), "1".into());
         vars.insert("GIT_CONFIG_KEY_0".into(), "http.extraHeader".into());
-        vars.insert("GIT_CONFIG_VALUE_0".into(), format!("Authorization: Basic {basic}"));
+        vars.insert("GIT_CONFIG_VALUE_0".into(), h);
     }
     vars.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
     Ok((vars, base_url))
@@ -67,7 +73,7 @@ async fn script(ctx: &StepCtx, input: &Value, vars: BTreeMap<String, String>, bo
 
 pub async fn checkout(ctx: &StepCtx, input: Value) -> StepResult {
     let repo = str_field(&input, "repo")?;
-    let (mut vars, base) = auth_env(ctx, &input)?;
+    let (mut vars, base) = auth_env(ctx, &input).await?;
     let url = if repo.contains("://") {
         repo.to_owned()
     } else {
@@ -107,7 +113,7 @@ echo "path=$FM_DIR"
 
 pub async fn commit_push(ctx: &StepCtx, input: Value) -> StepResult {
     let message = str_field(&input, "message")?;
-    let (mut vars, _) = auth_env(ctx, &input)?;
+    let (mut vars, _) = auth_env(ctx, &input).await?;
     vars.insert("FM_DIR".into(), input.get("dir").and_then(Value::as_str).unwrap_or("repo").into());
     vars.insert("FM_MSG".into(), message.into());
     vars.insert("FM_BRANCH".into(), input.get("branch").and_then(Value::as_str).unwrap_or_default().into());

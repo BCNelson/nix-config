@@ -18,6 +18,8 @@ pub struct Config {
     pub webhooks: BTreeMap<String, Webhook>,
     pub notify: Option<NotifyConfig>,
     pub oidc: Option<Oidc>,
+    /// foreman as a JWT issuer (Forgejo Authorized Integrations).
+    pub issuer: Option<crate::issuer::IssuerConfig>,
     pub worker: WorkerSettings,
 }
 
@@ -35,6 +37,10 @@ pub struct Connection {
     pub env: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// Forge connections: authenticate with a short-lived JWT foreman signs
+    /// for this audience (the value Forgejo shows for the Authorized
+    /// Integration) instead of a stored token.
+    pub audience: Option<String>,
 }
 
 impl Connection {

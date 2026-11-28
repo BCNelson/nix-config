@@ -166,6 +166,26 @@ async fn tokens_scope_every_route() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn serves_issuer_discovery_and_jwks() {
+    let s = server!(false, |dir, cfg| {
+        cfg.issuer = Some(serde_json::from_value(json!({"key_file": dir.join("issuer/key.pem")})).unwrap());
+    });
+    let c = client();
+    let d: Value = c.get(format!("{}/.well-known/openid-configuration", s.url)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(d["issuer"], s.url);
+    assert_eq!(d["jwks_uri"], format!("{}/.well-known/jwks.json", s.url));
+    let jwks: Value = c.get(format!("{}/.well-known/jwks.json", s.url)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(jwks["keys"][0]["kty"], "RSA");
+    assert_eq!(jwks["keys"][0]["alg"], "RS256");
+    s.stop();
+    // Without an issuer configured, the endpoints don't exist.
+    let s = server!(false);
+    let r = client().get(format!("{}/.well-known/jwks.json", s.url)).send().await.unwrap();
+    assert_eq!(r.status(), 404);
+    s.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sse_streams_log_until_done() {
     let s = server!(false);
     s.register(HELLO).await;
