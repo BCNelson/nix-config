@@ -448,6 +448,13 @@ in {
             allow 192.168.0.0/16;
             deny all;
           '';
+          # Issuer metadata and public keys must be reachable by the forge
+          # (Forgejo fetches them from wherever it runs), even when the rest
+          # of the vhost is LAN/tailnet-only. They contain nothing secret.
+          locations."/.well-known/" = mkIf cfg.issuer.enable {
+            proxyPass = "http://127.0.0.1:${toString cfg.port}";
+            extraConfig = "allow all;";
+          };
           locations."/" = {
             proxyPass = "http://127.0.0.1:${toString cfg.port}";
             # SSE log streams and long MCP waits: no buffering, long reads.
