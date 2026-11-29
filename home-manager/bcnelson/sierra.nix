@@ -10,7 +10,13 @@ let
   # `bao` aimed at the OpenBao server on romeo (nixos/romeo/services/openbao.nix),
   # over the tailnet. A wrapper rather than a global BAO_ADDR, so a plain `bao`
   # never talks to romeo by accident. `romeo-bao bootstrap` runs the setup
-  # script that romeo installs as openbao-bootstrap; it wants BAO_TOKEN set.
+  # script that romeo installs as openbao-bootstrap.
+  #
+  # The token comes from $XDG_CONFIG_HOME/openbao/token (sierra's own orphan
+  # root-policy token, display name "sierra"; the Bitwarden root token never
+  # lives on disk here) unless BAO_TOKEN is already set, so a one-off
+  # `BAO_TOKEN=... romeo-bao ...` still wins. Like ssh with a private key, it
+  # refuses a token file that group or others can read.
   romeoBaoBootstrap = pkgs.writeShellApplication {
     name = "romeo-bao-bootstrap";
     runtimeInputs = [ pkgs.openbao pkgs.jq ];
@@ -18,9 +24,18 @@ let
   };
   romeoBao = pkgs.writeShellApplication {
     name = "romeo-bao";
-    runtimeInputs = [ pkgs.openbao ];
+    runtimeInputs = [ pkgs.openbao pkgs.coreutils ];
     text = ''
       export BAO_ADDR=https://bao.romeo.b.nel.family
+      token_file="''${XDG_CONFIG_HOME:-$HOME/.config}/openbao/token"
+      if [ -z "''${BAO_TOKEN:-}" ] && [ -f "$token_file" ]; then
+        if [ "$(stat -c %a "$token_file")" != 600 ] && [ "$(stat -c %a "$token_file")" != 400 ]; then
+          echo "romeo-bao: $token_file must be private: chmod 600 '$token_file'" >&2
+          exit 1
+        fi
+        BAO_TOKEN=$(cat "$token_file")
+        export BAO_TOKEN
+      fi
       if [ "''${1:-}" = bootstrap ]; then
         exec ${romeoBaoBootstrap}/bin/romeo-bao-bootstrap
       fi
