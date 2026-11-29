@@ -16,6 +16,15 @@
 #   policy forgejo-actions
 #                       read ci/<that repo>/*, templated on the alias, so one
 #                       role serves every repo and none can read another's.
+#   policy admin        everything except what only root can do, for the
+#                       per-machine admin tokens (e.g. sierra's), so the root
+#                       token can stay in Bitwarden. Mint one with:
+#                         bao token create -orphan -policy=admin \
+#                           -display-name=sierra -period=720h
+#                       -orphan so revoking root, or another token, does not
+#                       take it down too; -period so it never hits a max TTL
+#                       but lapses after 30 days unused (`bao token renew`).
+#                       Longer periods are clamped to the 32-day system max.
 #
 # The audit device is not here: OpenBao only accepts audit devices declared
 # in its config (../openbao.nix).
@@ -59,6 +68,12 @@ path "ci/metadata/{{identity.entity.aliases.${accessor}.name}}/*" {
 }
 EOF
 
+bao policy write admin - <<'EOF'
+path "*" {
+  capabilities = ["create", "read", "update", "patch", "delete", "list", "sudo"]
+}
+EOF
+
 jq -n \
   --arg aud "$AUDIENCE" \
   --argjson owners "$OWNERS" \
@@ -80,4 +95,4 @@ jq -n \
     token_max_ttl: "1h"
   }' | bao write auth/jwt/role/forgejo-actions -
 
-echo "OpenBao configured: role forgejo-actions, secrets under ci/<owner>/<repo>/."
+echo "OpenBao configured: role forgejo-actions, secrets under ci/<owner>/<repo>/, policy admin."
