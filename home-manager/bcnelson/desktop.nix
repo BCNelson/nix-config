@@ -20,7 +20,6 @@ in
     ./_mixins/zen.nix
     ./_mixins/programs/ghostty.nix
     ../_mixins/programs/chrome.nix
-    ../_mixins/programs/vscode.nix
     ../_mixins/programs/zed.nix
     ../_mixins/programs/super-productivity.nix
   ]

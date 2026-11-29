@@ -8,7 +8,7 @@
     enable = true;
     openFirewall = true;
   };
-  # Add nix-ld so that we can use vscode remote ssh
+  # nix-ld so foreign binaries (e.g. remote editor servers) run
   programs.nix-ld.enable = true;
 
   # Passwordless sudo for wheel-group users on servers.
