@@ -21,6 +21,13 @@ in {
     generator.script = "alnum";
   };
 
+  # Claude Code subscription token for agent steps (`claude setup-token` on a
+  # workstation, pasted with `agenix edit`). Hand-entered: there is no
+  # generator, so romeo does not evaluate until it has been created and rekeyed.
+  age.secrets.foreman-anthropic = {
+    rekeyFile = ./secrets/foreman_anthropic.age;
+  };
+
   services.bcnelson.foreman = {
     enable = true;
     host = "foreman.h.b.nel.family";
@@ -57,8 +64,9 @@ in {
     };
 
     environments = {
-      # codex: agent steps through the cli-proxy-api connection.
-      local.packages = with pkgs; [jq curl nix codex];
+      # codex through the cli-proxy-api connection, claude-code through the
+      # anthropic connection.
+      local.packages = with pkgs; [jq curl nix codex claude-code];
       # Rootless container (pasta networking) for steps that should not touch
       # the host.
       box = {
@@ -95,6 +103,15 @@ in {
         kind = "openai_compat";
         url = "http://127.0.0.1:8317/v1/";
         tokenFile = config.age.secrets.cli-proxy-api-key.path;
+      };
+      # Subscription mode: CLAUDE_CODE_OAUTH_TOKEN can't be read by --bare,
+      # so the driver isolates Claude by hand (empty HOME, its own MCP
+      # config, no hooks or project settings). Picked up by default by every
+      # `driver: claude` step.
+      anthropic = {
+        kind = "anthropic";
+        tokenFile = config.age.secrets.foreman-anthropic.path;
+        env = "CLAUDE_CODE_OAUTH_TOKEN";
       };
     };
   };

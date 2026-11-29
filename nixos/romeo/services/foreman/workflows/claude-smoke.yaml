@@ -1,0 +1,25 @@
+# Live check of Claude Code in subscription mode (the anthropic connection,
+# a `claude setup-token` token): asked to create a file, with an independent
+# shell step verifying it. The Claude twin of agent-smoke.
+name: claude-smoke
+description: Real Claude Code run on the subscription token; verifies the agent's edit.
+triggers:
+  - manual: {}
+steps:
+  - id: agent
+    kind: agent.run
+    timeout: 10m
+    retry: {max_attempts: 2, backoff: 30s}
+    with:
+      driver: claude
+      connection: anthropic
+      model: "{{ input.model | default('sonnet') }}"
+      permission_mode: acceptEdits
+      session_key: "claude-smoke/{{ run.date }}"
+      prompt: >-
+        Create a file named hello.txt in the current directory whose entire
+        content is the single word: foreman. Then reply with one short sentence.
+  - id: verify
+    kind: shell.run
+    needs: [agent]
+    with: {cmd: "test \"$(cat hello.txt)\" = foreman && echo verified"}
