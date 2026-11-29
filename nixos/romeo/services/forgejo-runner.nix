@@ -24,6 +24,30 @@ let
   hostFromJobs = "host.containers.internal";
   cacheProxyPort = 4101;
 
+  # Jobs that build with Nix use romeo's nix-daemon instead of a Nix of their
+  # own: the job opts in by mounting /nix read-only (container.volumes in the
+  # workflow) and putting ciNixBin on its PATH. The client in the container
+  # talks to the daemon over /nix/var/nix/daemon-socket (connecting to a
+  # socket works on a read-only mount); builds run in romeo's sandbox as
+  # nixbld and land in romeo's store, so they are shared and cached between
+  # jobs. Job code itself stays in the rootless container, and the runner
+  # user is not a trusted Nix user, so it cannot change substituters or
+  # disable the sandbox. Opt-in, not in `options`: a global /nix mount would
+  # cover the nixos/nix image's own /nix and break those jobs.
+  #   container:
+  #     image: ghcr.io/catthehacker/ubuntu:act-22.04
+  #     volumes: ["/nix:/nix:ro"]
+  #   env: { NIX_REMOTE: daemon }
+  #   steps: - run: echo /nix/var/ci/bin >> "$GITHUB_PATH"
+  # Builds run outside user-1010.slice, so the CI memory cap below doesn't
+  # cover them.
+  ciNixDir = "/nix/var/ci";
+  ciNix = pkgs.buildEnv {
+    name = "forgejo-ci-nix";
+    paths = [ config.nix.package ];
+    pathsToLink = [ "/bin" ];
+  };
+
   runnerSecretFile = ../../../secrets/store/shared/forgejo_runner_romeo.age;
   # Written by the generator (modules/nixos/forgejoProvision/runner-secret.nix).
   runnerUuidFile = ../../../secrets/store/shared/forgejo_runner_romeo.pub;
@@ -111,7 +135,10 @@ in
         # Raising is always allowed, and throwaway job containers should be
         # the kernel's first OOM victims on romeo anyway.
         options = "-v ${podmanSocket}:${jobPodmanSocket} --oom-score-adj=500";
-        valid_volumes = [ podmanSocket ];
+        valid_volumes = [
+          podmanSocket
+          "/nix"
+        ];
       };
       server.connections.forgejo = {
         url = "https://git.bcnelson.dev/";
@@ -120,6 +147,10 @@ in
     };
     secrets.server.connections.forgejo.token_url = config.age.secrets.forgejo-runner-romeo.path;
   };
+
+  # The stable path jobs put on PATH (see ciNix above). Part of the system
+  # closure, so it survives garbage collection.
+  systemd.tmpfiles.rules = [ "L+ ${ciNixDir} - - - - ${ciNix}" ];
 
   systemd.services.forgejo-runner-romeo = {
     requires = [ userManager ];

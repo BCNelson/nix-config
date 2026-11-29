@@ -107,4 +107,59 @@ jq -n \
     token_max_ttl: "1h"
   }' | bao write auth/jwt/role/forgejo-actions -
 
-echo "OpenBao configured: role forgejo-actions, secrets under ci/<owner>/<repo>/, policy admin."
+# ---- APK signing (bcnelson/oscar-os) ----
+# apk/                Transit mount holding the release keys of the apps
+#                     oscar-os publishes for other Android devices. Keys are
+#                     made offline, backed up to Bitwarden, then imported
+#                     non-exportable by oscar-os's scripts/signing-key.sh;
+#                     nothing here creates or deletes a key.
+#   oscar-<app>       release key, usable only by role apk-<app>: a push of
+#                     the tag <app>-v* in $APK_REPO.
+#   oscar-dev         the .dev builds' key, usable by role apk-dev: a push to
+#                     main in $APK_REPO.
+# A role's token can call sign/ on its one key and read its public key; no
+# role can read ci/, and the forgejo-actions role cannot reach apk/.
+APK_REPO="bcnelson/oscar-os"
+APK_APPS=(assist launcher automate)
+
+if ! bao secrets list -format=json | jq -e '."apk/"' >/dev/null; then
+  bao secrets enable -path=apk transit
+fi
+
+apk_role() { # apk_role ROLE POLICY KEY REF-GLOB
+  local role="$1" policy="$2" key="$3" ref="$4"
+  bao policy write "$policy" - <<EOF
+path "apk/sign/$key" { capabilities = ["update"] }
+path "apk/sign/$key/*" { capabilities = ["update"] }
+path "apk/keys/$key" { capabilities = ["read"] }
+EOF
+  # glob: only the ref has a wildcard; repository and event_name match exactly.
+  jq -n \
+    --arg aud "$AUDIENCE" --arg repo "$APK_REPO" --arg ref "$ref" --arg policy "$policy" \
+    '{
+      role_type: "jwt",
+      bound_audiences: [$aud],
+      bound_claims_type: "glob",
+      bound_claims: { repository: $repo, ref: $ref, event_name: "push" },
+      user_claim: "repository",
+      claim_mappings: { ref: "ref", workflow: "workflow", actor: "actor", sha: "sha" },
+      token_policies: [$policy],
+      token_no_default_policy: true,
+      token_ttl: "15m",
+      token_max_ttl: "30m"
+    }' | bao write "auth/jwt/role/$role" -
+}
+
+for app in "${APK_APPS[@]}"; do
+  apk_role "apk-$app" "apk-sign-$app" "oscar-$app" "refs/tags/$app-v*"
+done
+apk_role apk-dev apk-sign-dev oscar-dev "refs/heads/main"
+
+missing=()
+for app in "${APK_APPS[@]}" dev; do
+  bao read "apk/keys/oscar-$app" >/dev/null 2>&1 || missing+=("oscar-$app")
+done
+[ ${#missing[@]} = 0 ] ||
+  echo "APK keys not imported yet: ${missing[*]} (oscar-os: scripts/signing-key.sh)."
+
+echo "OpenBao configured: role forgejo-actions, secrets under ci/<owner>/<repo>/, policy admin, APK signing roles apk-<app> and apk-dev."

@@ -69,3 +69,39 @@ but it has not been tested against Forgejo.
 - **Audit log:** stdout, so it's in romeo's journal (`journalctl -u openbao`).
 - **More owners:** edit `OWNERS` in `bootstrap.sh` (e.g. add `home-first`)
   and rerun `openbao-bootstrap`.
+
+## APK signing (Transit)
+
+`apk/` is a Transit mount with the release keys of the apps that
+bcnelson/oscar-os publishes for other Android devices (oscar-os
+`docs/key-policy.md`). The private keys are imported non-exportable, so
+nothing can read them back over the API; jobs only get a signature.
+
+| Key                                    | Role (`auth/jwt/role/…`) | Who can log in                          |
+|----------------------------------------|--------------------------|-----------------------------------------|
+| `oscar-assist`, `-launcher`, `-automate` | `apk-<app>`              | a push of tag `<app>-v*` in oscar-os    |
+| `oscar-dev`                            | `apk-dev`                | a push to `main` in oscar-os            |
+
+Each role's token (15 minutes, no `default` policy) can call
+`apk/sign/<its key>` and read that key's public half. `openbao-bootstrap`
+makes the mount, roles and policies but never a key: keys come from oscar-os's
+`scripts/signing-key.sh` (Bitwarden backup first, then import). Apps are
+listed in `APK_APPS` in `bootstrap.sh`.
+
+A job logs in like the example above, with `role: "apk-<app>"`, then signs a
+digest (RSA 4096 → SHA-512, as apksig does for keys over 3072 bits):
+
+```
+curl -fsS -H "X-Vault-Token: $token" -X POST \
+  --data "{\"input\":\"$digest_b64\",\"prehashed\":true,\"signature_algorithm\":\"pkcs1v15\"}" \
+  "$BAO/v1/apk/sign/oscar-assist/sha2-512"
+```
+
+What stops someone else signing: the role checks repository, ref and event in
+Forgejo's signed ID token, so it comes down to who can push `*-v*` tags (and
+`main`) to oscar-os. Protect those tags in Forgejo.
+
+Limits of "non-exportable": root on romeo has the raft data and the unseal
+key, so it has the keys; so does anyone with a backup of
+`level1/openbao` *and* the agenix master key. The Bitwarden item is the
+deliberate exportable copy.
