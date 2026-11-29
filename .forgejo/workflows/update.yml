@@ -104,8 +104,10 @@ jobs:
         run: |
           [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || { echo "no ID token (enable-openid-connect)"; exit 1; }
           resp=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$FOREMAN")
-          jwt=$(printf '%s' "$resp" | sed -n 's/.*"value" *: *"\([^"]*\)".*/\1/p')
-          [ -n "$jwt" ] || { echo "unexpected ID token response shape"; exit 1; }
+          # {"value":"<jwt>"}; the nixos/nix image has no sed, grep or jq.
+          jwt=${resp#*\"value\":\"}
+          jwt=${jwt%%\"*}
+          case "$jwt" in eyJ*) ;; *) echo "unexpected ID token response shape"; exit 1 ;; esac
           if [ "$TEST" = true ]; then
             input="{\"run_url\": \"$RUN_URL\", \"inject\": true, \"dry_run\": true, \"hosts\": [\"romeo-2\"]}"
           else
