@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -53,13 +53,17 @@ function items(p, git) {
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
       ];
-    case "space":
+    case "space": {
+      const pinned = Boolean((shared("space.pins") ?? {})[tg.id]);
       return [
         ["Rename", "space.rename", { id: tg.id }],
+        // Kept by my-spaces (keepPins): it comes back when its last tab closes.
+        [pinned ? "Unpin" : "Pin", "pin", { id: tg.id }],
         ...(git ? [["New worktree from main", "worktree-main", { space: tg.id }], ["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
-        ["Close", "space.close", { id: tg.id }],
+        pinned ? ["Unpin and close", "unpin-close", { id: tg.id }] : ["Close", "space.close", { id: tg.id }],
       ];
+    }
     default:
       return [
         ["New space", "space.new", {}],
@@ -72,8 +76,19 @@ function items(p, git) {
   }
 }
 
+// Pin a space (my-spaces makes it again when it closes), or unpin it. The pin
+// keeps what it takes to make it again: name if named, folder, machine, color.
+function togglePin(id) {
+  const pins = { ...(shared("space.pins") ?? {}) };
+  const s = spaces().find((s) => s.id === id);
+  if (pins[id]) delete pins[id];
+  else if (s) pins[id] = { name: s.name, named: Boolean(s.named), folder: place(s) ?? null, machine: s.machine ?? null, color: (shared("space.colors") ?? {})[id] ?? null };
+  setShared("space.pins", pins);
+}
+
 function menuIcon(command) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" || command === "worktree-main" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  if (command === "pin") return "mods/workspace-chrome/pin.svg";
+  const name = command.endsWith(".close") || command === "unpin-close" ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" || command === "worktree-main" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -106,7 +121,11 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
-    else if (it[1] === "worktree-main") openOverlay({ mod: "worktree-main", kind: "dialog", width: 460, height: 250, props: it[2] });
+    else if (it[1] === "pin") togglePin(it[2].id);
+    else if (it[1] === "unpin-close") {
+      togglePin(it[2].id);
+      run("space.close", it[2]);
+    } else if (it[1] === "worktree-main") openOverlay({ mod: "worktree-main", kind: "dialog", width: 460, height: 250, props: it[2] });
     else run(it[1], it[2]);
   }
 
@@ -132,7 +151,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "unpin-close" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)

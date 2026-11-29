@@ -90,6 +90,9 @@ in
       # my-menu (the item), my-spaces (opens my-menu), and layouts.my-main
       # below (uses my-spaces). Clones never get upstream updates; re-clone
       # from a newer app with `herdr-app do mod.clone` and reapply the change.
+      # The same pair adds pinned spaces (menu Pin/Unpin): the app drops a
+      # space with its last tab and has no setting against it, so my-spaces
+      # makes a pinned one again in its place (keepPins).
       my-menu = ./app/mods/my-menu;
       my-spaces = ./app/mods/my-spaces;
     };

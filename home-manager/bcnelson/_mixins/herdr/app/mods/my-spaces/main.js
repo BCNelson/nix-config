@@ -63,6 +63,10 @@ export default class Spaces extends View {
     this.over = null;
     this.machines = [];
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
+    this.seen = {}; // pinned space -> its index the last time it was here
+    this.gone = {}; // pinned space -> when it went missing
+    this.active = null; // the selected space at the last look
+    this.restoring = null; // a pinned space being made again (see keepPins)
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // `git status` walks the whole tree, on another machine a process there:
@@ -73,10 +77,93 @@ export default class Spaces extends View {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces();
+    this.keepPins(now, sp);
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
     if (sp.some((s) => !this.shown.has(s.id))) cx.notify();
+  }
+
+  // Pinned spaces (shared "space.pins", toggled from the space menu) come back
+  // when they close. The app drops a space with its last tab (model.rs
+  // remove_tab) and has no setting to keep it, so this makes a new one in its
+  // place: same name (if it was named), folder, machine, color and position,
+  // and the selection stays where it was. The new space gets a new id; the pin
+  // moves to it. Closing one for good takes Unpin (the menu's "Unpin and
+  // close" does both).
+  //
+  // Only a space this copy saw a moment ago counts as closed: at start, or
+  // while a machine's layout is loading or unreachable, its spaces are simply
+  // not listed yet, and making them again would duplicate them. Each restore
+  // is tried once; a space it can't find afterwards is left alone.
+  keepPins(now, sp) {
+    const pins = shared("space.pins") ?? {};
+    const ids = new Set(sp.map((s) => s.id));
+    const ready = (m) => {
+      const k = machines().find((k) => (k.name ?? null) === (m ?? null));
+      return k ? k.layout === "ready" : m == null;
+    };
+
+    if (this.restoring) {
+      const r = this.restoring;
+      const made = sp.find((s) => !r.before.has(s.id) && (s.machine ?? null) === (r.pin.machine ?? null));
+      if (made) {
+        const { restoring: _, ...pin } = r.pin;
+        const next = { ...(shared("space.pins") ?? {}), [made.id]: pin };
+        delete next[r.id];
+        setShared("space.pins", next);
+        if (pin.color) setShared("space.colors", { ...(shared("space.colors") ?? {}), [made.id]: pin.color });
+        run("space.move", { id: made.id, index: Math.min(r.index, sp.length - 1) + 1 });
+        run("space.select", { id: r.focus && ids.has(r.focus) ? r.focus : made.id });
+        this.seen[made.id] = r.index;
+      } else if (now - r.at > 10000) {
+        const next = { ...(shared("space.pins") ?? {}) };
+        if (next[r.id]) next[r.id] = { ...next[r.id], restoring: undefined };
+        setShared("space.pins", next);
+      } else return;
+      delete this.seen[r.id];
+      delete this.gone[r.id];
+      this.restoring = null;
+      return;
+    }
+
+    for (const [id, pin] of Object.entries(pins)) {
+      if (ids.has(id) || !(id in this.seen)) {
+        delete this.gone[id];
+        continue;
+      }
+      if (!ready(pin.machine)) {
+        delete this.seen[id];
+        delete this.gone[id];
+        continue;
+      }
+      // A moment's grace: a machine dropping away can empty its spaces a beat
+      // before its layout stops being ready.
+      if (now - (this.gone[id] ??= now) < 1000) continue;
+      // Another window's copy is already on it.
+      if (pin.restoring && now - pin.restoring < 10000) continue;
+      setShared("space.pins", { ...pins, [id]: { ...pin, restoring: now } });
+      this.restoring = {
+        id,
+        pin,
+        at: now,
+        index: this.seen[id],
+        before: ids,
+        // Closed while selected: select it again; otherwise keep what is.
+        focus: this.active === id ? null : sp.find((s) => s.active)?.id,
+      };
+      run("space.new", {
+        ...(pin.named ? { name: pin.name } : {}),
+        ...(pin.folder ? { folder: pin.folder } : {}),
+        machine: pin.machine ?? "",
+      });
+      return;
+    }
+
+    sp.forEach((s, i) => {
+      if (pins[s.id]) this.seen[s.id] = i;
+    });
+    this.active = sp.find((s) => s.active)?.id ?? null;
   }
 
   // Places whose git could have changed: new ones (a new space, a cd), where a
@@ -334,6 +421,7 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
           .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(w.name))
+          .when(Boolean((shared("space.pins") ?? {})[w.id]), (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(11).flex_none().text_color(t.dim)))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
   }
