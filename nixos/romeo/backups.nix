@@ -48,8 +48,8 @@ let
     ${pkgs.curl}/bin/curl -fsS -m 10 --retry 2 --retry-delay 2 \
       --data-binary "$body" "$url" || true
   '';
-  basicBorgJob = { repo, paths, cadenceSlug, prune ? null }: {
-    inherit repo paths;
+  basicBorgJob = { repo, paths, cadenceSlug, prune ? null, exclude ? [ ] }: {
+    inherit repo paths exclude;
     encryption.mode = "none";
     environment.BORG_RSH = "ssh -o 'StrictHostKeyChecking=no' -i ${config.age.secrets.borgbaseSshKey.path}";
     environment.BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK = "yes";
@@ -92,6 +92,7 @@ in
         monthly = 24;
         yearly = 10;
         useTemplate = [ "common" ];
+        recursive = true;
       };
       "vault/data/level2" = {
         hourly = 72;
@@ -100,6 +101,7 @@ in
         monthly = 24;
         yearly = 10;
         useTemplate = [ "common" ];
+        recursive = true;
       };
       "vault/data/level3" = {
         hourly = 72;
@@ -108,6 +110,7 @@ in
         monthly = 12;
         yearly = 2;
         useTemplate = [ "common" ];
+        recursive = true;
       };
       "vault/data/level4" = {
         hourly = 72;
@@ -116,6 +119,7 @@ in
         monthly = 12;
         yearly = 2;
         useTemplate = [ "common" ];
+        recursive = true;
       };
       "vault/data/level5" = {
         hourly = 72;
@@ -124,6 +128,7 @@ in
         monthly = 12;
         yearly = 2;
         useTemplate = [ "common" ];
+        recursive = true;
       };
       "trove/replaceable" = {
         hourly = 24;
@@ -132,6 +137,7 @@ in
         monthly = 6;
         yearly = 1;
         useTemplate = [ "common" ];
+        recursive = true;
       };
       "vault/remotebackups/VorNelsonData" = {
         hourly = 72;
@@ -140,6 +146,7 @@ in
         monthly = 12;
         yearly = 5;
         useTemplate = [ "common" ];
+        recursive = true;
         autosnap = false;
       };
       # Replication targets below: syncoid never prunes the receiving side.
@@ -150,6 +157,7 @@ in
         monthly = 24;
         yearly = 10;
         useTemplate = [ "common" ];
+        recursive = true;
         autosnap = false;
       };
     } // lib.genAttrs (lib.attrValues troveCopies) (_: {
@@ -159,13 +167,18 @@ in
       monthly = 12;
       yearly = 2;
       useTemplate = [ "common" ];
+        recursive = true;
       autosnap = false;
     });
     templates = {
+      # No `recursive` here: the NixOS module writes recursive=false into
+      # every dataset section (its default), which overrides a template's, so
+      # children went unsnapshotted (liveData/level2/postgresql on vor,
+      # vault/data/level2/postgresql and level4/bwnelson on romeo). Each
+      # dataset sets it instead.
       "common" = {
         autoprune = true;
         autosnap = true;
-        recursive = true;
       };
     };
   };
@@ -209,7 +222,7 @@ in
         source = "vault/data/level2";
         target = "syncoid@vor.ck.nel.family:vault/Backups/bcnelson/level2";
         # Recursive for vault/data/level2/postgresql (romeo's cluster;
-        # postgresql.nix). sanoid already snapshots children (common template).
+        # postgresql.nix). sanoid snapshots children (recursive on vault/data/level2).
         recursive = true;
         extraArgs = [
           "--compress=zstd-slow"
@@ -332,6 +345,10 @@ in
       repo = borgReposSecrets.level2;
       paths = "/mnt/vault/data/level2";
       cadenceSlug = "borgbackup-romeo-level2";
+      # Mealie writes its log continuously; borg's "file changed while we
+      # backed it up" is a warning (exit 1), which systemd counts as a failed
+      # unit and SystemdUnitFailed alerted on. The archive was fine.
+      exclude = [ "/mnt/vault/data/level2/mealie/mealie.log" ];
       prune.keep = {
         within = "7d";
         daily = 7;

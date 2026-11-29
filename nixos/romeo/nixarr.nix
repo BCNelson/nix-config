@@ -166,6 +166,25 @@ in
       requires = [ "homepage-arr-keys.service" ];
       after = [ "homepage-arr-keys.service" ];
     };
+    # The VPN namespace (vpn-confinement's wg.service) pings its endpoint 5
+    # times, a second apart, and gives up. At boot DNS often isn't ready
+    # within that, and the unit stayed failed until someone restarted it:
+    # twice for ~8h in Nov 2026, with transmission (BindsTo=wg) down
+    # throughout. Wait for name resolution, keep retrying, and bring
+    # transmission back up whenever wg is (Upholds; stopping transmission by
+    # hand now needs wg stopped too).
+    wg = {
+      wants = [ "network-online.target" "nss-lookup.target" ];
+      after = [ "network-online.target" "nss-lookup.target" ];
+      serviceConfig = {
+        Restart = "on-failure";
+        RestartSec = "30s";
+      };
+      unitConfig = {
+        StartLimitIntervalSec = 0;
+        Upholds = [ "transmission.service" ];
+      };
+    };
   };
 
   # Dashboard for the whole stack at arr.b.nel.family, behind the same

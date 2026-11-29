@@ -54,6 +54,7 @@ in
         monthly = 12;
         yearly = 5;
         useTemplate = [ "common" ];
+        recursive = true;
       };
       # Immich photos + its nightly DB dumps. romeo pulls these snapshots
       # (--no-sync-snap), so they are the only copy points it has.
@@ -64,9 +65,16 @@ in
         monthly = 24;
         yearly = 10;
         useTemplate = [ "common" ];
+        recursive = true;
       };
       # Replication targets: syncoid never prunes the receiving side, so each
       # of these needs its own retention policy or snapshots accumulate forever.
+      #
+      # capacity_warn: sanoid takes the vault pool's capacity limits from any
+      # of its dataset sections (there is no [vault] one), so all three carry
+      # it. vault holds steady at 84% (Time Machine, CK Nelson, NelsonData);
+      # warning at 80% kept SanoidCapacityFailing firing for weeks. Critical
+      # stays at sanoid's 95%.
       "vault/Backups/NelsonData" = {
         hourly = 72;
         daily = 31;
@@ -74,7 +82,9 @@ in
         monthly = 24;
         yearly = 10;
         useTemplate = [ "common" ];
+        recursive = true;
         autosnap = false;
+        capacity_warn = 85;
       };
       "vault/Backups/bcnelson/level1" = {
         hourly = 72;
@@ -83,7 +93,9 @@ in
         monthly = 24;
         yearly = 10;
         useTemplate = [ "common" ];
+        recursive = true;
         autosnap = false;
+        capacity_warn = 85;
       };
       "vault/Backups/bcnelson/level2" = {
         hourly = 72;
@@ -92,14 +104,20 @@ in
         monthly = 24;
         yearly = 10;
         useTemplate = [ "common" ];
+        recursive = true;
         autosnap = false;
+        capacity_warn = 85;
       };
     };
     templates = {
+      # No `recursive` here: the NixOS module writes recursive=false into
+      # every dataset section (its default), which overrides a template's, so
+      # children went unsnapshotted (liveData/level2/postgresql on vor,
+      # vault/data/level2/postgresql and level4/bwnelson on romeo). Each
+      # dataset sets it instead.
       "common" = {
         autoprune = true;
         autosnap = true;
-        recursive = true;
       };
     };
   };

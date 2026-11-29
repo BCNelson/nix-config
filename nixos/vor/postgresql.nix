@@ -3,8 +3,10 @@ let
   # immich is the only database, and its photos and nightly dumps are level2,
   # so the cluster goes there: a dedicated dataset, liveData/level2/postgresql
   # (recordsize=16K, atime=off, xattr=sa), created by hand before the move.
-  # sanoid's "common" template is recursive, so the level2 policy snapshots
-  # it, and romeo's pull of liveData/level2 is recursive (romeo/backups.nix).
+  # sanoid's liveData/level2 policy is recursive (backups.nix), so it
+  # snapshots this too, and romeo's pull of liveData/level2 is recursive
+  # (romeo/backups.nix). (Until 2026-11-29 it wasn't: see the template note
+  # in backups.nix.)
   level2 = config.data.dirs.level2;
 in
 {
