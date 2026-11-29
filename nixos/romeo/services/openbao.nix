@@ -75,6 +75,25 @@ in
         x_forwarded_for_reject_not_present = false;
       };
 
+      # Break-glass root recovery: root on romeo + the recovery key. OpenBao
+      # 2.7 serves the token-less generate-root endpoints
+      # (/v1/sys/generate-root/*) only on a listener that opts in, so with no
+      # working root/admin token left the recovery key alone is useless over
+      # the tailnet listener above. Opt in on a Unix socket that only the
+      # openbao user and root can open, so recovery needs a shell on romeo as
+      # well. The 2.7 CLI only speaks the token-required
+      # /v1/sys/generate-root-token/*, so this is driven with curl; see
+      # docs/openbao.md.
+      listener.recovery = {
+        type = "unix";
+        address = "/run/openbao/recovery.sock";
+        # All three are needed or OpenBao ignores the mode.
+        socket_mode = "0600";
+        socket_user = "openbao";
+        socket_group = "openbao";
+        disable_unauthed_generate_root_endpoints = false;
+      };
+
       storage.raft = {
         path = dataDir;
         node_id = "romeo";
@@ -155,6 +174,15 @@ in
         pkgs.jq
       ];
       text = builtins.readFile ./openbao/bootstrap.sh;
+    })
+    (pkgs.writeShellApplication {
+      name = "openbao-generate-root";
+      runtimeInputs = [
+        pkgs.curl
+        pkgs.jq
+        pkgs.python3
+      ];
+      text = builtins.readFile ./openbao/generate-root.sh;
     })
   ];
 }

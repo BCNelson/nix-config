@@ -50,8 +50,22 @@ but it has not been tested against Forgejo.
   itself at boot. The raft data in backups is useless without that key, and
   the key is useless without the master keys.
 - **Data:** `/mnt/vault/data/level1/openbao` (snapshots, syncoid to vor, borg).
-- **Recovery keys and root token** come from the one-time `bao operator init`.
-  Keep them in Bitwarden. Revoke the root token once you have an admin login.
+- **Recovery key and root token** came from the one-time `bao operator init`;
+  both live in Bitwarden. The recovery key cannot unseal (the static seal
+  does that); it mints a new root token when none is left.
+- **Tokens:** sierra has its own orphan root-policy token (display name
+  `sierra`) in `$XDG_CONFIG_HOME/openbao/token`, which `romeo-bao` reads.
+  Make standalone tokens with `-orphan`: a plain `bao token create` makes a
+  child, and revoking the parent revokes it too.
+- **Lost every token (break glass):** needs root on romeo *and* the recovery
+  key. OpenBao 2.7 refuses token-less generate-root on the tailnet listener,
+  so it only works on romeo's private socket:
+
+  ```
+  ssh -t romeo.b.nel.family sudo openbao-generate-root
+  ```
+
+  It prompts for the recovery key and prints a new root token.
 - **Audit log:** stdout, so it's in romeo's journal (`journalctl -u openbao`).
 - **More owners:** edit `OWNERS` in `bootstrap.sh` (e.g. add `home-first`)
   and rerun `openbao-bootstrap`.
