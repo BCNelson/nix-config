@@ -98,11 +98,11 @@
       inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
 
-    # Re-signed GrapheneOS OTAs, built and served on romeo
-    # (nixos/romeo/services/graphene-ota.nix). Must stay a public repo: CI and
-    # the hosts fetch inputs without credentials.
-    graphene-nix = {
-      url = "git+https://git.bcnelson.dev/bcnelson/graphene-nix";
+    # Oscar OS (formerly graphene-nix): re-signed GrapheneOS OTAs, built and
+    # served on romeo (nixos/romeo/services/graphene-ota.nix). Must stay a
+    # public repo: CI and the hosts fetch inputs without credentials.
+    oscar-os = {
+      url = "git+https://git.bcnelson.dev/bcnelson/oscar-os";
       inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
 

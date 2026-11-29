@@ -1,13 +1,14 @@
 {
   config,
   inputs,
+  pkgs,
   ...
 }:
-# graphene-nix: builds re-signed GrapheneOS OTAs (official release + our
+# oscar-os (formerly graphene-nix): builds re-signed GrapheneOS OTAs (official release + our
 # additions in `product`, signed with our avb/ota keys) whenever GrapheneOS
 # ships a release, and serves them to the phones' Updater at
 # https://ota.phone.bcnelson.dev/. Build and serve both live on romeo; the
-# modules come from the graphene-nix flake (README there has the full story).
+# modules come from the oscar-os flake (README there has the full story).
 #
 # Keys: the four private ones are hand-imported agenix secrets
 # (scripts/graphene-import-keys <dir>, then `just rekey`), rekeyed for romeo
@@ -20,7 +21,7 @@
 # only signed by it, so losing it means wiping phones to move them. The master
 # copy is the agenix store in this repo.
 #
-# Changing what goes into the image -- the URL, `probes`, the graphene-nix
+# Changing what goes into the image -- the URL, `probes`, the oscar-os
 # scripts -- makes the next run respin the current release (N.1, N.2, ...), so
 # phones get it without waiting for GrapheneOS. Moving the URL means keeping
 # the old one serving until every phone has installed a release that points at
@@ -29,8 +30,9 @@ let
   dataDirs = config.data.dirs;
   host = "ota.phone.bcnelson.dev";
   secrets = config.age.secrets;
+  cfg = config.services.oscar-os;
 in {
-  imports = [inputs.graphene-nix.nixosModules.default];
+  imports = [inputs.oscar-os.nixosModules.default];
 
   age.secrets = {
     graphene-nix-avb-key.rekeyFile = ./secrets/graphene-nix/avb_key.age;
@@ -39,7 +41,7 @@ in {
     graphene-nix-spike-pass.rekeyFile = ./secrets/graphene-nix/spike_pass.age;
   };
 
-  services.graphene-nix = {
+  services.oscar-os = {
     builder = {
       enable = true;
       devices = ["caiman"];
@@ -80,9 +82,21 @@ in {
   # tracks passively. Without this, a build started at boot (buildOnChange)
   # can beat zfs-mount.service and write its release into the bare mountpoint
   # on the root disk, where it is then hidden under the dataset.
-  systemd.services.graphene-nix-builder = {
+  systemd.services.oscar-builder = {
     requires = ["zfs-mount.service"];
     after = ["zfs-mount.service"];
+
+    # Migration from graphene-nix (2026-11): the builder used to run as the
+    # `graphene-nix` user, and the old releases in outDir (the delta sources)
+    # still belong to that uid. The module's tmpfiles rule only re-owns the
+    # top directories, so the new `oscar-os` user couldn't replace or prune
+    # them. "+" runs this as root outside the unit's sandbox, and as
+    # ExecStartPre it can't race the first build the way a tmpfiles Z rule
+    # could. A no-op once everything is owned by oscar-os; drop it after romeo
+    # has done a build as the new user.
+    serviceConfig.ExecStartPre = let
+      b = cfg.builder;
+    in ["+${pkgs.coreutils}/bin/chown -R oscar-os:oscar-os ${b.outDir} ${b.workDir}"];
   };
 
   ##########################################################################
