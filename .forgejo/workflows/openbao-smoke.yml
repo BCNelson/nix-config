@@ -29,7 +29,7 @@ jobs:
           jwt=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$BAO" | jq -r .value)
           echo "::add-mask::$jwt"
-          echo "ID token claims: $(cut -d. -f2 <<<"$jwt" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c 'del(.exp, .iat, .nbf, .jti)' || true)"
+          echo "ID token claims: $(cut -d. -f2 <<<"$jwt" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c '{iss, aud, repository, ref, event_name}' || true)"
 
           login=$(jq -n --arg jwt "$jwt" '{role: "forgejo-actions", jwt: $jwt}' \
             | curl -sS -X POST --data @- "$BAO/v1/auth/jwt/login")

@@ -59,7 +59,16 @@ accessor=$(bao auth list -format=json | jq -r '."jwt/".accessor')
 
 # The alias name is the `repository` claim (user_claim below), e.g.
 # "bcnelson/nix-config", so this resolves to ci/data/bcnelson/nix-config/*.
-bao policy write forgejo-actions - <<EOF
+#
+# Since 2.6 (CVE-2026-71543) OpenBao refuses a substitution containing "/"
+# unless the policy opts in, and Forgejo has no claim with the bare repo name.
+# Opting in is safe here: the value is the Forgejo-signed `repository` claim,
+# whose two halves Forgejo limits to [A-Za-z0-9_.-], with the owner pinned by
+# the role's bound_claims. The only slash is the owner/name separator, and it
+# cannot reach a path outside ci/<owner>/<repo>/. Wildcards stay refused.
+# (`bao policy write` has no flag for it, hence the raw sys/policy write.)
+policy=$(
+  cat <<EOF
 path "ci/data/{{identity.entity.aliases.${accessor}.name}}/*" {
   capabilities = ["read"]
 }
@@ -67,6 +76,9 @@ path "ci/metadata/{{identity.entity.aliases.${accessor}.name}}/*" {
   capabilities = ["read", "list"]
 }
 EOF
+)
+jq -n --arg policy "$policy" '{policy: $policy, allow_slashes_in_identity_templates: true}' |
+  bao write sys/policy/forgejo-actions -
 
 bao policy write admin - <<'EOF'
 path "*" {
