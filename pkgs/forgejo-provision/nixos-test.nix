@@ -1,7 +1,8 @@
 # VM test for modules/nixos/forgejoProvision: one Forgejo, every kind the
 # module manages, a second run that must change nothing, then a
-# specialisation that drops a secret, a variable and the runner and changes a
-# repo field, which the next run must apply.
+# specialisation that drops a secret, a variable, the runner and a tag
+# protection and changes a repo field and another protection, which the next
+# run must apply (and must leave a hand-made protection alone).
 #
 # Secrets are root-owned 0400 files, like agenix outputs, so the test also
 # proves they reach the forgejo user through LoadCredential.
@@ -88,8 +89,19 @@ testers.runNixOSTest {
             has_wiki = false;
           };
           actions.variables.ENV = "prod";
+          # Write access, or Forgejo won't list bot on a tag protection.
+          collaborators.bot = "write";
+          tagProtections = {
+            "v*".users = ["alice"];
+            "rel-*".users = ["alice"];
+          };
         };
         "alice/notes".create.auto_init = true;
+        # Declared only for something on it; must not be created.
+        "alice/elsewhere" = {
+          createIfMissing = false;
+          tagProtections."v*".users = ["alice"];
+        };
       };
       runners.testrunner.secretFile = "/etc/provision/runner";
     };
@@ -101,6 +113,7 @@ testers.runNixOSTest {
       };
       runners = lib.mkForce {};
       repos."acme/infra".settings.description = lib.mkForce "changed";
+      repos."acme/infra".tagProtections = lib.mkForce {"v*".users = ["alice" "bot"];};
     };
   };
 
@@ -146,6 +159,21 @@ testers.runNixOSTest {
         assert repo["description"] == "infra" and repo["default_branch"] == "main", repo
         assert get("/repos/acme/infra/actions/variables/ENV")["data"] == "prod"
         assert get("/repos/alice/notes")["owner"]["login"] == "alice"
+        assert status("/repos/alice/elsewhere") == "404"
+
+    def tag_protections():
+        return {
+            t["name_pattern"]: sorted(t["whitelist_usernames"] or [])
+            for t in get("/repos/acme/infra/tag_protections")
+        }
+
+    with subtest("tag protections"):
+        assert tag_protections() == {"v*": ["alice"], "rel-*": ["alice"]}, tag_protections()
+        # One made by hand, which the module must never touch.
+        machine.succeed(
+            f"{API}/repos/acme/infra/tag_protections -X POST -H 'Content-Type: application/json'"
+            " -d '{\"name_pattern\": \"manual-*\", \"whitelist_usernames\": [\"alice\"]}'"
+        )
 
     with subtest("runner registered under the UUID derived from its secret"):
         want = str(uuid.UUID(bytes=b"0123456789abcdef"))
@@ -174,6 +202,8 @@ testers.runNixOSTest {
         assert "TOKEN" not in [s["name"] for s in get("/orgs/acme/actions/secrets")]
         assert [r for r in get("/admin/actions/runners") if r["name"] == "testrunner"] == []
         assert get("/repos/acme/infra")["description"] == "changed"
+        # rel-* dropped, v* gained a user, manual-* never declared.
+        assert tag_protections() == {"v*": ["alice", "bot"], "manual-*": ["alice"]}, tag_protections()
         # Still declared, so still there.
         assert get("/repos/acme/infra/actions/variables/ENV")["data"] == "prod"
   '';

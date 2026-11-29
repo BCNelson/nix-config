@@ -95,7 +95,7 @@ class Provisioner:
         self.api = Api(spec["apiUrl"])
         self.errors = []
         # Everything currently declared that the state file tracks.
-        self.managed = {"runners": [], "secrets": [], "variables": [], "integrations": []}
+        self.managed = {"runners": [], "secrets": [], "variables": [], "integrations": [], "tagProtections": []}
 
     # -- helpers ------------------------------------------------------------
 
@@ -286,6 +286,9 @@ class Provisioner:
         owner, name = full.split("/", 1)
         path = f"/repos/{q(owner)}/{q(name)}"
         cur = self.api.get(path)
+        if cur is None and not r.get("createIfMissing", True):
+            log(f"repo {full}: does not exist and createIfMissing is off; skipped")
+            return
         if cur is None:
             body = {"name": name, **(r.get("create") or {})}
             if self.api.get(f"/orgs/{q(owner)}") is not None:
@@ -308,6 +311,36 @@ class Provisioner:
                 continue
             self.api.call("PUT", f"{path}/collaborators/{q(user)}", {"permission": permission})
             log(f"repo {full}: collaborator {user} -> {permission}")
+        self.tag_protections(full, path, r.get("tagProtections") or {})
+
+    def tag_protections(self, full, path, declared):
+        if not declared:
+            return
+        # Matched by pattern; protections with other patterns are not ours to touch.
+        _, existing = self.api.call("GET", f"{path}/tag_protections")
+        have = {t["name_pattern"]: t for t in existing or []}
+        for pattern, tp in sorted(declared.items()):
+            want = {
+                "whitelist_usernames": sorted(tp.get("users") or []),
+                "whitelist_teams": sorted(tp.get("teams") or []),
+            }
+            cur = have.get(pattern)
+            # Tracked before the call, so a failed one is still removed later.
+            self.managed["tagProtections"].append(f"{full} {pattern}")
+            if cur is None:
+                _, got = self.api.call("POST", f"{path}/tag_protections", {"name_pattern": pattern, **want})
+                log(f"repo {full}: protected tags {pattern}")
+            elif {k: sorted(cur.get(k) or []) for k in want} != want:
+                _, got = self.api.call("PATCH", f"{path}/tag_protections/{cur['id']}", want)
+                log(f"repo {full}: updated tag protection {pattern}")
+            else:
+                continue
+            # Forgejo silently drops users/teams without write access to the repo.
+            dropped = {k: sorted(set(want[k]) - set((got or {}).get(k) or [])) for k in want}
+            if any(dropped.values()):
+                raise RuntimeError(
+                    f"tag protection {pattern}: Forgejo dropped {dropped}; they need write access to {full}"
+                )
 
     # -- Actions secrets and variables --------------------------------------------
 
@@ -427,6 +460,16 @@ class Provisioner:
     # -- removal -----------------------------------------------------------------
 
     def remove(self, kind, key):
+        if kind == "tagProtections":
+            full, pattern = key.split(" ", 1)
+            owner, name = full.split("/", 1)
+            path = f"/repos/{q(owner)}/{q(name)}"
+            status, existing = self.api.call("GET", f"{path}/tag_protections", allow=(404,))
+            for t in (existing or []) if status != 404 else []:
+                if t["name_pattern"] == pattern:
+                    self.api.call("DELETE", f"{path}/tag_protections/{t['id']}", allow=(404,))
+            log(f"repo {full}: removed tag protection {pattern} (no longer declared)")
+            return
         if kind == "integrations":
             issuer, audience = key.split(" ", 1)
             con = self.db()
@@ -498,7 +541,7 @@ class Provisioner:
             else:
                 state = {k: sorted(set(v)) for k, v in self.managed.items()}
                 if self.spec["autoRemove"]:
-                    for kind in ("secrets", "variables", "runners", "integrations"):
+                    for kind in ("secrets", "variables", "runners", "integrations", "tagProtections"):
                         for key in sorted(set(previous.get(kind, [])) - set(state[kind])):
                             self.step(f"remove {kind[:-1]} {key}", self.remove, kind, key)
             state["repos"] = sorted(self.spec["repos"])

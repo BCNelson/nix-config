@@ -17,7 +17,8 @@
 # never enter the Nix store.
 #
 # Semantics, per kind:
-#   users, orgs, repos   created if missing; declared fields are kept in sync
+#   users, orgs, repos   created if missing (repos: unless createIfMissing =
+#                        false, then skipped); declared fields are kept in sync
 #                        (PATCH of only the fields that differ); fields left
 #                        out are not managed. Never deleted. A password is
 #                        only set when the account is created.
@@ -27,12 +28,15 @@
 #   runners              registered with a shared secret, idempotently.
 #   repo collaborators   added, and their permission kept in sync; never
 #                        removed (add-only, like org owners).
-#   integrations         Authorized Integrations (JWTs from a trusted issuer).
+#   tag protections      per repo, keyed by tag pattern: created if missing,
+#                        allowed users/teams kept in sync. Patterns not
+#                        declared here (e.g. added in the UI) are left alone.
+#   integrations        Authorized Integrations (JWTs from a trusted issuer).
 #                        Forgejo 17 has no API for them, so they are written
 #                        to the database (sqlite3 only), keyed by issuer and
 #                        audience; declared fields and resource repos are kept
 #                        in sync.
-#   removal              secrets, variables, runners and integrations this module created
+#   removal              secrets, variables, runners, integrations and tag protections this module created
 #                        are deleted once they leave the config (autoRemove),
 #                        tracked in ${stateDir}/nix-provision.json.
 #
@@ -137,6 +141,16 @@
 
   repoType = types.submodule {
     options = {
+      createIfMissing = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Create the repository when it does not exist. Set to false for a
+          repository that is only declared to manage one thing on it (say a
+          tag protection): if it is renamed or deleted, the run then skips it
+          instead of creating an empty one under the old name.
+        '';
+      };
       create = mkOption {
         type = json;
         default = {};
@@ -163,6 +177,30 @@
         default = {};
         example = {foreman = "write";};
         description = "Collaborators and their permission (add-only; the permission is kept in sync).";
+      };
+      tagProtections = mkOption {
+        type = types.attrsOf (types.submodule {
+          options = {
+            users = mkOption {
+              type = types.listOf types.str;
+              default = [];
+              description = "Users allowed to create, move or delete matching tags.";
+            };
+            teams = mkOption {
+              type = types.listOf types.str;
+              default = [];
+              description = "Teams (of the owning organization) allowed to as well.";
+            };
+          };
+        });
+        default = {};
+        example = {"*-v*".users = ["alice"];};
+        description = ''
+          Protected tag patterns (glob, as in the repository's Tags settings) and
+          who may push them. Nobody else can create, move or delete a matching
+          tag. Only declared patterns are managed; one this module created is
+          removed once it leaves the config (autoRemove).
+        '';
       };
       actions = actionsOptions;
     };
@@ -281,7 +319,7 @@
       cfg.orgs;
     repos =
       lib.mapAttrs (_: r: {
-        inherit (r) create settings collaborators;
+        inherit (r) createIfMissing create settings collaborators tagProtections;
         actions = actionsSpec r.actions;
       })
       cfg.repos;

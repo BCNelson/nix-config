@@ -159,6 +159,13 @@ in
           description = "foreman forge smoke tests";
         };
         "bcnelson/nix-config".collaborators.${foremanForge.user} = "write";
+        # Release tags (<app>-v<date>) are what OpenBao lets sign an app's
+        # release (nixos/romeo/services/openbao/bootstrap.sh, role apk-<app>),
+        # so only the owner may push them. Nothing else on the repo is managed.
+        "bcnelson/oscar-os" = {
+          createIfMissing = false;
+          tagProtections."*-v*".users = ["bcnelson"];
+        };
       };
       integrations.foreman = {
         owner = foremanForge.user;
