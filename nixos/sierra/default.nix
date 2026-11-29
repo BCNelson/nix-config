@@ -1,4 +1,4 @@
-{ config, pkgs, lib, ... }: {
+{ config, pkgs, lib, inputs, ... }: {
   imports =
     [
       ../_mixins/roles/desktop
@@ -114,13 +114,54 @@
 
   zramSwap.enable = true;
 
-  # This kernel defaults NVMe to kyber, which ignores cgroup io.weight and
-  # ioprio entirely -- so the IOWeight=1 KDE ships on kde-baloo.service did
-  # nothing and the indexer saturated the disk (~200GB written in an hour,
-  # 70%+ "full" IO pressure). BFQ honors IOWeight and IOSchedulingClass=idle,
-  # including for buffered writeback (ext4 cgroup writeback).
+  # Phone access for oscar-os's oscar-rebuild CLI. systemd's own
+  # 70-uaccess.rules already covers adb and fastboot (it matches the adb/
+  # fastboot interface classes), but not a Pixel with debugging off: in
+  # normal mode (when the CLI asks it to switch) and in accessory mode
+  # (18d1:2d00/2d01) it exposes only generic vendor interfaces. Fastboot
+  # (4ee0) is deliberately left out. The package ships those rules as
+  # lib/udev/rules.d/70-oscar-os.rules.
+  #
+  # services.udev.packages, not extraRules: those land in 99-local.rules,
+  # after 73-seat-late.rules has already acted on the uaccess tag, so a
+  # TAG+="uaccess" there grants nothing on hotplug. The file has to sort
+  # before 73.
+  services.udev.packages = [inputs.oscar-os.packages.x86_64-linux.oscar-rebuild];
+
+  # Root NVMe I/O control: blk-iocost, with mq-deadline underneath.
+  #
+  # The zen kernel defaults NVMe to kyber, which ignores cgroup io.weight, so
+  # the IOWeight tiers in roles/desktop/responsiveness.nix and lowprio.nix did
+  # nothing (Baloo once wrote ~200GB in an hour). BFQ fixed the weighting but
+  # not the feel: it splits a fixed budget between queues and keeps the
+  # device's own queue full. This Samsung 980 thermally throttles (~95C) under
+  # sustained writes and drops to ~40MB/s; at that point every desktop read sits
+  # behind lowprio.slice writeback already queued inside the drive (2026-11-20:
+  # load 25, flush kworkers in D state, compositor stalls).
+  #
+  # iocost is latency-driven instead. When p95 completion latency misses the
+  # targets below, it lowers vrate (the rate it issues at relative to the cost
+  # model), keeping the device queue short, and hands what's left out by
+  # io.weight, so session.slice (1000) and app.slice (100) get served first and
+  # lowprio.slice / nix-daemon (10) absorb the slowdown. Writeback and swap are
+  # charged to the cgroup that dirtied the pages, and an over-budget cgroup is
+  # throttled in its own syscalls ("debt") rather than in the flusher threads.
+  # The kernel picks a default cost model for the device; only the QoS is set.
+  #
+  #   rpct/rlat  95% of reads must complete within 5ms
+  #   wpct/wlat  95% of writes within 10ms
+  #   min/max    vrate floor/ceiling as % of the model; the floor is low so a
+  #              throttling drive can still be paced down to its real speed
+  #
+  # Tune with the cost.vrate / cost.wait / cost.indebt fields of the `io.stat`
+  # files in /sys/fs/cgroup. mq-deadline rather than none because it prefers reads
+  # over writes and honours the idle ioprio class (kde-baloo). iocost does the
+  # cgroup weighting, so BFQ would only add a second, conflicting one.
+  #
+  # DEVTYPE=="disk": io.cost.qos takes the whole disk, and the KERNEL glob
+  # also matches partitions (nvme0n1p2).
   services.udev.extraRules = ''
-    ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="bfq"
+    ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ENV{DEVTYPE}=="disk", ATTR{queue/scheduler}="mq-deadline", RUN+="${pkgs.runtimeShell} -c 'echo %M:%m enable=1 ctrl=user rpct=95 rlat=5000 wpct=95 wlat=10000 min=1 max=150 > /sys/fs/cgroup/io.cost.qos'"
 
     # WCH CH55x/CH32 ISP bootloader (wchisp). bcnelson isn't in plugdev here;
     # TAG+="uaccess" is what grants the logged-in seat user access.

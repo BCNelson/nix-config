@@ -13,8 +13,8 @@
 #
 # The user-side split (session/app/background/lowprio) lives in
 # home-manager/bcnelson/_mixins/lowprio.nix. IOWeight below only takes effect
-# under BFQ or io.cost; hosts still on kyber/none ignore it (see the udev rule
-# in nixos/sierra/default.nix).
+# under BFQ or io.cost; hosts still on kyber/none ignore it. sierra runs
+# io.cost on its NVMe (see the udev rule in nixos/sierra/default.nix).
 
 {
   systemd.slices.user.sliceConfig = {
