@@ -128,7 +128,8 @@ testers.runNixOSTest {
           local.packages = [fakeClaude pkgs.jq];
           box = {
             backend = "podman";
-            network = "none";
+            # pasta, as on romeo: the restart regression only shows with it.
+            network = "pasta";
             # Keep the image tiny: the VM's disk is slow.
             includeBase = false;
           };
@@ -262,6 +263,12 @@ testers.runNixOSTest {
         steps = finish(run, timeout=180)
         assert steps["s"]["attempt"] >= 2, steps
         assert steps["s"]["output"]["stdout"] == "survived", steps
+
+    with subtest("containers still start after a worker restart"):
+        # Regression: Podman's pause process outlived the old worker's
+        # namespace (and its deleted PrivateTmp), so pasta failed to start.
+        steps = finish(trigger("vm-podman"), timeout=180)
+        assert steps["inside"]["output"]["stdout"].startswith("in-a-container"), steps
 
     with subtest("foreman serves its JWT issuer metadata"):
         d = json.loads(machine.succeed("curl -fsS http://127.0.0.1:8470/.well-known/openid-configuration"))

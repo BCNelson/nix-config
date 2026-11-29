@@ -20,6 +20,9 @@ pub struct Config {
     pub oidc: Option<Oidc>,
     /// foreman as a JWT issuer (Forgejo Authorized Integrations).
     pub issuer: Option<crate::issuer::IssuerConfig>,
+    /// Other issuers whose JWTs foreman accepts as bearer tokens (e.g.
+    /// Forgejo Actions' OIDC tokens), mapped to fixed scopes.
+    pub trusted_issuers: Vec<TrustedIssuer>,
     pub worker: WorkerSettings,
 }
 
@@ -92,6 +95,50 @@ pub struct Environment {
 pub enum Backend {
     Local,
     Podman,
+}
+
+/// An external OIDC issuer foreman trusts: a JWT it signed (checked against
+/// its JWKS), for `audience`, whose claims match every rule, authenticates as
+/// `oidc:<name>` with exactly `scopes`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedIssuer {
+    pub name: String,
+    /// The `iss` claim; discovery is `<issuer>/.well-known/openid-configuration`.
+    pub issuer: String,
+    pub audience: String,
+    /// claim -> required value, or a list of allowed values; `*` globs.
+    #[serde(default)]
+    pub claims: BTreeMap<String, ClaimMatch>,
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ClaimMatch {
+    One(String),
+    Any(Vec<String>),
+}
+
+impl ClaimMatch {
+    pub fn matches(&self, value: &str) -> bool {
+        let one = |p: &str| glob(p, value);
+        match self {
+            Self::One(p) => one(p),
+            Self::Any(ps) => ps.iter().any(|p| one(p)),
+        }
+    }
+}
+
+/// `*` matches any run of characters.
+fn glob(pattern: &str, s: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == s,
+        Some((pre, rest)) => {
+            let Some(t) = s.strip_prefix(pre) else { return false };
+            rest.is_empty() || (0..=t.len()).any(|i| t.is_char_boundary(i) && glob(rest, &t[i..]))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

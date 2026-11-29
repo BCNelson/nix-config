@@ -121,6 +121,12 @@
         inherit (cfg.issuer) ttl;
       }
       else null;
+    trusted_issuers =
+      lib.mapAttrsToList (name: t: {
+        inherit name;
+        inherit (t) issuer audience claims scopes;
+      })
+      cfg.trustedIssuers;
     worker = {
       inherit (cfg.worker) tags slots;
       workspaces_dir = "${home}/workspaces";
@@ -383,6 +389,39 @@ in {
       };
     };
 
+    trustedIssuers = mkOption {
+      description = ''
+        External OIDC issuers whose JWTs foreman accepts as API bearer tokens,
+        e.g. Forgejo Actions' ID tokens, so CI can trigger a workflow with no
+        stored foreman token. A token must be signed by the issuer (checked
+        against the JWKS from its discovery document), be for `audience`, and
+        match every `claims` rule; it then acts as `oidc:<name>` with exactly
+        `scopes`.
+      '';
+      default = {};
+      type = types.attrsOf (types.submodule {
+        options = {
+          issuer = mkOption {
+            type = types.str;
+            description = "The `iss` claim; discovery is fetched from `<issuer>/.well-known/openid-configuration`.";
+          };
+          audience = mkOption {
+            type = types.str;
+            description = "Required `aud`.";
+          };
+          claims = mkOption {
+            type = types.attrsOf (types.either types.str (types.listOf types.str));
+            default = {};
+            description = "Claim -> required value or list of allowed values (`*` globs). Non-string claims compare as JSON text.";
+          };
+          scopes = mkOption {
+            type = types.listOf types.str;
+            description = "Scopes the token gets, e.g. `workflow:flake-bump-fix:trigger`.";
+          };
+        };
+      });
+    };
+
     backup = {
       dir = mkOption {
         type = types.nullOr types.str;
@@ -576,7 +615,17 @@ in {
               # The server migrates too; whichever starts first does it (sqlx
               # serializes concurrent migrators). The worker must not claim
               # tasks before the schema exists.
-              ExecStartPre = "${lib.getExe cfg.package} migrate";
+              ExecStartPre =
+                ["${lib.getExe cfg.package} migrate"]
+                # Rootless Podman keeps a long-lived pause process holding its
+                # user and mount namespaces, created from inside whichever
+                # worker first ran a container. After a restart that
+                # namespace still has the old worker's PrivateTmp, which
+                # systemd has deleted: pasta's sandbox mount on /tmp then
+                # fails with ENOENT and every container step breaks. `system
+                # migrate` stops the pause process, so the next container
+                # makes a fresh one in this worker's namespace.
+                ++ lib.optional cfg.podman.enable "-${pkgs.podman}/bin/podman system migrate";
               ExecStart = "${lib.getExe cfg.package} worker";
               User = "foreman";
               Group = "foreman";

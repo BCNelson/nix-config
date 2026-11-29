@@ -6,6 +6,11 @@ name: Bump flake.lock
 #
 # It has to advance auto-update itself: pushes made with the Actions token
 # don't trigger other workflows, so check.yml never sees this commit.
+#
+# A failed run is handed to foreman on romeo (flake-bump-fix), which has an
+# agent fix the bump and open a PR. Dispatching with test_foreman skips the
+# bump and sends a safe test instead (a deliberately broken evaluation, dry
+# run, romeo-2 only: nothing is pushed).
 
 concurrency:
   group: ${{ forgejo.workflow }}
@@ -15,6 +20,11 @@ on:
   schedule:
     - cron: "0 9 * * *"
   workflow_dispatch:
+    inputs:
+      test_foreman:
+        description: Skip the bump; test the foreman handoff (dry run)
+        type: boolean
+        default: false
 
 jobs:
   update:
@@ -22,6 +32,9 @@ jobs:
     container:
       image: nixos/nix:latest
     timeout-minutes: 180
+    # The ID token foreman accepts instead of a stored foreman token
+    # (trustedIssuers in nixos/romeo/services/foreman.nix).
+    enable-openid-connect: true
     env:
       NIX_CONFIG: |
         experimental-features = nix-command flakes
@@ -36,6 +49,7 @@ jobs:
 
       - name: Update flake.lock
         id: lock
+        if: forgejo.event.inputs.test_foreman != 'true'
         run: |
           nix flake update
           if git diff --quiet -- flake.lock; then
@@ -75,3 +89,31 @@ jobs:
             echo "Failed to send notification"
             exit 1
           }
+
+      # foreman checks the token's signature (Forgejo's JWKS), audience,
+      # repository, ref and workflow, and lets it trigger only
+      # flake-bump-fix. Job containers reach romeo's nginx only through
+      # pasta's host.containers.internal; the direct name is the fallback for
+      # a runner elsewhere.
+      - name: Hand the failure to foreman
+        if: failure() || forgejo.event.inputs.test_foreman == 'true'
+        env:
+          RUN_URL: ${{ forgejo.server_url }}/${{ forgejo.repository }}/actions/runs/${{ forgejo.run_number }}
+          TEST: ${{ forgejo.event.inputs.test_foreman }}
+          FOREMAN: https://foreman.h.b.nel.family
+        run: |
+          [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || { echo "no ID token (enable-openid-connect)"; exit 1; }
+          resp=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$FOREMAN")
+          jwt=$(printf '%s' "$resp" | sed -n 's/.*"value" *: *"\([^"]*\)".*/\1/p')
+          [ -n "$jwt" ] || { echo "unexpected ID token response shape"; exit 1; }
+          if [ "$TEST" = true ]; then
+            input="{\"run_url\": \"$RUN_URL\", \"inject\": true, \"dry_run\": true, \"hosts\": [\"romeo-2\"]}"
+          else
+            input="{\"run_url\": \"$RUN_URL\"}"
+          fi
+          trigger() {
+            curl -fsS -m 30 "$@" -H "Authorization: Bearer $jwt" -H 'Content-Type: application/json' \
+              -d "{\"input\": $input}" "$FOREMAN/api/v1/workflows/flake-bump-fix/trigger"
+          }
+          trigger --connect-to "foreman.h.b.nel.family:443:host.containers.internal:443" || trigger
+          echo

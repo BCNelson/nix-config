@@ -460,3 +460,52 @@ async fn mcp_external_and_run_gateway() {
     assert_eq!(r.status(), 401, "a run token only opens its own run's gateway");
     s.stop();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trusted_issuer_tokens_map_to_fixed_scopes() {
+    // A stand-in for Forgejo Actions' OIDC issuer: foreman's own Issuer type
+    // signs, a tiny server publishes discovery + JWKS.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let iss_url = format!("http://{}", l.local_addr().unwrap());
+    let keydir = tempfile::tempdir().unwrap();
+    let icfg: foreman_worker::issuer::IssuerConfig = serde_json::from_value(json!({"key_file": keydir.path().join("k.pem")})).unwrap();
+    let issuer = Arc::new(foreman_worker::issuer::Issuer::load(&icfg, &iss_url).unwrap());
+    let (d, k) = (issuer.discovery(), issuer.jwks());
+    let app = axum::Router::new()
+        .route("/.well-known/openid-configuration", get(move || { let d = d.clone(); async move { Json(d) } }))
+        .route("/.well-known/jwks.json", get(move || { let k = k.clone(); async move { Json(k) } }));
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let iss2 = iss_url.clone();
+    let s = server!(false, move |_, cfg| {
+        cfg.trusted_issuers = serde_json::from_value(json!([{
+            "name": "forgejo-ci", "issuer": iss2, "audience": "foreman",
+            "claims": {"repository": "bcnelson/nix-config", "ref": "refs/heads/main", "workflow": ["update.yml", "Bump flake.lock"]},
+            "scopes": ["workflow:hello:trigger"]
+        }]))
+        .unwrap();
+    });
+    s.register(HELLO).await;
+    s.register("name: other\nsteps:\n  - {id: a, kind: noop}\n").await;
+    let mint = |aud: &str, repo: &str| {
+        let mut c = serde_json::Map::new();
+        c.insert("repository".into(), json!(repo));
+        c.insert("ref".into(), json!("refs/heads/main"));
+        c.insert("workflow".into(), json!("update.yml"));
+        issuer.mint(aud, "repo:bcnelson/nix-config:ref:refs/heads/main", c).unwrap()
+    };
+    let c = client();
+    let post = |wf: &str, tok: String| c.post(format!("{}/api/v1/workflows/{wf}/trigger", s.url)).bearer_auth(tok).json(&json!({"input": {"who": "ci"}})).send();
+
+    let r = post("hello", mint("foreman", "bcnelson/nix-config")).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let out: Value = r.json().await.unwrap();
+    assert_eq!(out["outcome"], "started", "{out}");
+    let by: String = sqlx::query_scalar("SELECT triggered_by FROM runs WHERE id = $1::uuid").bind(out["run_id"].as_str().unwrap()).fetch_one(&s.pool).await.unwrap();
+    assert_eq!(by, "token:oidc:forgejo-ci");
+
+    assert_eq!(post("hello", mint("foreman", "someone/else")).await.unwrap().status(), 401, "claim rule");
+    assert_eq!(post("hello", mint("not-foreman", "bcnelson/nix-config")).await.unwrap().status(), 401, "audience");
+    assert_eq!(post("other", mint("foreman", "bcnelson/nix-config")).await.unwrap().status(), 403, "fixed scopes");
+    s.stop();
+}

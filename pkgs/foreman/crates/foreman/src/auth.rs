@@ -214,44 +214,87 @@ impl OptionalFromRequestParts<App> for Principal {
 /// the issuer's JWKS. Keys are cached and refreshed on an unknown `kid`.
 #[derive(Default)]
 pub struct MachineAuth {
-    jwks: RwLock<Option<(jsonwebtoken::jwk::JwkSet, std::time::Instant)>>,
+    /// jwks_uri -> (keys, fetched at)
+    jwks: RwLock<std::collections::HashMap<String, (jsonwebtoken::jwk::JwkSet, std::time::Instant)>>,
+}
+
+fn unverified_claims(token: &str) -> Option<serde_json::Value> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, payload.trim_end_matches('=')).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn claim_str(claims: &serde_json::Value, k: &str) -> Option<String> {
+    match claims.get(k)? {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Null => None,
+        other => Some(other.to_string()),
+    }
 }
 
 impl MachineAuth {
-    async fn keys(&self, app: &App, refresh: bool) -> Option<jsonwebtoken::jwk::JwkSet> {
+    async fn keys(&self, app: &App, jwks_uri: &str, refresh: bool) -> Option<jsonwebtoken::jwk::JwkSet> {
         if !refresh
-            && let Some((k, at)) = &*self.jwks.read().await
+            && let Some((k, at)) = self.jwks.read().await.get(jwks_uri)
             && at.elapsed() < std::time::Duration::from_secs(3600)
         {
             return Some(k.clone());
         }
-        let disco = app.oidc_discovery().await.ok()?;
-        let set: jsonwebtoken::jwk::JwkSet = app.http.get(&disco.jwks_uri).send().await.ok()?.json().await.ok()?;
-        *self.jwks.write().await = Some((set.clone(), std::time::Instant::now()));
+        let set: jsonwebtoken::jwk::JwkSet = app.http.get(jwks_uri).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+        self.jwks.write().await.insert(jwks_uri.to_owned(), (set.clone(), std::time::Instant::now()));
         Some(set)
     }
 
-    pub async fn validate(&self, app: &App, token: &str) -> Option<Principal> {
-        let oidc = app.config.oidc.as_ref()?;
+    /// Verify a JWT's signature against `jwks_uri` (refetching once on an
+    /// unknown kid) and its iss/aud/exp.
+    async fn verify(&self, app: &App, token: &str, jwks_uri: &str, issuer: &str, audience: &str) -> Option<serde_json::Value> {
         let header = jsonwebtoken::decode_header(token).ok()?;
         let kid = header.kid.clone()?;
-        let mut set = self.keys(app, false).await?;
+        let mut set = self.keys(app, jwks_uri, false).await?;
         if set.find(&kid).is_none() {
-            set = self.keys(app, true).await?;
+            set = self.keys(app, jwks_uri, true).await?;
         }
-        let jwk = set.find(&kid)?;
-        let key = jsonwebtoken::DecodingKey::from_jwk(jwk).ok()?;
+        let key = jsonwebtoken::DecodingKey::from_jwk(set.find(&kid)?).ok()?;
         let mut v = jsonwebtoken::Validation::new(header.alg);
-        v.set_issuer(&[oidc.issuer.as_str(), oidc.issuer.trim_end_matches('/')]);
-        v.set_audience(&[oidc.client_id.as_str()]);
-        let data = jsonwebtoken::decode::<serde_json::Value>(token, &key, &v).ok()?;
-        let claims = data.claims;
+        v.set_issuer(&[issuer, issuer.trim_end_matches('/')]);
+        v.set_audience(&[audience]);
+        Some(jsonwebtoken::decode::<serde_json::Value>(token, &key, &v).ok()?.claims)
+    }
+
+    pub async fn validate(&self, app: &App, token: &str) -> Option<Principal> {
+        // A configured external issuer (e.g. Forgejo Actions) first: picked by
+        // the token's (unverified) iss, then fully verified.
+        let iss = unverified_claims(token).and_then(|c| claim_str(&c, "iss"))?;
+        if let Some(t) = app.config.trusted_issuers.iter().find(|t| t.issuer.trim_end_matches('/') == iss.trim_end_matches('/')) {
+            return self.validate_trusted(app, token, t).await;
+        }
+        let oidc = app.config.oidc.as_ref()?;
+        let disco = app.oidc_discovery().await.ok()?;
+        let claims = self.verify(app, token, &disco.jwks_uri, &oidc.issuer, &oidc.client_id).await?;
         let roles = crate::oidc::roles_from_claims(oidc, &claims);
         if roles.is_empty() {
             return None;
         }
         let subject = claims.get("sub").and_then(|s| s.as_str()).unwrap_or("?").to_owned();
         Some(Principal::Machine { subject, roles })
+    }
+
+    async fn validate_trusted(&self, app: &App, token: &str, t: &foreman_worker::config::TrustedIssuer) -> Option<Principal> {
+        let url = format!("{}/.well-known/openid-configuration", t.issuer.trim_end_matches('/'));
+        let disco: serde_json::Value = app.http.get(&url).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+        let jwks_uri = disco.get("jwks_uri")?.as_str()?.to_owned();
+        let claims = self.verify(app, token, &jwks_uri, &t.issuer, &t.audience).await?;
+        for (k, m) in &t.claims {
+            match claim_str(&claims, k) {
+                Some(v) if m.matches(&v) => {}
+                other => {
+                    tracing::warn!(issuer = %t.name, claim = %k, value = ?other, "trusted-issuer token rejected by a claim rule");
+                    return None;
+                }
+            }
+        }
+        let sub = claim_str(&claims, "sub").unwrap_or_default();
+        Some(Principal::Token { id: format!("oidc:{}:{sub}", t.name), name: format!("oidc:{}", t.name), scopes: t.scopes.clone() })
     }
 }
 
