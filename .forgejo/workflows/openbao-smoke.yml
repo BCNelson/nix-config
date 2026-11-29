@@ -1,0 +1,57 @@
+name: OpenBao smoke test
+
+# Proves a job can trade its Forgejo ID token for an OpenBao token and read
+# its own repo's secrets (ci/<owner>/<repo>/test, hello=world), and that it
+# cannot read another repo's. See docs/openbao.md and
+# nixos/romeo/services/openbao.nix. Runs when this file changes, or by hand.
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - ".forgejo/workflows/openbao-smoke.yml"
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: docker
+    timeout-minutes: 5
+    enable-openid-connect: true
+
+    steps:
+      - name: Log in to OpenBao and read a secret
+        env:
+          BAO: https://bao.romeo.b.nel.family
+          REPO: ${{ forgejo.repository }}
+        run: |
+          set -euo pipefail
+
+          jwt=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$BAO" | jq -r .value)
+          echo "::add-mask::$jwt"
+          echo "ID token claims: $(cut -d. -f2 <<<"$jwt" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c '{iss, aud, sub, repository, ref}' || true)"
+
+          login=$(jq -n --arg jwt "$jwt" '{role: "forgejo-actions", jwt: $jwt}' \
+            | curl -sS -X POST --data @- "$BAO/v1/auth/jwt/login")
+          token=$(jq -r '.auth.client_token // empty' <<<"$login")
+          if [ -z "$token" ]; then
+            echo "login failed: $(jq -c .errors <<<"$login")"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "logged in: $(jq -c '.auth | {policies: .token_policies, ttl: .lease_duration, alias: .metadata}' <<<"$login")"
+
+          value=$(curl -fsS -H "X-Vault-Token: $token" "$BAO/v1/ci/data/$REPO/test" | jq -r .data.data.hello)
+          if [ "$value" != world ]; then
+            echo "expected hello=world at ci/$REPO/test, got '$value'"
+            exit 1
+          fi
+          echo "read ci/$REPO/test: ok"
+
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "X-Vault-Token: $token" \
+            "$BAO/v1/ci/data/someone-else/other-repo/test")
+          if [ "$code" != 403 ]; then
+            echo "another repo's path returned $code, expected 403"
+            exit 1
+          fi
+          echo "another repo's path is denied: ok"
