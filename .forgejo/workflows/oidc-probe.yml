@@ -16,10 +16,11 @@ jobs:
           FOREMAN: https://foreman.h.b.nel.family
         run: |
           resp=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$FOREMAN")
-          jwt=$(printf '%s' "$resp" | sed -n 's/.*"value" *: *"\([^"]*\)".*/\1/p')
-          [ -n "$jwt" ] && echo "value field: present" || { echo "value field: MISSING"; exit 1; }
+          jwt=${resp#*\"value\":\"}
+          jwt=${jwt%%\"*}
+          case "$jwt" in eyJ*) echo "value field: present" ;; *) echo "value field: MISSING"; exit 1 ;; esac
           p=$(printf '%s' "$jwt" | cut -d. -f2 | tr '_-' '/+'); while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done
-          printf '%s' "$p" | base64 -d | tr ',' '\n' | grep -E '"(iss|aud|ref|repository|workflow|workflow_ref|event_name)"'
+          printf '%s' "$p" | base64 -d
           echo
           code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' --connect-to foreman.h.b.nel.family:443:host.containers.internal:443 \
             -H "Authorization: Bearer $jwt" -H 'Content-Type: application/json' -d '{"input": {}}' "$FOREMAN/api/v1/workflows/flake-bump-fix/trigger")
