@@ -8,9 +8,10 @@ name: Bump flake.lock
 # don't trigger other workflows, so check.yml never sees this commit.
 #
 # A failed run is handed to foreman on romeo (flake-bump-fix), which has an
-# agent fix the bump and open a PR. Dispatching with test_foreman skips the
-# bump and sends a safe test instead (a deliberately broken evaluation, dry
-# run, romeo-2 only: nothing is pushed).
+# agent fix the bump and open a PR. Dispatching with test_foreman, or pushing
+# a change to this file, skips the bump and sends a safe test instead (a
+# deliberately broken evaluation, dry run, romeo-2 only: nothing is pushed),
+# so an edit to the handoff proves itself with a real main-branch token.
 
 concurrency:
   group: ${{ forgejo.workflow }}
@@ -19,6 +20,9 @@ concurrency:
 on:
   schedule:
     - cron: "0 9 * * *"
+  push:
+    branches: [main]
+    paths: [".forgejo/workflows/update.yml"]
   workflow_dispatch:
     inputs:
       test_foreman:
@@ -36,6 +40,7 @@ jobs:
     # (trustedIssuers in nixos/romeo/services/foreman.nix).
     enable-openid-connect: true
     env:
+      FOREMAN_TEST: ${{ forgejo.event_name == 'push' || forgejo.event.inputs.test_foreman == 'true' }}
       NIX_CONFIG: |
         experimental-features = nix-command flakes
         accept-flake-config = true
@@ -49,7 +54,7 @@ jobs:
 
       - name: Update flake.lock
         id: lock
-        if: forgejo.event.inputs.test_foreman != 'true'
+        if: env.FOREMAN_TEST != 'true'
         run: |
           nix flake update
           if git diff --quiet -- flake.lock; then
@@ -96,10 +101,9 @@ jobs:
       # pasta's host.containers.internal; the direct name is the fallback for
       # a runner elsewhere.
       - name: Hand the failure to foreman
-        if: failure() || forgejo.event.inputs.test_foreman == 'true'
+        if: failure() || env.FOREMAN_TEST == 'true'
         env:
           RUN_URL: ${{ forgejo.server_url }}/${{ forgejo.repository }}/actions/runs/${{ forgejo.run_number }}
-          TEST: ${{ forgejo.event.inputs.test_foreman }}
           FOREMAN: https://foreman.h.b.nel.family
         run: |
           [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || { echo "no ID token (enable-openid-connect)"; exit 1; }
@@ -108,7 +112,7 @@ jobs:
           jwt=${resp#*\"value\":\"}
           jwt=${jwt%%\"*}
           case "$jwt" in eyJ*) ;; *) echo "unexpected ID token response shape"; exit 1 ;; esac
-          if [ "$TEST" = true ]; then
+          if [ "$FOREMAN_TEST" = true ]; then
             input="{\"run_url\": \"$RUN_URL\", \"inject\": true, \"dry_run\": true, \"hosts\": [\"romeo-2\"]}"
           else
             input="{\"run_url\": \"$RUN_URL\"}"
