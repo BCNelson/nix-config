@@ -73,6 +73,10 @@ in
     # `absync`). Built against our pkgs rather than the flake's packages output,
     # so it shares FFmpeg etc. with everything else here.
     (pkgs.callPackage "${inputs.absync}/nix/package.nix" { })
+    # oscar-rebuild: applies phones/*.nix (androidConfigurations in flake.nix)
+    # to a phone over USB, approved on the phone. The udev rules it needs are
+    # in nixos/sierra/default.nix.
+    inputs.oscar-os.packages.${pkgs.stdenv.hostPlatform.system}.oscar-rebuild
     pkgs.tasks-org # Tasks.org desktop (upstream binary, pkgs/tasks-org.nix)
     pkgs.inkscape
     pkgs.photocraft # Rust image editor with layered PSD support

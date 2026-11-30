@@ -700,6 +700,20 @@ resource "cloudflare_record" "install_phone_bcnelson_dev-CNAME" {
   allow_overwrite = true
 }
 
+# attest.phone  CNAME  h.b.nel.family.   (oscar-os attestation server on romeo)
+#
+# Same path as ota.phone above. Served by services.oscar-os.attestation in
+# nixos/romeo/services/graphene-ota.nix. Phones pin this URL when the Auditor
+# enrolls them, so like ota.phone it must outlive any move.
+resource "cloudflare_record" "attest_phone_bcnelson_dev-CNAME" {
+  zone_id         = "2afab945023de6634b53f500f6a537fe"
+  name            = "attest.phone"
+  type            = "CNAME"
+  content         = "h.b.nel.family"
+  proxied         = false
+  allow_overwrite = true
+}
+
 resource "cloudflare_record" "bcnelson_dev-github-verify" {
   zone_id = "2afab945023de6634b53f500f6a537fe"
   name    = "_github-pages-challenge-bcnelson"

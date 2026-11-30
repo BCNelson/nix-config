@@ -256,6 +256,13 @@
         };
       };
 
+      # oscar-os phones (Declarative Android): `oscar-rebuild switch --flake .#<name>`
+      # builds androidConfigurations.<name>.config.build.bundle and applies it
+      # over USB. See phones/caiman.nix.
+      androidConfigurations = {
+        caiman = inputs.oscar-os.lib.androidSystem { modules = [ ./phones/caiman.nix ]; };
+      };
+
       # system-manager hosts carry age.secrets too (see
       # ./system-manager/_mixins/agenix.nix), and agenix-rekey only ever reads
       # `config.age.rekey` and `config.age.secrets` off a node -- nothing

@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
-# Bring a graphene-nix key directory into this repo:
+# Bring a graphene-nix / oscar-os key directory into this repo:
 #
 #   private (agenix, master-encrypted, rekeyed for romeo only)
 #     avb.key ota.key spike.pass probe.pk8
+#     and, when present, <app>.pk8 for app in controller auditor assist launcher
 #       -> nixos/romeo/services/secrets/graphene-nix/<name>.age
 #   public (plain files, also needed on the workstation for the first flash)
 #     avb_pkmd.bin ota.crt probe.crt.pem
+#     and, when present, <app>.crt.pem
 #       -> nixos/romeo/services/graphene-nix/
+#
+# The app keys are optional: each oscar-os feature in graphene-ota.nix turns
+# itself on once its key is imported. Keys already imported are skipped, so
+# rerunning this after adding one app key imports just that one.
 #
 # Usage: scripts/graphene-import-keys [--force] <keys-dir>
 #
 # --force replaces keys that are already imported. Think twice: phones locked
-# with the old avb.key only accept updates signed with it.
+# with the old avb.key only accept updates signed with it, and the controller
+# and Auditor certificates are pinned by the phone's daemon and by paired
+# Auditors.
 #
 # Afterwards: just rekey, then git add the new files and secrets/hosts.
 # See nixos/romeo/services/graphene-ota.nix.
@@ -41,6 +49,23 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   exit 1
 fi
 
+# Optional per-app signing keys: both halves or neither.
+apps=()
+for app in controller auditor assist launcher; do
+  have_key=0 have_crt=0
+  [[ -f $src/$app.pk8 ]] && have_key=1
+  [[ -f $src/$app.crt.pem ]] && have_crt=1
+  if [[ $have_key -ne $have_crt ]]; then
+    echo "$src has only one of $app.pk8 and $app.crt.pem" >&2
+    exit 1
+  fi
+  if [[ $have_key -eq 1 ]]; then
+    apps+=("$app")
+    private+=("$app.pk8")
+    public+=("$app.crt.pem")
+  fi
+done
+
 # Sanity: the public files must belong to the private keys being imported,
 # or the builder signs with one key while the phones trust another.
 pass=$src/spike.pass
@@ -55,9 +80,21 @@ cmp -s "$avb_pkmd_check" "$src/avb_pkmd.bin" \
 ota_pub_key=$(openssl pkey -in "$src/ota.key" -passin "file:$pass" -pubout)
 ota_pub_crt=$(openssl x509 -in "$src/ota.crt" -noout -pubkey)
 [[ $ota_pub_key == "$ota_pub_crt" ]] || { echo "ota.crt does not match ota.key" >&2; exit 1; }
-probe_pub_key=$(openssl pkey -inform DER -in "$src/probe.pk8" -pubout)
-probe_pub_crt=$(openssl x509 -in "$src/probe.crt.pem" -noout -pubkey)
-[[ $probe_pub_key == "$probe_pub_crt" ]] || { echo "probe.crt.pem does not match probe.pk8" >&2; exit 1; }
+
+# probe and every app key: certificate matches key, and no two are the same
+# key (the builder refuses that: a key shared with probe.pk8 would hand the
+# controller's or Auditor's identity to everything else in product).
+declare -A seen
+for name in probe "${apps[@]}"; do
+  pub_key=$(openssl pkey -inform DER -in "$src/$name.pk8" -pubout)
+  pub_crt=$(openssl x509 -in "$src/$name.crt.pem" -noout -pubkey)
+  [[ $pub_key == "$pub_crt" ]] || { echo "$name.crt.pem does not match $name.pk8" >&2; exit 1; }
+  if [[ -n ${seen[$pub_key]:-} ]]; then
+    echo "$name.pk8 is the same key as ${seen[$pub_key]}.pk8; each needs its own" >&2
+    exit 1
+  fi
+  seen[$pub_key]=$name
+done
 
 mkdir -p "$secret_dir" "$public_dir"
 
@@ -65,8 +102,8 @@ for f in "${private[@]}"; do
   out=$secret_dir/${f//./_}.age
   if [[ -e $out ]]; then
     if [[ $force -eq 0 ]]; then
-      echo "$out exists (use --force to replace)" >&2
-      exit 1
+      echo "skipped   $f (already imported; --force replaces it)"
+      continue
     fi
     rm -- "$out"
   fi
@@ -77,7 +114,16 @@ for f in "${private[@]}"; do
 done
 
 for f in "${public[@]}"; do
-  cp -- "$src/$f" "$public_dir/$f"
+  dst=$public_dir/$f
+  if [[ -e $dst ]] && cmp -s "$src/$f" "$dst"; then
+    echo "skipped   $f (already imported)"
+    continue
+  fi
+  if [[ -e $dst && $force -eq 0 ]]; then
+    echo "$dst differs from $src/$f (use --force to replace)" >&2
+    exit 1
+  fi
+  cp -- "$src/$f" "$dst"
   echo "copied    $f -> ${public_dir#"$repo"/}/$f"
 done
 

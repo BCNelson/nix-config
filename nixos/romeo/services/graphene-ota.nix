@@ -31,17 +31,50 @@ let
   dataDirs = config.data.dirs;
   host = "ota.phone.bcnelson.dev";
   installerHost = "install.phone.bcnelson.dev";
+  attestationHost = "attest.phone.bcnelson.dev";
   secrets = config.age.secrets;
   cfg = config.services.oscar-os;
+  oscarApks = "${inputs.oscar-os.packages.${pkgs.stdenv.hostPlatform.system}.oscar-system}";
+
+  # One signing key per privileged app, each different from probe.pk8 and
+  # from each other (the release fails otherwise): the controller's
+  # certificate is what its SELinux domain and the root daemon trust, the
+  # Auditor's is what paired phones and the attestation server pin, and
+  # updates of the assistant/launcher must carry theirs to install over the
+  # preinstalled copy. All four are long-lived like avb.key: replacing one
+  # breaks whatever pinned it.
+  #
+  # Each feature below turns itself on once its key is in the repo -- the
+  # master-encrypted secrets/graphene-nix/<app>_pk8.age and its certificate
+  # graphene-nix/<app>.crt.pem -- so the config could land before the keys
+  # did, and a missing key leaves that feature off instead of breaking
+  # romeo's evaluation (and with it CI for every host). Flakes only see
+  # tracked files: `git add` them, and `just rekey` before committing, as for
+  # any new secret. Once all four exist this gate can go.
+  appKeys = ["controller" "auditor" "assist" "launcher"];
+  keyFile = app: ./secrets/graphene-nix + "/${app}_pk8.age";
+  certFile = app: ./graphene-nix + "/${app}.crt.pem";
+  secretName = app: "graphene-nix-${app}-pk8";
+  hasKey = app: builtins.pathExists (keyFile app) && builtins.pathExists (certFile app);
+  readyKeys = builtins.filter hasKey appKeys;
+  ready = app: builtins.elem app readyKeys;
+  # keys.<app> / keys.<app>Cert for the apps whose key exists
+  appKeyOptions = lib.listToAttrs (lib.concatMap (app: [
+      (lib.nameValuePair app secrets.${secretName app}.path)
+      (lib.nameValuePair "${app}Cert" (certFile app))
+    ])
+    readyKeys);
 in {
   imports = [inputs.oscar-os.nixosModules.default];
 
-  age.secrets = {
-    graphene-nix-avb-key.rekeyFile = ./secrets/graphene-nix/avb_key.age;
-    graphene-nix-ota-key.rekeyFile = ./secrets/graphene-nix/ota_key.age;
-    graphene-nix-probe-pk8.rekeyFile = ./secrets/graphene-nix/probe_pk8.age;
-    graphene-nix-spike-pass.rekeyFile = ./secrets/graphene-nix/spike_pass.age;
-  };
+  age.secrets =
+    {
+      graphene-nix-avb-key.rekeyFile = ./secrets/graphene-nix/avb_key.age;
+      graphene-nix-ota-key.rekeyFile = ./secrets/graphene-nix/ota_key.age;
+      graphene-nix-probe-pk8.rekeyFile = ./secrets/graphene-nix/probe_pk8.age;
+      graphene-nix-spike-pass.rekeyFile = ./secrets/graphene-nix/spike_pass.age;
+    }
+    // lib.listToAttrs (map (app: lib.nameValuePair (secretName app) {rekeyFile = keyFile app;}) readyKeys);
 
   services.oscar-os = {
     builder = {
@@ -56,18 +89,49 @@ in {
       channels = ["stable" "stable-security-preview"];
       # updaterUrl defaults to https://${host}/ from the server below.
 
-      keys = {
-        avb = secrets.graphene-nix-avb-key.path;
-        ota = secrets.graphene-nix-ota-key.path;
-        apk = secrets.graphene-nix-probe-pk8.path;
-        passphrase = secrets.graphene-nix-spike-pass.path;
-        otaCert = ./graphene-nix/ota.crt;
-        apkCert = ./graphene-nix/probe.crt.pem;
+      keys =
+        {
+          avb = secrets.graphene-nix-avb-key.path;
+          ota = secrets.graphene-nix-ota-key.path;
+          apk = secrets.graphene-nix-probe-pk8.path;
+          passphrase = secrets.graphene-nix-spike-pass.path;
+          otaCert = ./graphene-nix/ota.crt;
+          apkCert = ./graphene-nix/probe.crt.pem;
+        }
+        // appKeyOptions;
+
+      # No test app / settings overlay / permission grant on real phones.
+      probes = false;
+
+      # Declarative Android: the controller (priv-app), its root daemon oscard
+      # and their SELinux policy, which must compile against each GrapheneOS
+      # release or that release fails here (phones just stay on the previous
+      # one). The profile owner and notification watcher come along by
+      # default; the profile owner must keep its package and key once a work
+      # profile exists. The hotword broker has no default: it gives apps
+      # (with consent) the Pixel's always-on DSP wake word detector, which the
+      # assistant below uses. Production mode and a locked bootloader required
+      # (both defaults): the phone is a daily driver, not an emulator.
+      controller = {
+        enable = ready "controller";
+        hotwordApk = "${oscarApks}/hotword.apk";
       };
 
-      # No test app / settings overlay / permission grant on real phones: only
-      # the Updater overlay goes into product.
-      probes = false;
+      # Preinstalled in /product/app. The assistant is the default ASSISTANT
+      # role holder only on a phone's first boot; on phones set up before
+      # this, make it (and the launcher, which GrapheneOS has no default-home
+      # setting for) the role holder through the controller config:
+      # android.users.owner.roles.{assistant,home}.
+      assist.enable = ready "assist";
+      launcher.enable = ready "launcher";
+
+      # Auditor patched to verify phones on our AVB key ("oscar-os, signed by
+      # bcnelson") and to know the attestation server below. outDir also gets
+      # auditor.apk and auditor-signer.sha256, which the server reads.
+      auditor = {
+        enable = ready "auditor";
+        signer = "bcnelson";
+      };
 
       # outDir only holds rebuildable output: losing it costs the next
       # release's incrementals (phones download the full OTA instead), so it
@@ -99,6 +163,16 @@ in {
       enable = true;
       hostName = installerHost;
       path = "/";
+    };
+
+    # Self-hosted AttestationServer for the Auditor: trusts this builder's AVB
+    # key and Auditor signer by default (read from outDir, optional until the
+    # first Auditor release exists). Phones pin this URL when they enroll, so
+    # it has to stay put. No alert email for now (email = null).
+    attestation = {
+      enable = true;
+      hostName = attestationHost;
+      operator = "bcnelson";
     };
   };
 
@@ -132,12 +206,12 @@ in {
   # behind it) is declared in ./trilium.nix, which does the same for
   # notes.bcnelson.dev.
   ##########################################################################
-  security.acme.certs = lib.genAttrs [host installerHost] (_: {
+  security.acme.certs = lib.genAttrs [host installerHost attestationHost] (_: {
     dnsProvider = "cloudflare";
     environmentFile = config.age-template.files."bcnelson-dev-cloudflare-acme-env".path;
   });
 
-  services.nginx.virtualHosts = lib.genAttrs [host installerHost] (_: {
+  services.nginx.virtualHosts = lib.genAttrs [host installerHost attestationHost] (_: {
     acmeRoot = null;
     http2 = true;
   });
