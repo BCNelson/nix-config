@@ -686,6 +686,20 @@ resource "cloudflare_record" "ota_phone_bcnelson_dev-CNAME" {
   allow_overwrite = true
 }
 
+# install.phone  CNAME  h.b.nel.family.   (oscar-os web installer on romeo)
+#
+# Same path as ota.phone above. Served by services.oscar-os.installer in
+# nixos/romeo/services/graphene-ota.nix; it reads the releases from ota.phone
+# cross-origin.
+resource "cloudflare_record" "install_phone_bcnelson_dev-CNAME" {
+  zone_id         = "2afab945023de6634b53f500f6a537fe"
+  name            = "install.phone"
+  type            = "CNAME"
+  content         = "h.b.nel.family"
+  proxied         = false
+  allow_overwrite = true
+}
+
 resource "cloudflare_record" "bcnelson_dev-github-verify" {
   zone_id = "2afab945023de6634b53f500f6a537fe"
   name    = "_github-pages-challenge-bcnelson"

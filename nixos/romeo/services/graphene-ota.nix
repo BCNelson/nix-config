@@ -1,6 +1,7 @@
 {
   config,
   inputs,
+  lib,
   pkgs,
   ...
 }:
@@ -29,6 +30,7 @@
 let
   dataDirs = config.data.dirs;
   host = "ota.phone.bcnelson.dev";
+  installerHost = "install.phone.bcnelson.dev";
   secrets = config.age.secrets;
   cfg = config.services.oscar-os;
 in {
@@ -69,11 +71,27 @@ in {
       # root NVMe; the default under /var/cache would be the same disk anyway.
       workDir = "${dataDirs.level7}/graphene-nix";
       deltas = 2;
+
+      # Publish an install zip with each release for the web installer below:
+      # ~2.2 GB download and a few minutes per release, ~2.5 GB in outDir
+      # (current release only) and ~15 GB more in workDir while building.
+      installImage.enable = true;
     };
 
     server = {
       enable = true;
       hostName = host;
+    };
+
+    # WebUSB installer that flashes the current release's install zip, for
+    # first installs from stock Android. On its own name rather than under
+    # ${host}/install/ so the OTA host stays phones-only; releasesUrl stays the
+    # OTA server, and the module adds CORS for this origin on its channel
+    # files and install zips.
+    installer = {
+      enable = true;
+      hostName = installerHost;
+      path = "/";
     };
   };
 
@@ -107,13 +125,13 @@ in {
   # behind it) is declared in ./trilium.nix, which does the same for
   # notes.bcnelson.dev.
   ##########################################################################
-  security.acme.certs.${host} = {
+  security.acme.certs = lib.genAttrs [host installerHost] (_: {
     dnsProvider = "cloudflare";
     environmentFile = config.age-template.files."bcnelson-dev-cloudflare-acme-env".path;
-  };
+  });
 
-  services.nginx.virtualHosts.${host} = {
+  services.nginx.virtualHosts = lib.genAttrs [host installerHost] (_: {
     acmeRoot = null;
     http2 = true;
-  };
+  });
 }
