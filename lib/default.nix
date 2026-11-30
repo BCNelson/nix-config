@@ -172,6 +172,12 @@ in
       ];
     in
     inputs.system-manager.lib.makeSystemConfig {
+      # system-manager's main branch tracks nixos-unstable but its release
+      # check still said 26.11 after unstable moved to 27.05 (2026-11-30, at
+      # system-manager d6acd04), which broke evaluating redo-3 -- and with it
+      # `agenix edit` / `just rekey`, which evaluate every host. Drop this once
+      # a system-manager bump evaluates without it.
+      allowUnsupportedNixpkgs = true;
       specialArgs = {
         inherit inputs outputs hostname platform stateVersion;
       };
