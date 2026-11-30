@@ -188,9 +188,10 @@ let
       # ssh-agent.socket on redo-3). Core's per-terminal re-read from the
       # manager only finds SSH_AUTH_SOCK once a desktop login has imported it
       # (Plasma's env/ssh-agent.sh), so the terminals a boot-time core
-      # restores before that came up without an agent. The socket is
-      # listening from sockets.target on, before this unit starts; once the
-      # session does export it, the re-read hands terminals the same path.
+      # restores before that came up without an agent. The unit Wants= and
+      # orders After= the socket (Fedora ships it disabled, so nothing else
+      # starts it before login); once the session does export it, the
+      # re-read hands terminals the same path.
       if [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/ssh-agent.socket" ]; then
         keep+=("SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/ssh-agent.socket")
       fi
@@ -260,6 +261,13 @@ in
     Unit = {
       Description = "herdr-core (hc), default session";
       X-Restart-Triggers = [ "${pkgs.herdr-core}" ];
+      # Fedora ships ssh-agent.socket disabled: only Plasma's login starts
+      # it, a minute or more after a linger-started core has already restored
+      # its terminals. Pull it in here so it is listening before
+      # herdr-core-serve checks for it. Where no such unit exists (NixOS),
+      # both are no-ops.
+      Wants = [ "ssh-agent.socket" ];
+      After = [ "ssh-agent.socket" ];
     };
     Service = {
       Type = "exec";
