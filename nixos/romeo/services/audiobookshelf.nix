@@ -36,7 +36,10 @@ in
         '';
         locations = {
           "/" = {
-            proxyPass = "http://localhost:8080";
+            # 127.0.0.1, not localhost: the container only publishes on v4,
+            # and `localhost` also resolves to ::1, where another service can
+            # sit on the same port and get every other request.
+            proxyPass = "http://127.0.0.1:8080";
             extraConfig = ''
               proxy_set_header Host $host;
               proxy_set_header Upgrade $http_upgrade;

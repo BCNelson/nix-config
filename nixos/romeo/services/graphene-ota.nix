@@ -173,6 +173,11 @@ in {
       enable = true;
       hostName = attestationHost;
       operator = "bcnelson";
+      # The module defaults to [::1]:8080, which collides with
+      # audiobookshelf's 127.0.0.1:8080: nginx resolves `localhost` to both
+      # and round-robins, so half of audiobookshelf's requests landed here
+      # (400 "Multiple Host headers"). 8089 is free on romeo.
+      port = 8089;
     };
   };
 
