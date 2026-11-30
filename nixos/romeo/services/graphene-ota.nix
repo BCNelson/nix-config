@@ -47,6 +47,13 @@ in {
     builder = {
       enable = true;
       devices = ["caiman"];
+      # stable-security-preview is GrapheneOS's stable build plus embargoed
+      # Android patches (build N+1), a separate build, so each GrapheneOS
+      # release now costs two builds here. Phones ask for it only with the
+      # Updater's "Receive security preview releases" on, so stable stays
+      # published, and stays first: the first channel is the one that gets
+      # install zips and that the web installer reads.
+      channels = ["stable" "stable-security-preview"];
       # updaterUrl defaults to https://${host}/ from the server below.
 
       keys = {
