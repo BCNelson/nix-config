@@ -1331,11 +1331,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796093177,
-        "narHash": "sha256-8ZfOBjIpAg1uvdqMLB92rjeFsQjjbg//y2XNCuUZBL8=",
+        "lastModified": 1796101541,
+        "narHash": "sha256-ZzF8dcmqeIoFj3hvteV3JAelAWKV6laQBZ61SQWO18I=",
         "ref": "refs/heads/main",
-        "rev": "31fba97e5bba385dd8bba3d935dbe80abeba2afb",
-        "revCount": 79,
+        "rev": "498b039e7e273c690e39ef3a3c642299f9bb7d62",
+        "revCount": 89,
         "type": "git",
         "url": "https://git.bcnelson.dev/bcnelson/herdr-android"
       },
