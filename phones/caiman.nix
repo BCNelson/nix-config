@@ -46,6 +46,8 @@ in {
         url = "https://git.bcnelson.dev/bcnelson/herdr-android";
         track = true;
         overrideSource = "Codeberg";
+        # each release has exactly this one APK asset
+        settings.apkFilterRegEx = "^herdr-android\\.apk$";
       };
     };
 
