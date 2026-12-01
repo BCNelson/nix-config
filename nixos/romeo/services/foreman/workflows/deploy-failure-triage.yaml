@@ -1,0 +1,151 @@
+# Cadence (whiskey, nixos/whiskey/services/cadence.nix) -> a read-only Claude
+# diagnosis of a failed or missing auto-update -> one Forgejo issue per check
+# in bcnelson/nix-config.
+#
+# Cadence fires once when an `auto-update` check goes down (the host pinged
+# /fail, or no ping arrived within period + grace) and once when it recovers.
+# Down is diagnosed the way the diagnose-auto-update skill does it, from
+# Loki's copy of the host's journal and this repo; recover closes the issue.
+# The check's earlier issue (if any, last 90 days) goes into the prompt, so a
+# recurring failure is recognised; one closed within 3 days is reopened rather
+# than duplicated.
+#
+# What an agent may not do here is what AGENTS.md reserves for the human
+# (kicking or resetting auto-update, activating a system), so those come back
+# as one-line commands in the issue; a repo fix comes back as a suggestion.
+name: deploy-failure-triage
+description: Diagnose a failed auto-update from Cadence with Claude and file it as a Forgejo issue.
+triggers:
+  - webhook:
+      auth: bearer
+      filter: "has(input.payload.check.tags) && input.payload.check.tags.exists(t, t == 'auto-update')"
+  - manual: {}
+concurrency: {key: "input.payload.check.slug", max: 1}
+
+steps:
+  - id: history
+    kind: forge.issue_find
+    if: "input.payload.event == 'down'"
+    with:
+      repo: bcnelson/nix-config
+      key: "deploy:{{ input.payload.check.slug }}"
+      within: 90d
+      window: 7d
+      comments: 6
+
+  - id: checkout
+    kind: git.checkout
+    if: "input.payload.event == 'down'"
+    with:
+      repo: bcnelson/nix-config
+      ref: main
+      depth: 50
+
+  - id: diagnose
+    kind: agent.run
+    needs: [history, checkout]
+    if: "steps.checkout.status == 'completed'"
+    timeout: 30m
+    retry: {max_attempts: 2, backoff: 1m}
+    with:
+      driver: claude
+      connection: anthropic
+      model: sonnet
+      cwd: repo
+      permission_mode: default
+      allowed_tools: [mcp__grafana, Read, Grep, Glob]
+      mcp_servers:
+        grafana: {type: http, url: "http://whiskey.b.nel.family:8765/mcp"}
+      foreman_tools: false
+      prompt: |
+        A host in this NixOS fleet has failed to auto-update (or stopped
+        reporting). Diagnose it. You cannot change anything or reach the host:
+        you can query Loki and Prometheus through the grafana MCP tools
+        (datasource uids `loki` and `prometheus`) and read this flake (the
+        current directory). Read AGENTS.md ("How deploys work") and
+        .agents/skills/diagnose-auto-update/SKILL.md first and follow the
+        skill's reasoning. Never open **/sensitive.nix or anything under
+        secrets/. `git log` is not available to you; read files only.
+
+        Where to look:
+        - Loki keeps ~12h of each server's journal: `{host="<flake name>",
+          unit="auto-update.service"}` (flake names carry a suffix: romeo-2,
+          whiskey-1, vor-2, ...). Also nixos-upgrade/nix-daemon units and
+          kernel OOM lines around the failure.
+        - Prometheus `up{host="<short name>"}` and node_boot_time_seconds tell
+          a host that is down or rebooting apart from a failed build.
+        - Workstations (sierra, golf) don't ship logs; say so if that's the
+          case rather than guessing.
+
+        Classify it: build_failure, eval_failure, oom, network, wrong_branch,
+        retries_exhausted, dirty_tree, reboot_pending, host_down, stale_ping,
+        or unknown. For anything only the human may do, give the exact command
+        on ONE line (no backslash continuations).
+
+        {% if steps.history.output.found %}
+        This check failed before: issue #{{ steps.history.output.number }} ({% if steps.history.output.open %}open{% else %}closed {{ steps.history.output.closed_at }}{% endif %}), {{ steps.history.output.occurrences }} time(s) in the last 7 days. Say whether this is the same cause, and if the earlier fix did not hold, why.
+        Previous diagnosis:
+        {{ steps.history.output.body }}
+        {% for c in steps.history.output.comments %}
+        Later ({{ c.at }}): {{ c.body }}
+        {% endfor %}
+        {% endif %}
+
+        Cadence event:
+        {{ input.payload | tojson }}
+      output_schema:
+        type: object
+        additionalProperties: false
+        required: [host, category, summary, root_cause, evidence, human_commands, repo_fix, recurring]
+        properties:
+          host: {type: string}
+          category: {type: string, enum: [build_failure, eval_failure, oom, network, wrong_branch, retries_exhausted, dirty_tree, reboot_pending, host_down, stale_ping, unknown]}
+          summary: {type: string, description: "One line for the issue title"}
+          root_cause: {type: string}
+          evidence: {type: array, items: {type: string}}
+          human_commands: {type: array, items: {type: string}, description: "One-line commands only the human may run, in order"}
+          repo_fix: {type: string, description: "A change to this repo that would fix it, or empty"}
+          recurring: {type: boolean, description: "true if this is the same cause as an earlier failure"}
+
+  - id: report
+    kind: forge.issue
+    needs: [diagnose]
+    if: "steps.diagnose.status == 'completed'"
+    with:
+      repo: bcnelson/nix-config
+      key: "deploy:{{ input.payload.check.slug }}"
+      reopen_within: 3d
+      title: "[deploy] {{ steps.diagnose.output.output.host }}: {{ steps.diagnose.output.output.summary | truncate(80) }}"
+      body: |
+        Cadence check **{{ input.payload.check.slug }}** went down at {{ input.payload.at }}{% if input.payload.reason %} ({{ input.payload.reason }}){% endif %} · **{{ steps.diagnose.output.output.category }}**{% if steps.diagnose.output.output.recurring %} · **recurring**{% endif %}
+
+        **Root cause:** {{ steps.diagnose.output.output.root_cause }}
+        {% if steps.diagnose.output.output.human_commands %}
+
+        **For you to run:**
+        {% for c in steps.diagnose.output.output.human_commands %}
+        ```
+        {{ c }}
+        ```
+        {% endfor %}
+        {% endif %}
+        {% if steps.diagnose.output.output.repo_fix %}
+
+        **Repo fix:** {{ steps.diagnose.output.output.repo_fix }}
+        {% endif %}
+
+        **Evidence:**
+        {% for e in steps.diagnose.output.output.evidence %}
+        - {{ e }}
+        {% endfor %}
+
+        <sub>Diagnosed by foreman ({{ run.url }}), read-only Claude.</sub>
+
+  - id: recovered
+    kind: forge.issue
+    if: "input.payload.event == 'recover'"
+    with:
+      repo: bcnelson/nix-config
+      key: "deploy:{{ input.payload.check.slug }}"
+      body: "Recovered at {{ input.payload.at }} (Cadence). Closed by foreman ({{ run.url }})."
+      close: true

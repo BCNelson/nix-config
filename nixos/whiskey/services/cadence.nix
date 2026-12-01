@@ -75,12 +75,23 @@ let
     grace = c.grace or null;
     tags = c.tags or [ ];
     uuid = "\${file:${config.age.secrets.${secretAttr c}.path}}";
+    # Host auto-updates go to foreman, which diagnoses a down one and files
+    # it as a Forgejo issue (deploy-failure-triage on romeo).
+    channels = lib.optional (lib.elem "auto-update" (c.tags or [ ])) "foreman";
   };
 in
 {
   imports = [ inputs.cadence.nixosModules.cadence ];
 
   age.secrets = uuidSecrets // {
+    # Shared with foreman on romeo (same rekeyFile, nixos/romeo/services/foreman.nix).
+    foreman-hook-cadence = {
+      rekeyFile = ../../../secrets/store/shared/foreman_hook_cadence.age;
+      generator.script = "alnum";
+      owner = config.services.cadence.user;
+      group = config.services.cadence.group;
+      mode = "0440";
+    };
     cadence = {
       rekeyFile = ../../../secrets/store/cadence.age;
       generator.script = { pkgs, ... }: ''
@@ -125,6 +136,15 @@ in
         };
       };
       checks = map mkCheck checkDefs;
+      # Down/recover events (fire-once, no retry) for foreman's
+      # deploy-failure-triage; whiskey reaches it over the tailnet
+      # (networking.hosts in ../default.nix).
+      channels = [{
+        name = "foreman";
+        type = "webhook";
+        url = "https://foreman.h.b.nel.family/hooks/deploy-failure-triage";
+        headers.Authorization = "Bearer \${file:${config.age.secrets.foreman-hook-cadence.path}}";
+      }];
     };
   };
 }

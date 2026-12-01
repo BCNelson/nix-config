@@ -110,8 +110,10 @@ let
     {
       alert = "SystemdUnitFailed";
       # Checks never fail their unit; their result is reported by their own
-      # rules instead.
-      expr = ''node_systemd_unit_state{state="failed",name!~"check-.*"} == 1'';
+      # rules instead. auto-update failures come from Cadence (its check per
+      # host, and foreman's deploy-failure-triage), so they aren't reported
+      # twice.
+      expr = ''node_systemd_unit_state{state="failed",name!~"check-.*|auto-update\\.service"} == 1'';
       for = "15m";
       labels.severity = "warning";
       annotations = {
@@ -177,15 +179,55 @@ in
           group_wait = "30s";
           group_interval = "5m";
           repeat_interval = "12h";
+          # Every alert goes to foreman (romeo), which has Claude investigate it
+          # and files a Forgejo issue (alert-triage in
+          # nixos/romeo/services/foreman/workflows), and then on to ntfy as
+          # before. A child route that matches stops the parent's receiver, so
+          # ntfy is the second child rather than the root's receiver. foreman
+          # only needs a firing alert once, and resolved once: a weekly repeat
+          # just adds a fresh look to the open issue.
+          #
+          # On ntfy, critical alerts repeat every 12h (the root's interval) and
+          # warnings once a day: a warning that holds steady (a pool at 84%)
+          # otherwise pushed twice a day for weeks.
+          routes = [
+            { receiver = "foreman"; continue = true; repeat_interval = "168h"; }
+            { receiver = "ntfy"; matchers = [ ''severity="critical"'' ]; }
+            { receiver = "ntfy"; repeat_interval = "24h"; }
+          ];
         };
-        receivers = [{
-          name = "ntfy";
-          webhook_configs = [{
-            url = "http://127.0.0.1:${toString ntfyPort}/hook";
-            send_resolved = true;
-          }];
+        # A host that is down takes its units, checks and replication with it;
+        # report the HostDown, not everything that follows from it (to ntfy
+        # and foreman alike).
+        inhibit_rules = [{
+          source_matchers = [ ''alertname="HostDown"'' ];
+          target_matchers = [ ''alertname!="HostDown"'' ];
+          equal = [ "host" ];
         }];
+        receivers = [
+          {
+            name = "ntfy";
+            webhook_configs = [{
+              url = "http://127.0.0.1:${toString ntfyPort}/hook";
+              send_resolved = true;
+            }];
+          }
+          {
+            name = "foreman";
+            webhook_configs = [{
+              url = "https://foreman.h.b.nel.family/hooks/alert-triage";
+              send_resolved = true;
+              # envsubst'd from environmentFile at start (the module's
+              # ExecStartPre), so the token stays out of the store.
+              http_config.authorization.credentials = "$FOREMAN_HOOK_TOKEN";
+              # One alert per webhook (group_by above) is what alert-triage
+              # expects.
+              max_alerts = 1;
+            }];
+          }
+        ];
       };
+      environmentFile = config.age-template.files.alertmanager-foreman-env.path;
     };
 
     alertmanager-ntfy = {
@@ -208,6 +250,16 @@ in
       };
       extraConfigFiles = [ config.age-template.files.alertmanager-ntfy-topic.path ];
     };
+  };
+
+  # Shared with foreman on romeo (same rekeyFile, nixos/romeo/services/foreman.nix).
+  age.secrets.foreman-hook-alertmanager = {
+    rekeyFile = ../../../secrets/store/shared/foreman_hook_alertmanager.age;
+    generator.script = "alnum";
+  };
+  age-template.files.alertmanager-foreman-env = {
+    vars.token = config.age.secrets.foreman-hook-alertmanager.path;
+    content = "FOREMAN_HOOK_TOKEN=$token";
   };
 
   age-template.files.alertmanager-ntfy-topic = {

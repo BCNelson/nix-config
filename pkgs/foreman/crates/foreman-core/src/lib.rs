@@ -91,6 +91,9 @@ pub enum WebhookAuth {
     Token,
     HmacForgejo,
     HmacGithub,
+    /// `Authorization: Bearer <secret>` with a per-workflow shared secret, for
+    /// senders that can't sign bodies (Alertmanager, Cadence).
+    Bearer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

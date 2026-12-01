@@ -28,6 +28,18 @@ in {
     rekeyFile = ./secrets/foreman_anthropic.age;
   };
 
+  # Bearer secrets for the alert and deploy-failure webhooks, shared with the
+  # senders on whiskey (Alertmanager in alerting.nix, Cadence in cadence.nix):
+  # same rekeyFile on both sides.
+  age.secrets.foreman-hook-alertmanager = {
+    rekeyFile = ../../../secrets/store/shared/foreman_hook_alertmanager.age;
+    generator.script = "alnum";
+  };
+  age.secrets.foreman-hook-cadence = {
+    rekeyFile = ../../../secrets/store/shared/foreman_hook_cadence.age;
+    generator.script = "alnum";
+  };
+
   services.bcnelson.foreman = {
     enable = true;
     host = "foreman.h.b.nel.family";
@@ -57,6 +69,19 @@ in {
       scopes = ["workflow:flake-bump-fix:trigger"];
     };
     workflows = [./foreman/workflows];
+
+    # /hooks/<workflow>; whiskey reaches the vhost over the tailnet
+    # (networking.hosts in nixos/whiskey/default.nix, tailscale-acl.hujson).
+    webhooks = {
+      alert-triage = {
+        kind = "bearer";
+        secretFile = config.age.secrets.foreman-hook-alertmanager.path;
+      };
+      deploy-failure-triage = {
+        kind = "bearer";
+        secretFile = config.age.secrets.foreman-hook-cadence.path;
+      };
+    };
 
     worker = {
       slots = 4;

@@ -144,7 +144,7 @@ fn glob(pattern: &str, s: &str) -> bool {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Webhook {
-    /// hmac_forgejo | hmac_github
+    /// hmac_forgejo | hmac_github | bearer
     pub kind: String,
     pub secret_file: PathBuf,
 }

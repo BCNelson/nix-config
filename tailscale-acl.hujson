@@ -58,7 +58,13 @@
 		// tag:server -> tag:server. Only romeo: no other server builds for it.
 		{"action": "accept", "src": ["whiskey", "whiskey6"], "dst": ["romeo:22", "romeo6:22"]},
 		//Loki
-		{"action": "accept", "src": ["tag:server"], "dst": ["whiskey:3100", "whiskey6:3100"]}
+		{"action": "accept", "src": ["tag:server"], "dst": ["whiskey:3100", "whiskey6:3100"]},
+		// Alertmanager and Cadence on whiskey post webhooks to foreman on romeo
+		// (nginx, nixos/romeo/services/foreman.nix), which triages them.
+		{"action": "accept", "src": ["whiskey", "whiskey6"], "dst": ["romeo:443", "romeo6:443"]},
+		// foreman's triage agents on romeo query Prometheus and Loki through the
+		// read-only Grafana MCP server on whiskey (nixos/whiskey/services/grafana-mcp.nix).
+		{"action": "accept", "src": ["romeo", "romeo6"], "dst": ["whiskey:8765", "whiskey6:8765"]}
 	],
 	// Josiah's family VPN, routed out through vor. Committed 2026-01-21 and never
 	// once applied: every run of the ACL sync since has failed on a dead
@@ -188,6 +194,20 @@
 		{
 			"src": "tag:server",
 			"accept": ["whiskey:3100", "whiskey6:3100"]
+		},
+		// foreman's webhooks one way, its agents' Grafana MCP the other; vor
+		// gets neither.
+		{
+			"src": "whiskey",
+			"accept": ["romeo:443"]
+		},
+		{
+			"src": "romeo",
+			"accept": ["whiskey:8765"]
+		},
+		{
+			"src": "vor",
+			"deny": ["whiskey:8765", "romeo:443"]
 		},
 		// Remote desktop to sierra: me, not the gaming guests (who reach sierra
 		// only for gamestream).

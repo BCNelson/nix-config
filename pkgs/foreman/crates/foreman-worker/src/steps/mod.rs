@@ -25,6 +25,8 @@ pub const WORKER_KINDS: &[&str] = &[
     "forge.open_pr",
     "forge.merge_pr",
     "forge.comment",
+    "forge.issue",
+    "forge.issue_find",
     "nixcfg.wait",
 ];
 
@@ -41,6 +43,8 @@ pub async fn run(ctx: &StepCtx, kind: &str, input: Value) -> StepResult {
         "forge.open_pr" => forge::open_pr(ctx, input).await,
         "forge.merge_pr" => forge::merge_pr(ctx, input).await,
         "forge.comment" => forge::comment(ctx, input).await,
+        "forge.issue" => forge::issue(ctx, input).await,
+        "forge.issue_find" => forge::issue_find(ctx, input).await,
         other => Err(StepError::fatal(format!("this worker cannot run step kind `{other}`"))),
     }
 }

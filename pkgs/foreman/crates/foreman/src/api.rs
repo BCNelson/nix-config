@@ -378,7 +378,8 @@ async fn revoke_token(State(app): State<App>, p: Principal, headers: HeaderMap, 
     Ok(Json(json!({ "revoked": done })))
 }
 
-/// `/hooks/<workflow>`: forge webhooks signed with a per-workflow secret.
+/// `/hooks/<workflow>`: forge webhooks signed with a per-workflow secret, or
+/// (kind `bearer`) any sender presenting that secret as a bearer token.
 /// Forgejo/Gitea send `X-Forgejo-Signature` / `X-Gitea-Signature` (hex
 /// HMAC-SHA256 of the body); GitHub sends `X-Hub-Signature-256: sha256=<hex>`.
 async fn webhook(State(app): State<App>, Path(workflow): Path<String>, headers: HeaderMap, body: Bytes) -> ApiResult {
@@ -386,6 +387,22 @@ async fn webhook(State(app): State<App>, Path(workflow): Path<String>, headers: 
     let secret = std::fs::read_to_string(foreman_worker::config::resolve_credential(&hook.secret_file))
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("reading webhook secret: {e}")))?;
     let header = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    if hook.kind == "bearer" {
+        // Senders that can only add a header (Alertmanager's
+        // credentials_file, Cadence channel headers). Digests are compared so
+        // the comparison's timing says nothing about the secret.
+        let given = header("authorization")
+            .and_then(|h| h.strip_prefix("Bearer ").map(|t| t.trim().to_owned()))
+            .ok_or(ApiError(StatusCode::UNAUTHORIZED, "missing bearer token".into()))?;
+        if crate::auth::hash(&given) != crate::auth::hash(secret.trim()) {
+            return Err(ApiError(StatusCode::UNAUTHORIZED, "bad token".into()));
+        }
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&body) }));
+        let input = json!({ "event": "", "payload": payload });
+        let opts = TriggerOpts { by: "webhook:bearer".into(), webhook: true, ..Default::default() };
+        let out = foreman_engine::trigger(&app.pool, &workflow, input, opts).await?;
+        return Ok(Json(serde_json::to_value(out).unwrap_or_default()));
+    }
     let given = match hook.kind.as_str() {
         "hmac_github" => header("x-hub-signature-256").and_then(|s| s.strip_prefix("sha256=").map(str::to_owned)),
         _ => header("x-forgejo-signature").or_else(|| header("x-gitea-signature")),

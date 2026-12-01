@@ -67,6 +67,16 @@ fn jinja() -> Environment<'static> {
     // `{% if feedback.fix %}` test for optional values.
     env.set_undefined_behavior(UndefinedBehavior::SemiStrict);
     env.set_fuel(Some(100_000));
+    // Jinja2's truncate (minijinja core lacks it): cut to `length` chars,
+    // ending in "...", for issue and PR titles.
+    env.add_filter("truncate", |s: String, length: Option<usize>| -> String {
+        let length = length.unwrap_or(255);
+        if s.chars().count() <= length {
+            return s;
+        }
+        let keep: String = s.chars().take(length.saturating_sub(3)).collect();
+        format!("{}...", keep.trim_end())
+    });
     env
 }
 
@@ -168,6 +178,8 @@ mod tests {
     #[test]
     fn templates() {
         assert_eq!(render_str("hosts: {{ input.hosts | join(', ') }}", &ctx()).unwrap(), "hosts: a, b");
+        assert_eq!(render_str("{{ 'abcdefghij' | truncate(6) }}", &ctx()).unwrap(), "abc...");
+        assert_eq!(render_str("{{ 'short' | truncate(80) }}", &ctx()).unwrap(), "short");
         assert!(render_str("{{ input.missing }}", &ctx()).is_err(), "strict undefined");
         let v = render_value(&json!({"files": "{{ steps.fix.output.files }}", "n": "{{ input.n }}", "s": "x-{{ run.date }}"}), &ctx()).unwrap();
         assert_eq!(v, json!({"files": ["flake.lock", "overlays/bumps/x.nix"], "n": 3, "s": "x-2026-11-28"}));

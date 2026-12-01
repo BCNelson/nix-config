@@ -6,6 +6,14 @@
 //!   An open PR for the same head is updated instead of duplicated, so a
 //!   loop-back that reopens this step is idempotent.
 //! forge.merge_pr {repo, pr, method: merge|rebase|squash, delete_branch?} -> {merged, merge_sha}
+//! forge.issue {repo, key, title, body, close?, reopen_within?, link_within?}
+//!   -> {number, url, created, reopened, closed, previous}
+//!   One issue per key: opened once, then commented on; `close` closes it. A
+//!   closed one is reopened only within `reopen_within`; past that a new
+//!   issue is opened that links the old one.
+//! forge.issue_find {repo, key, within?, window?, comments?}
+//!   -> {found, number, open, body, comments, occurrences, ...}
+//!   Read-only history for a key (prior diagnosis, how often it recurred).
 //! forge.comment {repo, issue, body, key?} -> {id, url, updated}
 //!   With `key`, a previous comment carrying the same key is edited (one
 //!   living status comment per key).
@@ -162,4 +170,188 @@ pub async fn comment(ctx: &StepCtx, input: Value) -> StepResult {
     }
     let c = f.call(Method::POST, &format!("/repos/{repo}/issues/{n}/comments"), Some(json!({ "body": body }))).await?;
     Ok(json!({ "id": c.get("id"), "url": c.get("html_url"), "updated": false }))
+}
+
+/// forge.issue {repo, key, title, body, close?} -> {number, url, created, closed}
+///
+/// One open issue per `key` (a marker in its body): the first call opens it,
+/// later calls add `body` as a comment. With `close: true` the open issue
+/// (if any) gets `body` as a closing comment and is closed; with no open
+/// issue nothing is posted (`number` is null).
+/// Marks a comment that records another occurrence (anything but a close),
+/// so `occurrences` can count them.
+const FIRE_MARKER: &str = "<!-- foreman:fire -->";
+
+fn issue_marker(key: &str) -> String {
+    format!("<!-- foreman:issue:{key} -->")
+}
+
+fn duration_field(input: &Value, name: &str, default: Option<&str>) -> Result<Option<chrono::Duration>, StepError> {
+    let Some(s) = input.get(name).and_then(Value::as_str).or(default) else { return Ok(None) };
+    let d = humantime::parse_duration(s).map_err(|e| StepError::fatal(format!("`{name}`: invalid duration `{s}`: {e}")))?;
+    Ok(Some(chrono::Duration::from_std(d).map_err(|e| StepError::fatal(format!("`{name}`: {e}")))?))
+}
+
+fn time_of(v: &Value, field: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    v.get(field).and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc))
+}
+
+fn strip_markers(body: &str) -> String {
+    body.lines().filter(|l| !l.trim_start().starts_with("<!-- foreman:")).collect::<Vec<_>>().join("\n").trim().to_owned()
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut cut = max;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", &s[..cut])
+}
+
+/// The open issue for a key, else the newest closed one updated within
+/// `lookback` (closed issues are listed with `since`, so the scan is bounded
+/// by time, not just by pages).
+async fn find_issue(f: &Forge, repo: &str, marker: &str, lookback: Option<chrono::Duration>) -> Result<Option<Value>, StepError> {
+    use reqwest::Method;
+    let has = |i: &Value| i.get("body").and_then(Value::as_str).is_some_and(|b| b.contains(marker));
+    for page in 1..=5 {
+        let list = f.call(Method::GET, &format!("/repos/{repo}/issues?state=open&type=issues&limit=50&per_page=50&page={page}"), None).await?;
+        let items = list.as_array().cloned().unwrap_or_default();
+        if let Some(i) = items.iter().find(|i| has(i)) {
+            return Ok(Some(i.clone()));
+        }
+        if items.len() < 50 {
+            break;
+        }
+    }
+    let Some(lookback) = lookback else { return Ok(None) };
+    let since = (chrono::Utc::now() - lookback).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    for page in 1..=5 {
+        let list = f.call(Method::GET, &format!("/repos/{repo}/issues?state=closed&type=issues&since={since}&limit=50&per_page=50&page={page}"), None).await?;
+        let items = list.as_array().cloned().unwrap_or_default();
+        // Listed newest first: the first match is the latest issue for the key.
+        if let Some(i) = items.iter().find(|i| has(i)) {
+            return Ok(Some(i.clone()));
+        }
+        if items.len() < 50 {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+fn number_of(i: &Value) -> Result<u64, StepError> {
+    i.get("number").and_then(Value::as_u64).ok_or_else(|| StepError::retryable("issue without a number"))
+}
+
+/// forge.issue_find {repo, key, within: 90d, window: 7d, comments: 10}
+///   -> {found, number, url, state, open, closed_at, title, body, comments: [{body, at}], occurrences, last_at}
+/// Read-only: what foreman already knows about a key, for an agent's prompt.
+/// `occurrences` counts the times the key was opened, reopened or updated
+/// (not closed) within `window`.
+pub async fn issue_find(ctx: &StepCtx, input: Value) -> StepResult {
+    let repo = str_field(&input, "repo")?;
+    let key = str_field(&input, "key")?;
+    let within = duration_field(&input, "within", Some("90d"))?;
+    let window = duration_field(&input, "window", Some("7d"))?.unwrap_or_default();
+    let keep = input.get("comments").and_then(Value::as_u64).unwrap_or(10) as usize;
+    let f = forge_for(ctx, &input).await?;
+    let Some(i) = find_issue(&f, repo, &issue_marker(key), within).await? else {
+        ctx.log("system", format!("no issue for {key}"));
+        return Ok(json!({ "found": false, "number": null, "open": false, "comments": [], "occurrences": 0 }));
+    };
+    let n = number_of(&i)?;
+    let comments = f.call(reqwest::Method::GET, &format!("/repos/{repo}/issues/{n}/comments"), None).await?;
+    let comments = comments.as_array().cloned().unwrap_or_default();
+    let cutoff = chrono::Utc::now() - window;
+    let mut occurrences = usize::from(time_of(&i, "created_at").is_some_and(|t| t >= cutoff));
+    let mut last_at = i.get("created_at").cloned().unwrap_or(Value::Null);
+    for c in &comments {
+        if c.get("body").and_then(Value::as_str).is_some_and(|b| b.contains(FIRE_MARKER)) {
+            last_at = c.get("created_at").cloned().unwrap_or(Value::Null);
+            if time_of(c, "created_at").is_some_and(|t| t >= cutoff) {
+                occurrences += 1;
+            }
+        }
+    }
+    let recent: Vec<Value> = comments[comments.len().saturating_sub(keep)..]
+        .iter()
+        .map(|c| json!({ "body": clip(&strip_markers(c.get("body").and_then(Value::as_str).unwrap_or("")), 2000), "at": c.get("created_at") }))
+        .collect();
+    let open = i.get("state").and_then(Value::as_str) == Some("open");
+    ctx.log("system", format!("issue #{n} ({}) for {key}: {occurrences} occurrence(s) in the window", if open { "open" } else { "closed" }));
+    Ok(json!({
+        "found": true,
+        "number": n,
+        "url": i.get("html_url"),
+        "state": i.get("state"),
+        "open": open,
+        "closed_at": i.get("closed_at"),
+        "title": i.get("title"),
+        "body": clip(&strip_markers(i.get("body").and_then(Value::as_str).unwrap_or("")), 4000),
+        "comments": recent,
+        "occurrences": occurrences,
+        "last_at": last_at,
+    }))
+}
+
+/// forge.issue {repo, key, title, body, close?, reopen_within?, link_within: 90d}
+///   -> {number, url, created, reopened, closed, previous}
+/// One issue per key. An open one gets `body` as a comment (and is closed
+/// with `close`). Otherwise an issue for the key closed within
+/// `reopen_within` is reopened with `body` as a comment; with no
+/// `reopen_within`, or one closed longer ago, a new issue is opened, linking
+/// the previous one if it was updated within `link_within`.
+pub async fn issue(ctx: &StepCtx, input: Value) -> StepResult {
+    let repo = str_field(&input, "repo")?;
+    let key = str_field(&input, "key")?;
+    let body = str_field(&input, "body")?;
+    let close = input.get("close").and_then(Value::as_bool).unwrap_or(false);
+    let reopen_within = duration_field(&input, "reopen_within", None)?;
+    let link_within = duration_field(&input, "link_within", Some("90d"))?;
+    let marker = issue_marker(key);
+    let f = forge_for(ctx, &input).await?;
+    use reqwest::Method;
+    let lookback = if close { None } else { [reopen_within, link_within].into_iter().flatten().max() };
+    let found = find_issue(&f, repo, &marker, lookback).await?;
+    let url_of = |v: &Value| v.get("html_url").cloned().unwrap_or(Value::Null);
+    let out = |n: Option<u64>, url: Value, created: bool, reopened: bool, closed: bool, previous: Option<u64>| {
+        json!({ "number": n, "url": url, "created": created, "reopened": reopened, "closed": closed, "previous": previous })
+    };
+    let open = found.as_ref().filter(|i| i.get("state").and_then(Value::as_str) == Some("open"));
+    if let Some(i) = open {
+        let n = number_of(i)?;
+        let comment = if close { body.to_owned() } else { format!("{body}\n\n{FIRE_MARKER}") };
+        f.call(Method::POST, &format!("/repos/{repo}/issues/{n}/comments"), Some(json!({ "body": comment }))).await?;
+        if close {
+            f.call(Method::PATCH, &format!("/repos/{repo}/issues/{n}"), Some(json!({ "state": "closed" }))).await?;
+        }
+        ctx.log("system", format!("issue #{n} {}", if close { "closed" } else { "updated" }));
+        return Ok(out(Some(n), url_of(i), false, false, close, None));
+    }
+    if close {
+        ctx.log("system", format!("no open issue for {key}; nothing to close"));
+        return Ok(out(None, Value::Null, false, false, false, None));
+    }
+    let previous = found;
+    if let (Some(p), Some(limit)) = (&previous, reopen_within) {
+        let closed_at = time_of(p, "closed_at").or_else(|| time_of(p, "updated_at"));
+        if closed_at.is_some_and(|t| t >= chrono::Utc::now() - limit) {
+            let n = number_of(p)?;
+            f.call(Method::PATCH, &format!("/repos/{repo}/issues/{n}"), Some(json!({ "state": "open" }))).await?;
+            f.call(Method::POST, &format!("/repos/{repo}/issues/{n}/comments"), Some(json!({ "body": format!("{body}\n\n{FIRE_MARKER}") }))).await?;
+            ctx.log("system", format!("issue #{n} reopened"));
+            return Ok(out(Some(n), url_of(p), false, true, false, None));
+        }
+    }
+    let title = str_field(&input, "title")?;
+    let prev_n = previous.as_ref().and_then(|p| p.get("number")).and_then(Value::as_u64);
+    let see = prev_n.map(|p| format!("\n\nPreviously #{p}.")).unwrap_or_default();
+    let i = f.call(Method::POST, &format!("/repos/{repo}/issues"), Some(json!({ "title": title, "body": format!("{body}{see}\n\n{marker}") }))).await?;
+    let n = i.get("number").and_then(Value::as_u64).ok_or_else(|| StepError::retryable("forge returned no issue number"))?;
+    ctx.log("system", format!("issue #{n} opened ({})", url_of(&i).as_str().unwrap_or("")));
+    Ok(out(Some(n), url_of(&i), true, false, false, prev_n))
 }

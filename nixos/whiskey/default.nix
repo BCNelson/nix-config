@@ -21,6 +21,14 @@
 
   networking.firewall.allowedTCPPorts = [ 80 443 ];
 
+  # foreman's vhost on romeo answers the LAN and the tailnet only, and public
+  # DNS sends *.h.b to the home IP, where nginx sees whiskey's public address
+  # and refuses it. Alertmanager and Cadence post their webhooks to foreman,
+  # so whiskey goes the tailnet way (romeo's tailnet IPv4, as in main.tf and
+  # tailscale-acl.hujson; the ACL lets whiskey reach romeo:443). Forgejo's
+  # fetch of foreman's issuer discovery takes the same route.
+  networking.hosts."100.76.49.168" = [ "foreman.h.b.nel.family" ];
+
   # whiskey runs zero OCI containers (every oci-containers.* lives on romeo),
   # but the shared server role unconditionally pulls in roles/docker.nix. Force
   # docker off here so we don't run dockerd+containerd (and their socket) for

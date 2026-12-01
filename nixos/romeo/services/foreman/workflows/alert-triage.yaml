@@ -1,0 +1,228 @@
+# Alertmanager (whiskey, nixos/whiskey/services/alerting.nix) -> a cheap
+# triage, and a read-only Claude investigation only when it is worth one ->
+# one Forgejo issue per alert in bcnelson/nix-config.
+#
+# Alertmanager posts one alert per webhook (group_by: ["..."]), firing and
+# resolved. For a firing alert:
+#   1. history: what foreman already knows about this alert (its issue, the
+#      earlier diagnosis, how often it fired this week). No LLM.
+#   2. flapping: fired 3+ times in 7 days -> just note it on the issue.
+#   3. triage: Haiku with the Grafana tools and that history decides whether
+#      this needs a real look (`escalate`), is the same thing as last time
+#      (`repeat`), or is a monitoring artefact (`noise`).
+#   4. investigate: Sonnet, the repo and Grafana, only on `escalate`.
+# Resolved closes the issue. A closed issue is reopened if the alert fires
+# again within 14 days; after that it gets a new issue that links the old one
+# (and the old diagnosis still reaches the agents through `history`).
+#
+# The agents can read and query, nothing else: no shell, no edits, no forge
+# access. Fixes stay with the human (or a separate fix workflow).
+name: alert-triage
+description: Triage a Prometheus alert cheaply, investigate it with Claude when needed, and keep one Forgejo issue per alert.
+triggers:
+  - webhook:
+      auth: bearer
+      filter: "has(input.payload.alerts) && input.payload.alerts.size() > 0"
+  - manual: {}
+# Firing and resolved for the same alert run in order, never side by side.
+concurrency: {key: "input.payload.alerts[0].fingerprint", max: 1}
+
+steps:
+  - id: history
+    kind: forge.issue_find
+    if: "input.payload.alerts[0].status == 'firing'"
+    with:
+      repo: bcnelson/nix-config
+      key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+      within: 90d
+      window: 7d
+      comments: 6
+
+  - id: flapping
+    kind: forge.issue
+    needs: [history]
+    if: "steps.history.status == 'completed' && steps.history.output.occurrences >= 3"
+    with:
+      repo: bcnelson/nix-config
+      key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+      title: "[alert] {% if input.payload.alerts[0].labels.host %}{{ input.payload.alerts[0].labels.host }}: {% endif %}{{ input.payload.alerts[0].labels.alertname }} (flapping)"
+      body: "Fired again at {{ input.payload.alerts[0].startsAt }}: {{ steps.history.output.occurrences + 1 }} times in 7 days. **Flapping**; not re-investigated until it settles. ({{ run.url }})"
+      reopen_within: 14d
+
+  - id: triage
+    kind: agent.run
+    needs: [history]
+    if: "steps.history.status == 'completed' && steps.history.output.occurrences < 3"
+    timeout: 10m
+    retry: {max_attempts: 2, backoff: 1m}
+    with:
+      driver: claude
+      connection: anthropic
+      model: haiku
+      permission_mode: default
+      allowed_tools: [mcp__grafana]
+      mcp_servers:
+        grafana: {type: http, url: "http://whiskey.b.nel.family:8765/mcp"}
+      foreman_tools: false
+      prompt: |
+        You are the first, cheap pass over a Prometheus alert from a homelab.
+        Decide whether it needs a deeper investigation by a stronger model.
+        Spend at most a handful of queries (grafana MCP tools, datasource uids
+        `prometheus` and `loki`; Prometheus labels hosts by short name such as
+        `host="romeo"`, Loki by flake name such as `host="romeo-2"`, journald
+        only, ~12h back).
+
+        Answer with one of:
+        - `repeat`: the history below already explains this, and what you see
+          now matches it (same unit, same error, same cause).
+        - `noise`: a monitoring artefact or something that fixes itself (a
+          brief blip already recovering, a host that was just rebooting).
+        - `escalate`: anything new, unclear, getting worse, or that the
+          previous diagnosis does not cover. When in doubt, escalate.
+
+        {% if steps.history.output.found %}
+        History: issue #{{ steps.history.output.number }} ({% if steps.history.output.open %}open{% else %}closed {{ steps.history.output.closed_at }}{% endif %}), fired {{ steps.history.output.occurrences }} time(s) in the last 7 days before this one.
+        Previous diagnosis:
+        {{ steps.history.output.body }}
+        {% for c in steps.history.output.comments %}
+        Later ({{ c.at }}): {{ c.body }}
+        {% endfor %}
+        {% else %}
+        History: none, this alert has not fired in the last 90 days.
+        {% endif %}
+
+        Alert:
+        {{ input.payload.alerts[0] | tojson }}
+      output_schema:
+        type: object
+        additionalProperties: false
+        required: [action, summary, reason]
+        properties:
+          action: {type: string, enum: [escalate, repeat, noise]}
+          summary: {type: string, description: "One line for the issue title"}
+          reason: {type: string, description: "Why, with the query or log line that shows it"}
+
+  - id: checkout
+    kind: git.checkout
+    needs: [triage]
+    if: "steps.triage.status == 'completed' && steps.triage.output.output.action == 'escalate'"
+    with:
+      repo: bcnelson/nix-config
+      ref: main
+      depth: 1
+
+  - id: investigate
+    kind: agent.run
+    needs: [checkout]
+    if: "steps.checkout.status == 'completed'"
+    timeout: 30m
+    retry: {max_attempts: 2, backoff: 1m}
+    with:
+      driver: claude
+      connection: anthropic
+      model: sonnet
+      cwd: repo
+      # Read-only: anything not listed is denied in -p mode.
+      permission_mode: default
+      allowed_tools: [mcp__grafana, Read, Grep, Glob]
+      mcp_servers:
+        grafana: {type: http, url: "http://whiskey.b.nel.family:8765/mcp"}
+      foreman_tools: false
+      prompt: |
+        A Prometheus alert is firing in this homelab. Investigate it and report
+        what is wrong and why. You cannot change anything: you can query
+        Prometheus and Loki through the grafana MCP tools (datasource uids
+        `prometheus` and `loki`) and read this NixOS flake (the current
+        directory; AGENTS.md explains the layout). Never open
+        **/sensitive.nix or anything under secrets/.
+
+        Hosts: Prometheus labels hosts by short name (`host="romeo"`), Loki by
+        flake name (`host="romeo-2"`, `unit="<name>.service"`, journald only,
+        about 12h back). Alert rules live in nixos/whiskey/services/alerting.nix
+        and in each host's services.bcnelson.checks.
+
+        Work out: is it real or a monitoring artefact; the likely root cause,
+        with the queries/log lines that show it; whether it is getting worse;
+        and the smallest fix (a config change in this repo, or a command for
+        the human to run, on one line). If it has happened before (below), say
+        whether this is the same cause, and if the earlier fix did not hold,
+        why.
+
+        A first pass flagged it for you: {{ steps.triage.output.output.reason }}
+
+        {% if steps.history.output.found %}
+        History: issue #{{ steps.history.output.number }} ({% if steps.history.output.open %}open{% else %}closed {{ steps.history.output.closed_at }}{% endif %}), fired {{ steps.history.output.occurrences }} time(s) in the last 7 days before this one.
+        Previous diagnosis:
+        {{ steps.history.output.body }}
+        {% for c in steps.history.output.comments %}
+        Later ({{ c.at }}): {{ c.body }}
+        {% endfor %}
+        {% endif %}
+
+        Alert:
+        {{ input.payload.alerts[0] | tojson }}
+      output_schema:
+        type: object
+        additionalProperties: false
+        required: [summary, real, root_cause, evidence, fix, urgency, recurring]
+        properties:
+          summary: {type: string, description: "One line for the issue title"}
+          real: {type: boolean, description: "false if this is a monitoring artefact"}
+          root_cause: {type: string}
+          evidence: {type: array, items: {type: string}, description: "Queries or log lines, each with what it shows"}
+          fix: {type: string, description: "Smallest fix: a repo change or a one-line command for the human"}
+          urgency: {type: string, enum: [now, today, whenever]}
+          recurring: {type: boolean, description: "true if this is the same cause as an earlier occurrence"}
+
+  - id: report
+    kind: forge.issue
+    needs: [investigate]
+    if: "steps.investigate.status == 'completed'"
+    with:
+      repo: bcnelson/nix-config
+      key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+      reopen_within: 14d
+      title: "[alert] {% if input.payload.alerts[0].labels.host %}{{ input.payload.alerts[0].labels.host }}: {% endif %}{{ input.payload.alerts[0].labels.alertname }} - {{ steps.investigate.output.output.summary | truncate(80) }}"
+      body: |
+        **{{ input.payload.alerts[0].labels.alertname }}** firing since {{ input.payload.alerts[0].startsAt }}{% if not steps.investigate.output.output.real %} (**likely a monitoring artefact**){% endif %}{% if steps.investigate.output.output.recurring %} · **recurring**{% endif %} · urgency: **{{ steps.investigate.output.output.urgency }}**
+
+        > {{ input.payload.alerts[0].annotations.summary | default("") }}
+
+        **Root cause:** {{ steps.investigate.output.output.root_cause }}
+
+        **Fix:** {{ steps.investigate.output.output.fix }}
+
+        **Evidence:**
+        {% for e in steps.investigate.output.output.evidence %}
+        - {{ e }}
+        {% endfor %}
+
+        <sub>Triaged by foreman ({{ run.url }}): Haiku escalated, Sonnet investigated, read-only. Labels: `{{ input.payload.alerts[0].labels | tojson }}`</sub>
+
+  # Triage said repeat or noise: a short note instead of an investigation.
+  - id: noted
+    kind: forge.issue
+    needs: [triage]
+    if: "steps.triage.status == 'completed' && steps.triage.output.output.action != 'escalate'"
+    with:
+      repo: bcnelson/nix-config
+      key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+      reopen_within: 14d
+      title: "[alert] {% if input.payload.alerts[0].labels.host %}{{ input.payload.alerts[0].labels.host }}: {% endif %}{{ input.payload.alerts[0].labels.alertname }} - {{ steps.triage.output.output.summary | truncate(80) }}"
+      body: |
+        **{{ input.payload.alerts[0].labels.alertname }}** firing since {{ input.payload.alerts[0].startsAt }} · triage: **{{ steps.triage.output.output.action }}**
+
+        > {{ input.payload.alerts[0].annotations.summary | default("") }}
+
+        {{ steps.triage.output.output.reason }}
+
+        <sub>Triaged by foreman ({{ run.url }}), Haiku only; not investigated further. Labels: `{{ input.payload.alerts[0].labels | tojson }}`</sub>
+
+  - id: resolved
+    kind: forge.issue
+    if: "input.payload.alerts[0].status == 'resolved'"
+    with:
+      repo: bcnelson/nix-config
+      key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+      body: "Resolved at {{ input.payload.alerts[0].endsAt }} (Alertmanager). Closed by foreman ({{ run.url }})."
+      close: true

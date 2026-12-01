@@ -239,6 +239,39 @@ async fn webhooks_verify_hmac_and_dedupe_deliveries() {
     s.stop();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn bearer_webhooks_check_the_shared_secret_and_filter() {
+    let s = server!(false, |dir, cfg| {
+        std::fs::write(dir.join("am-secret"), "am-s3cret\n").unwrap();
+        cfg.webhooks.insert("alerts".into(), serde_json::from_value(json!({"kind": "bearer", "secret_file": dir.join("am-secret")})).unwrap());
+    });
+    s.register(
+        "name: alerts\ntriggers: [{webhook: {auth: bearer, filter: \"input.payload.alerts.size() > 0\"}}]\nsteps:\n  - {id: a, kind: transform, with: {value: \"{{ input.payload.alerts[0].labels.alertname }}\"}}\n",
+    )
+    .await;
+    let c = client();
+    // Alertmanager's webhook shape, trimmed.
+    let alert = json!({"status": "firing", "alerts": [{"status": "firing", "labels": {"alertname": "HostDown", "host": "vor"}, "fingerprint": "abc"}]});
+    let post = |auth: Option<&'static str>, body: Value| {
+        let mut r = c.post(format!("{}/hooks/alerts", s.url)).json(&body);
+        if let Some(a) = auth {
+            r = r.header("Authorization", a);
+        }
+        r.send()
+    };
+    assert_eq!(post(None, alert.clone()).await.unwrap().status(), 401, "no token");
+    assert_eq!(post(Some("Bearer wrong"), alert.clone()).await.unwrap().status(), 401, "wrong token");
+    let r: Value = post(Some("Bearer am-s3cret"), json!({"status": "firing", "alerts": []})).await.unwrap().json().await.unwrap();
+    assert_eq!(r["outcome"], "skipped", "filter sees the payload: {r}");
+    let r: Value = post(Some("Bearer am-s3cret"), alert).await.unwrap().json().await.unwrap();
+    assert_eq!(r["outcome"], "started", "{r}");
+    let run = r["run_id"].as_str().unwrap().to_owned();
+    assert_eq!(s.wait(&run).await, "succeeded");
+    let by: String = sqlx::query_scalar("SELECT triggered_by FROM runs WHERE id = $1::uuid").bind(&run).fetch_one(&s.pool).await.unwrap();
+    assert_eq!(by, "webhook:bearer");
+    s.stop();
+}
+
 /// A mock OIDC provider. `/token` returns an id_token carrying the nonce and
 /// groups the test set.
 #[derive(Clone, Default)]

@@ -42,6 +42,19 @@ testers.runNixOSTest {
       name: forge-api
       steps:
         - {id: c, kind: forge.comment, with: {repo: alice/infra, issue: 1, body: "API call with a JWT"}}
+        # forge.issue: open once per key, comment on repeats, close, and a
+        # second close finds nothing.
+        - {id: open, kind: forge.issue, needs: [c], with: {repo: alice/infra, key: "alert:x", title: "alert x", body: "first"}}
+        - {id: again, kind: forge.issue, needs: [open], with: {repo: alice/infra, key: "alert:x", title: "alert x", body: "second"}}
+        - {id: close, kind: forge.issue, needs: [again], with: {repo: alice/infra, key: "alert:x", body: "resolved", close: true}}
+        - {id: none, kind: forge.issue, needs: [close], with: {repo: alice/infra, key: "alert:x", body: "resolved", close: true}}
+        # Closed within reopen_within: reopened. Without reopen_within: a new
+        # issue that links the old one. issue_find reads the history back.
+        - {id: reopen, kind: forge.issue, needs: [none], with: {repo: alice/infra, key: "alert:x", title: "alert x", body: "third", reopen_within: 1h}}
+        - {id: find, kind: forge.issue_find, needs: [reopen], with: {repo: alice/infra, key: "alert:x"}}
+        - {id: close2, kind: forge.issue, needs: [find], with: {repo: alice/infra, key: "alert:x", body: "resolved again", close: true}}
+        - {id: fresh, kind: forge.issue, needs: [close2], with: {repo: alice/infra, key: "alert:x", title: "alert x", body: "fourth"}}
+        - {id: missing, kind: forge.issue_find, needs: [fresh], with: {repo: alice/infra, key: "alert:nope"}}
       EOF
       cat > $out/denied.yaml <<'EOF'
       name: not-allowed
@@ -204,6 +217,24 @@ testers.runNixOSTest {
         assert r["status"] == "succeeded", r
         comments = json.loads(machine.succeed(f"{alice}/repos/alice/infra/issues/1/comments"))
         assert comments[-1]["user"]["login"] == "foreman", comments
+        out = {s["step_id"]: s["output"] for s in r["steps"]}
+        n = out["open"]["number"]
+        assert out["open"]["created"] and out["again"] == {**out["again"], "number": n, "created": False}, out
+        assert out["close"]["closed"] and out["close"]["number"] == n, out
+        assert out["none"]["number"] is None and not out["none"]["closed"], out
+        issue = json.loads(machine.succeed(f"{alice}/repos/alice/infra/issues/{n}"))
+        assert issue["state"] == "closed" and issue["user"]["login"] == "foreman" and "<!-- foreman:issue:alert:x -->" in issue["body"], issue
+        fire = "\n\n<!-- foreman:fire -->"
+        bodies = [c["body"] for c in json.loads(machine.succeed(f"{alice}/repos/alice/infra/issues/{n}/comments"))]
+        assert bodies == ["second" + fire, "resolved", "third" + fire, "resolved again"], bodies
+        assert out["reopen"]["reopened"] and out["reopen"]["number"] == n, out
+        f = out["find"]
+        assert f["found"] and f["open"] and f["number"] == n and f["occurrences"] == 3, f
+        assert [c["body"] for c in f["comments"]] == ["second", "resolved", "third"] and f["body"] == "first", f
+        assert out["fresh"]["created"] and out["fresh"]["number"] != n and out["fresh"]["previous"] == n, out
+        fresh = json.loads(machine.succeed(f"{alice}/repos/alice/infra/issues/{out['fresh']['number']}"))
+        assert f"Previously #{n}." in fresh["body"], fresh
+        assert out["missing"]["found"] is False and out["missing"]["occurrences"] == 0, out
 
     with subtest("clone, push, PR and comment with nothing but minted JWTs"):
         r = run("forge-e2e")

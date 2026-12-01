@@ -299,12 +299,14 @@ in {
     webhooks = mkOption {
       type = types.attrsOf (types.submodule {
         options = {
-          kind = mkOption {type = types.enum ["hmac_forgejo" "hmac_github"];};
+          # bearer: the secret sent as `Authorization: Bearer <secret>`, for
+          # senders that can't sign the body (Alertmanager, Cadence).
+          kind = mkOption {type = types.enum ["hmac_forgejo" "hmac_github" "bearer"];};
           secretFile = mkOption {type = types.either types.path types.str;};
         };
       });
       default = {};
-      description = "HMAC-signed forge webhooks at /hooks/<workflow>.";
+      description = "Webhooks at /hooks/<workflow>: HMAC-signed forge webhooks, or a shared bearer secret.";
     };
 
     notifyConnection = mkOption {
