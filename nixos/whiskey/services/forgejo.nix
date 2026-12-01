@@ -118,6 +118,13 @@ in
         # access -- and denying it keeps a hostile integration from being
         # pointed at whiskey's other services for SSRF.
         ALLOW_LOCALNETWORKS = false;
+        # The only issuer whose keys Forgejo fetches is foreman, which whiskey
+        # reaches at romeo's tailnet address (networking.hosts in
+        # ../default.nix). Forgejo counts 100.64.0.0/10 as a local network, so
+        # name the host instead: an allow-list replaces the default
+        # "any external host", which also stops a new integration from
+        # pointing Forgejo anywhere else.
+        ALLOWED_DOMAINS = "foreman.h.b.nel.family";
         REQUEST_TIMEOUT = "10s";
         CACHE_TTL = "10m";
       };
