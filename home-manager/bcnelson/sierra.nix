@@ -61,6 +61,8 @@ in
     # herdr desktop app plus herdr-core (`hc`, with the tsnet transport from
     # ./_mixins/herdr/hc.nix, which desktop.nix imports).
     ./_mixins/herdr/desktop.nix
+    # Voice calls with the agents here, from the Android app.
+    ./_mixins/herdr/voice.nix
   ];
 
   home.packages = [
