@@ -97,8 +97,11 @@ in
           "ubuntu-latest:${image}"
           "ubuntu-22.04:${image}"
         ];
-        # One daemon can execute several jobs concurrently.
-        capacity = 8;
+        # One daemon can execute several jobs concurrently. Bounded by the
+        # 20G slice below, not by CPU: at 8, three herdr-android Gradle builds
+        # (~2-6G each) plus a nix-config check-hosts (~6G) sat at MemoryHigh,
+        # thrashing in reclaim for 25+ minutes while the queue grew (2026-11-30).
+        capacity = 5;
         # Jobs get the runner's Podman socket (container.docker_host below),
         # so testcontainers works everywhere. It must connect through the
         # pasta mapping, and bind-mount the socket by its host path.
@@ -160,13 +163,17 @@ in
       DynamicUser = lib.mkForce false;
       User = runnerUser;
       Group = runnerUser;
-      # Run the daemon inside the runner user's slice so it shares the CI
-      # memory budget below with the job containers it starts.
-      Slice = "user-${toString runnerUid}.slice";
+      # Deliberately outside user-1010.slice (the CI budget below). Inside it,
+      # the daemon was throttled along with its jobs whenever they hit
+      # MemoryHigh: its UpdateTask/UpdateLog calls timed out, so it never
+      # heard that jobs were cancelled and kept them running (2026-11-30).
+      # Its own cap instead; it is mostly log buffers (peak ~2.7G).
+      MemoryHigh = "3G";
+      MemoryMax = "4G";
     };
   };
 
-  # One memory budget for all of CI. Job containers live in the runner user's
+  # One memory budget for all CI jobs. Job containers live in the runner user's
   # rootless Podman, i.e. under user-1010.slice, not under the runner service,
   # and with capacity = 8 concurrent jobs that slice peaked at 42G (2026-11).
   # romeo has no disk swap, so an unbounded build could push the kernel OOM
