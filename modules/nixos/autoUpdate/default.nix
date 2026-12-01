@@ -137,8 +137,13 @@ in
       wantedBy = [ "system.slice" ];
       sliceConfig = {
         CPUAccounting = true;
+        # Yield to everything else by weight (services run at the default
+        # 100) while free to use an idle machine. No CPUQuota: systemd counts
+        # it per core, so the old "95%" held every rebuild, all builders
+        # combined, to 0.95 of ONE CPU -- 3% of romeo's 32 cores. An oscar-os
+        # bump (three Gradle app builds) sat throttled in ~90% of periods for
+        # over 90 minutes with the box 89% idle (2026-12-01).
         CPUWeight = 10;
-        CPUQuota= "95%";
       };
     };
 
