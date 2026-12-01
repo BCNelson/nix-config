@@ -8,32 +8,45 @@
 # Option reference: oscar-os docs/nix-modules.md. Device settings, the oscar-os
 # apps' roles, and herdr-android; nothing that needs a secret yet (so no
 # android.recipient).
-{pkgs, ...}: {
+{
+  inputs,
+  pkgs,
+  ...
+}: let
+  inherit (inputs.oscar-os.lib.android) sources;
+in {
   android = {
     device = "caiman";
 
     time.automatic = true;
 
-    # herdr-android, pinned to its Forgejo release APK: the daemon installs it
-    # with no touch on the phone, and reinstalls when the pin changes. Bump by
-    # changing the tag and hash (`oscar-rebuild apk-info --flake .#caiman <url>`
-    # prints package and signer for a new APK).
-    #
-    # Not handed to Obtainium: tracking a self-hosted Forgejo needs Obtainium's
-    # per-app `overrideSource = "Codeberg"` (its Forgejo source), and oscar-os's
-    # obtainiumApp primitive doesn't write that field yet. Without it Obtainium
-    # falls back to scraping git.bcnelson.dev as a generic HTML page.
-    apps.herdr = let
-      tag = "v0.3.11";
-    in {
+    # herdr-android from its Forgejo releases. The pinned APK only installs it
+    # when it's missing (no touch on the phone); after that Obtainium keeps it
+    # current, so the pin never needs bumping and is never installed over a
+    # newer release. Obtainium's Forgejo source is called "Codeberg"
+    # internally; overrideSource points it at git.bcnelson.dev, which it
+    # would otherwise scrape as a generic HTML page. Needs a controller from
+    # oscar-os 6bd6746 or later (older ones reject the key).
+    apps.herdr = {
       package = "dev.bcnelson.herdr";
-      source.artifact = pkgs.fetchurl {
-        url = "https://git.bcnelson.dev/bcnelson/herdr-android/releases/download/${tag}/herdr-android.apk";
+      source = sources.forgejoRelease {
+        inherit (pkgs) fetchurl;
+        host = "git.bcnelson.dev";
+        owner = "bcnelson";
+        repo = "herdr-android";
+        tag = "v0.3.11";
+        asset = "herdr-android.apk";
         hash = "sha256-TiuAJtfOKlA/Ir9LAnBsjsDuinirj9XcdTCs5LP3FXU=";
+        updater = "dev.imranr.obtainium";
       };
       # Release signing key (CN=Bradley Nelson, O=bcnelson); every release
       # must keep it or Android refuses the update.
       signerCertSha256 = ["25660579710c2b258d4a57de745b0f780385ce04cd576d67f54233f8b072381f"];
+      obtainium = {
+        url = "https://git.bcnelson.dev/bcnelson/herdr-android";
+        track = true;
+        overrideSource = "Codeberg";
+      };
     };
 
     users.owner = {

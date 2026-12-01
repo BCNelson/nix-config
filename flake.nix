@@ -260,7 +260,11 @@
       # builds androidConfigurations.<name>.config.build.bundle and applies it
       # over USB. See phones/caiman.nix.
       androidConfigurations = {
-        caiman = inputs.oscar-os.lib.androidSystem { modules = [ ./phones/caiman.nix ]; };
+        # `inputs` for oscar-os.lib.android (source helpers such as forgejoRelease)
+        caiman = inputs.oscar-os.lib.androidSystem {
+          modules = [ ./phones/caiman.nix ];
+          specialArgs = { inherit inputs; };
+        };
       };
 
       # system-manager hosts carry age.secrets too (see
