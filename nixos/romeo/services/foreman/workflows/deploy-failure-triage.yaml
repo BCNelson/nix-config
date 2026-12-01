@@ -72,7 +72,7 @@ steps:
           unit="auto-update.service"}` (flake names carry a suffix: romeo-2,
           whiskey-1, vor-2, ...). Also nixos-upgrade/nix-daemon units and
           kernel OOM lines around the failure.
-        - Prometheus `up{host="<short name>"}` and node_boot_time_seconds tell
+        - Prometheus `up{host="<flake name>"}` and node_boot_time_seconds tell
           a host that is down or rebooting apart from a failed build.
         - Workstations (sierra, golf) don't ship logs; say so if that's the
           case rather than guessing.

@@ -68,9 +68,8 @@ steps:
         You are the first, cheap pass over a Prometheus alert from a homelab.
         Decide whether it needs a deeper investigation by a stronger model.
         Spend at most a handful of queries (grafana MCP tools, datasource uids
-        `prometheus` and `loki`; Prometheus labels hosts by short name such as
-        `host="romeo"`, Loki by flake name such as `host="romeo-2"`, journald
-        only, ~12h back).
+        `prometheus` and `loki`; both label hosts by flake name such as
+        `host="romeo-2"`; Loki is journald only, ~12h back).
 
         Answer with one of:
         - `repeat`: the history below already explains this, and what you see
@@ -136,8 +135,8 @@ steps:
         directory; AGENTS.md explains the layout). Never open
         **/sensitive.nix or anything under secrets/.
 
-        Hosts: Prometheus labels hosts by short name (`host="romeo"`), Loki by
-        flake name (`host="romeo-2"`, `unit="<name>.service"`, journald only,
+        Hosts: Prometheus and Loki both label hosts by flake name
+        (`host="romeo-2"`; Loki also `unit="<name>.service"`, journald only,
         about 12h back). Alert rules live in nixos/whiskey/services/alerting.nix
         and in each host's services.bcnelson.checks.
 
