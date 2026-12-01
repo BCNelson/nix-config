@@ -9,11 +9,11 @@
 # apps' roles, and herdr-android; nothing that needs a secret yet (so no
 # android.recipient).
 {
-  inputs,
+  lib,
   pkgs,
   ...
 }: let
-  inherit (inputs.oscar-os.lib.android) sources;
+  inherit (lib.android) sources;
 in {
   android = {
     device = "caiman";
