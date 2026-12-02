@@ -103,6 +103,13 @@ in {
       # No test app / settings overlay / permission grant on real phones.
       probes = false;
 
+      # USB-C port fully on by default (GrapheneOS's default is data only
+      # while unlocked), so the test caiman stays reachable over adb after
+      # a remote reboot. Only a default: a value picked in Settings wins.
+      # Drop this (back to GrapheneOS's default) before a daily-driver phone
+      # runs these images; it weakens the locked-phone USB protection.
+      usbPortMode = "on";
+
       # Declarative Android: the controller (priv-app), its root daemon oscard
       # and their SELinux policy, which must compile against each GrapheneOS
       # release or that release fails here (phones just stay on the previous
