@@ -2315,11 +2315,11 @@
         "rust-overlay": "rust-overlay_8"
       },
       "locked": {
-        "lastModified": 1796278151,
-        "narHash": "sha256-msE9aYBNtAHuIq9lT/mJU5zvUqe+xn4QEnwPya8POXk=",
+        "lastModified": 1796286109,
+        "narHash": "sha256-BRMAZlLAP2ftjoe6o1W4oDFEnyYSHGoY+/YfuOD/XI0=",
         "ref": "refs/heads/main",
-        "rev": "ba8660b95499c6171b4ecca1f13dcd42703b2ef3",
-        "revCount": 435,
+        "rev": "3adf5580dfd408c4dd469515ff372320489c3cf3",
+        "revCount": 436,
         "type": "git",
         "url": "https://git.bcnelson.dev/bcnelson/oscar-os"
       },
