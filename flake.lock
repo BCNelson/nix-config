@@ -1351,11 +1351,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796197582,
-        "narHash": "sha256-QDTtyrKurbst6a/21bVTcRs9Ag7zOe19q+78gf2pDMk=",
+        "lastModified": 1796271879,
+        "narHash": "sha256-6Z1TGu7XPMSZEXnRZM9VyoWw6y3qiJp6RNUXbZVXj48=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "877b0e8cbd1f7c53fd534578a9460ab82eb09cc8",
+        "rev": "2804134ce5809d705ea299e4f98ad4552b065788",
         "type": "github"
       },
       "original": {
@@ -2089,11 +2089,11 @@
     },
     "nixpkgs-unstable-small": {
       "locked": {
-        "lastModified": 1796177921,
-        "narHash": "sha256-kOB03+KUJ9xD8MdFee/OeGIrfhACwylN+1vQx8CAEvM=",
+        "lastModified": 1796264950,
+        "narHash": "sha256-ZIl62CtQ6yyZFHacZn0meaxq0eYzVEQpXAzKEY0oLeI=",
         "owner": "nixos",
         "repo": "nixpkgs",
-        "rev": "5aba7e250d379c6f9f9d0f4942d2b864a47ada9a",
+        "rev": "af4257d3e8f9940fc70b355e246481ab2a92b141",
         "type": "github"
       },
       "original": {
@@ -2291,11 +2291,11 @@
         "nixpkgs": "nixpkgs_9"
       },
       "locked": {
-        "lastModified": 1796200349,
-        "narHash": "sha256-rKd7qzzqqkaOchJNEo0RbR2LLEOmXg1kLS9C0pp5yxY=",
+        "lastModified": 1796286705,
+        "narHash": "sha256-NtX7xuiUGk+YqhaOb+b+17548SFMFDpF4RrDaM6qvMo=",
         "owner": "nix-community",
         "repo": "NUR",
-        "rev": "b68c09eb0cbe629cefc1e78454bcfa8eb931407b",
+        "rev": "ed068d8a8e508fbf616bdb9780a78104846a5f2b",
         "type": "github"
       },
       "original": {
@@ -2315,11 +2315,11 @@
         "rust-overlay": "rust-overlay_8"
       },
       "locked": {
-        "lastModified": 1796286109,
-        "narHash": "sha256-BRMAZlLAP2ftjoe6o1W4oDFEnyYSHGoY+/YfuOD/XI0=",
+        "lastModified": 1796287463,
+        "narHash": "sha256-Iey915oCh4+Yoot7K287chc1uSd3B5JMU4t8Pljn7eU=",
         "ref": "refs/heads/main",
-        "rev": "3adf5580dfd408c4dd469515ff372320489c3cf3",
-        "revCount": 436,
+        "rev": "9c75df5b2b2f95f4f76424ab4f249f11e0294403",
+        "revCount": 437,
         "type": "git",
         "url": "https://git.bcnelson.dev/bcnelson/oscar-os"
       },
@@ -2727,11 +2727,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796151532,
-        "narHash": "sha256-63hPYv/hYH04y0RhFwlmJSgnT9QKLQ26Uza3GWH0x5U=",
+        "lastModified": 1796256626,
+        "narHash": "sha256-/L4uvDrichl8boKZs0QaqdlSAeOezITK6Mhj8bAicAE=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "5543c39be2dcdd4e126736a764789e7ed7af4f74",
+        "rev": "65e6dc6424233dc80372f78d01e284978058c139",
         "type": "github"
       },
       "original": {
@@ -3099,11 +3099,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796184121,
-        "narHash": "sha256-OF7BsE/6FoxHY0GVDVgCIhHHDH3UR7Bs45/Etg4HG4I=",
+        "lastModified": 1796272708,
+        "narHash": "sha256-FBoohwWijCJxc6tnkBSs6j0jBmDaKogwC/FJ8mLe5ME=",
         "owner": "0xc000022070",
         "repo": "zen-browser-flake",
-        "rev": "97727b732476f0eb8a4b92a40f95beea8089ccfc",
+        "rev": "bcbb543bca0470d9da9125d5626d7a67be4a928a",
         "type": "github"
       },
       "original": {
