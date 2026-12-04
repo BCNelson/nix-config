@@ -101,10 +101,15 @@
     # Oscar OS (formerly graphene-nix): re-signed GrapheneOS OTAs, built and
     # served on romeo (nixos/romeo/services/graphene-ota.nix). Must stay a
     # public repo: CI and the hosts fetch inputs without credentials.
-    oscar-os = {
-      url = "git+https://git.bcnelson.dev/bcnelson/oscar-os";
-      inputs.nixpkgs.follows = "nixpkgs-unstable";
-    };
+    #
+    # Deliberately NOT `inputs.nixpkgs.follows`: on its own nixpkgs, oscar-os's
+    # packages (the apps baked into the OTA image, oscar-rebuild) are the very
+    # derivations its CI already built on romeo, so romeo's auto-update reuses
+    # them. Following our nixpkgs changed gradle/jdk/stdenv and made every
+    # oscar-os bump rebuild all the apps a second time (7-11 min, ~28G peak
+    # on romeo, 2026-12). The price is a second nixpkgs in the lock and in
+    # romeo's closure.
+    oscar-os.url = "git+https://git.bcnelson.dev/bcnelson/oscar-os";
 
     # ABSync (AudioBookshelf -> USB players / Yoto) desktop app, installed on
     # sierra (home-manager/bcnelson/sierra.nix). Only its nix/package.nix is
