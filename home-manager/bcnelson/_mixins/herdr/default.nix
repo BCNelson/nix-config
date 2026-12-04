@@ -88,6 +88,10 @@ let
 
   claudeHook = "${config.programs.claude-code.configDir}/hooks/herdr-agent-state.sh";
   codexHook = "${config.xdg.configHome}/codex/herdr-agent-state.sh";
+  # Antigravity CLI reads global customizations, hooks.json included, only from
+  # ~/.gemini/config; ~/.gemini/antigravity-cli is runtime data it never reads
+  # hooks from. herdr hardcodes the same path (absent ANTIGRAVITY_CLI_CONFIG_DIR).
+  agyHook = "${config.home.homeDirectory}/.gemini/config/hooks/herdr-agent-state.sh";
 
   # Mirrors herdr's hook_command(): `bash '<path>' session`
   hookCommand = path: "bash '${path}' session";
@@ -156,6 +160,9 @@ in
     (lib.hiPrio herdrLauncher)
     pkgs.python3
     pkgs.pi-coding-agent
+    # Google Antigravity's terminal agent, `agy`. Also what herdr-app's
+    # built-in Antigravity tile runs (see ./desktop.nix).
+    pkgs.antigravity-cli
     # Project-local .mcp.json launches these outside `nix develop` as well.
     pkgs.devenv
     pkgs.ssh-mcp
@@ -164,6 +171,32 @@ in
   ];
 
   home.file."${claudeHook}".source = hookAsset "claude";
+
+  # Antigravity CLI (`agy`). herdr's integration is session-only: a
+  # PreInvocation hook reports the conversation id so a pane can resume it
+  # (`agy --conversation <id>`). agy has no blocked event and skips
+  # PostInvocation on interrupt, so the herdr TUI gets its state from screen
+  # detection instead. herdr-core needs nothing at all: agy (>= 1.4.0) speaks
+  # OSC 7501 itself once the terminal answers its `ESC]7501;?` probe, which
+  # core does.
+  #
+  # The hook runs as `bash '<path>'`, so a read-only symlink is fine. hooks.json
+  # goes through config-merge rather than home.file: agy keys it by hook name,
+  # and preserveUnknown leaves any other named hook block added there alone
+  # while keeping the "herdr" block exactly what `herdr integration install
+  # antigravity-cli` would write.
+  home.file."${agyHook}".source = hookAsset "antigravity_cli";
+  services.config-merge.antigravity-hooks = {
+    settings.herdr.PreInvocation = [
+      {
+        type = "command";
+        command = hookCommand agyHook;
+        timeout = 10;
+      }
+    ];
+    live = "${config.home.homeDirectory}/.gemini/config/hooks.json";
+    preserveUnknown = true;
+  };
 
   home.file = {
     # Pi resolves relative imports from the extension path, not a symlink's

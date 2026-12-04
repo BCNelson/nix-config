@@ -46,6 +46,11 @@
 #   its environment to any core it starts, so those terminals see SHELL=fish
 #   too, matching the shell they actually run. Whether the agent sees the
 #   project's direnv/devenv is a separate fix; see ../../../_mixins/console/full.nix.
+#
+# Antigravity: the app ships an Antigravity tile (defaults/programs.json,
+# run `agy`), and ./default.nix puts antigravity-cli on PATH. agy reports its
+# own status to core over OSC 7501 after probing for support, which core
+# answers, so there is no hook or AGY_CLI_OSC7501=on to add here.
 let
   vulkanDrivers = "${pkgs.mesa}/share/vulkan/icd.d/radeon_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
 
