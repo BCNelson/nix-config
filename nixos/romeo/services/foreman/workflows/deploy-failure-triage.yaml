@@ -5,14 +5,16 @@
 # Cadence fires once when an `auto-update` check goes down (the host pinged
 # /fail, or no ping arrived within period + grace) and once when it recovers.
 # Down is diagnosed the way the diagnose-auto-update skill does it, from
-# Loki's copy of the host's journal and this repo; recover closes the issue.
-# The check's earlier issue (if any, last 90 days) goes into the prompt, so a
-# recurring failure is recognised; one closed within 3 days is reopened rather
-# than duplicated.
+# Loki's copy of the host's journal and this repo. Recover is only noted on
+# the issue; issue-followup closes it once the cause is fixed and quiet (or it
+# proves a non-issue). The check's earlier issue (if any, last 90 days) goes
+# into the prompt, so a recurring failure is recognised; one closed within 30
+# days is reopened rather than duplicated.
 #
 # What an agent may not do here is what AGENTS.md reserves for the human
 # (kicking or resetting auto-update, activating a system), so those come back
-# as one-line commands in the issue; a repo fix comes back as a suggestion.
+# as one-line commands in the issue. A repo fix goes to issue-fix, which opens
+# a PR for the owner to approve in Forgejo.
 name: deploy-failure-triage
 description: Diagnose a failed auto-update from Cadence with Claude and file it as a Forgejo issue.
 triggers:
@@ -114,7 +116,7 @@ steps:
     with:
       repo: bcnelson/nix-config
       key: "deploy:{{ input.payload.check.slug }}"
-      reopen_within: 3d
+      reopen_within: 30d
       title: "[deploy] {{ steps.diagnose.output.output.host }}: {{ steps.diagnose.output.output.summary | truncate(80) }}"
       body: |
         Cadence check **{{ input.payload.check.slug }}** went down at {{ input.payload.at }}{% if input.payload.reason %} ({{ input.payload.reason }}){% endif %} · **{{ steps.diagnose.output.output.category }}**{% if steps.diagnose.output.output.recurring %} · **recurring**{% endif %}
@@ -141,11 +143,53 @@ steps:
 
         <sub>Diagnosed by foreman ({{ run.url }}), read-only Claude.</sub>
 
-  - id: recovered
-    kind: forge.issue
+  - id: fix
+    kind: workflow.spawn
+    needs: [report]
+    if: "steps.report.status == 'completed' && steps.diagnose.output.output.repo_fix != ''"
+    with:
+      workflow: issue-fix
+      wait: false
+      input:
+        number: "{{ steps.report.output.number }}"
+        key: "deploy:{{ input.payload.check.slug }}"
+        hosts: "{{ [steps.diagnose.output.output.host] }}"
+        diagnosis: |
+          {{ steps.diagnose.output.output.host }} failed to auto-update ({{ steps.diagnose.output.output.category }}): {{ steps.diagnose.output.output.summary }}
+
+          Root cause: {{ steps.diagnose.output.output.root_cause }}
+
+          Suggested repo fix: {{ steps.diagnose.output.output.repo_fix }}
+
+          Evidence:
+          {% for e in steps.diagnose.output.output.evidence %}- {{ e }}
+          {% endfor %}
+
+  - id: follow
+    kind: workflow.spawn
+    needs: [report]
+    if: "steps.report.status == 'completed'"
+    with:
+      workflow: issue-followup
+      wait: false
+      input:
+        key: "deploy:{{ input.payload.check.slug }}"
+
+  # Recovered is a note, not a close: issue-followup decides that.
+  - id: recovered_find
+    kind: forge.issue_find
     if: "input.payload.event == 'recover'"
     with:
       repo: bcnelson/nix-config
       key: "deploy:{{ input.payload.check.slug }}"
-      body: "Recovered at {{ input.payload.at }} (Cadence). Closed by foreman ({{ run.url }})."
-      close: true
+      within: 90d
+      comments: 0
+
+  - id: recovered
+    kind: forge.comment
+    needs: [recovered_find]
+    if: "steps.recovered_find.status == 'completed' && steps.recovered_find.output.found && steps.recovered_find.output.open"
+    with:
+      repo: bcnelson/nix-config
+      issue: "{{ steps.recovered_find.output.number }}"
+      body: "Recovered at {{ input.payload.at }} (Cadence). Foreman's follow-up decides when this can close. ({{ run.url }})"

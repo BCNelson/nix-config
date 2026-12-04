@@ -1,0 +1,124 @@
+# Watch one foreman fix PR (opened by issue-fix) until the owner decides, in
+# Forgejo rather than foreman's UI:
+#   Approve          -> foreman squash-merges it (CI then gates the deploy)
+#   Request changes  -> issue-fix runs again with the review, same agent
+#                       session, and pushes a revision to the same PR
+#   merge yourself   -> noted on the issue
+#   close            -> noted on the issue; foreman won't retry on its own
+#
+# Polls the public API every 10 minutes (no webhook, so no extra secret). Only
+# reviews by bcnelson on the PR's current head commit count: a review of an
+# older revision is stale, and the repo is public. After ~14 days without a
+# decision it says so on the PR and stops.
+#
+# Merging doesn't close the issue; issue-followup does that once the fix is
+# live and quiet.
+name: pr-watch
+description: Watch a foreman fix PR; merge on approval, revise on requested changes.
+triggers:
+  - manual: {}
+singleton: {key: "string(input.pr)", on_conflict: skip}
+
+steps:
+  - id: wait
+    kind: wait.sleep
+    with: {duration: 10m}
+
+  - id: pr
+    kind: http.request
+    needs: [wait]
+    retry: {max_attempts: 6, backoff: 5m}
+    with:
+      url: "https://git.bcnelson.dev/api/v1/repos/bcnelson/nix-config/pulls/{{ input.pr }}"
+
+  - id: reviews
+    kind: http.request
+    needs: [pr]
+    retry: {max_attempts: 6, backoff: 5m}
+    with:
+      url: "https://git.bcnelson.dev/api/v1/repos/bcnelson/nix-config/pulls/{{ input.pr }}/reviews"
+
+  # The owner's last deciding review on the current head wins (the API lists
+  # reviews oldest first).
+  - id: state
+    kind: transform
+    needs: [reviews]
+    loop_back: {to: wait, max_iters: 2000, when: "steps.state.output.state == 'pending'"}
+    with:
+      expr: >-
+        steps.pr.output.json.merged ? {"state": "merged"} :
+        steps.pr.output.json.state != "open" ? {"state": "closed"} :
+        size(steps.reviews.output.json.filter(r, r.user.login == "bcnelson" && r.commit_id == steps.pr.output.json.head.sha && (r.state == "APPROVED" || r.state == "REQUEST_CHANGES") && !(has(r.dismissed) && r.dismissed))) == 0 ? {"state": "pending"} :
+        steps.reviews.output.json.filter(r, r.user.login == "bcnelson" && r.commit_id == steps.pr.output.json.head.sha && (r.state == "APPROVED" || r.state == "REQUEST_CHANGES") && !(has(r.dismissed) && r.dismissed))[size(steps.reviews.output.json.filter(r, r.user.login == "bcnelson" && r.commit_id == steps.pr.output.json.head.sha && (r.state == "APPROVED" || r.state == "REQUEST_CHANGES") && !(has(r.dismissed) && r.dismissed))) - 1].state == "APPROVED" ? {"state": "approved"} :
+        {"state": "changes"}
+
+  - id: merge
+    kind: forge.merge_pr
+    needs: [state]
+    if: "steps.state.output.state == 'approved'"
+    with:
+      repo: bcnelson/nix-config
+      pr: "{{ input.pr }}"
+      method: squash
+      delete_branch: true
+
+  - id: merged_note
+    kind: forge.comment
+    needs: [merge]
+    if: "steps.state.output.state == 'merged' || steps.merge.status == 'completed'"
+    with:
+      repo: bcnelson/nix-config
+      issue: "{{ input.number }}"
+      key: fix
+      body: |
+        **Fix merged:** {{ steps.pr.output.json.html_url }}{% if steps.state.output.state == 'approved' %} (approved by you, merged by foreman){% endif %}. It deploys through CI as usual; foreman keeps this issue open until the fix is live and the problem has stayed quiet.
+
+        <sub>{{ run.url }}</sub>
+
+  - id: closed_note
+    kind: forge.comment
+    needs: [state]
+    if: "steps.state.output.state == 'closed'"
+    with:
+      repo: bcnelson/nix-config
+      issue: "{{ input.number }}"
+      key: fix
+      body: |
+        **Fix PR closed without merging:** {{ steps.pr.output.json.html_url }}. Foreman won't propose this fix again on its own; the follow-up keeps watching the issue.
+
+        <sub>{{ run.url }}</sub>
+
+  - id: revise
+    kind: workflow.spawn
+    needs: [state]
+    if: "steps.state.output.state == 'changes'"
+    with:
+      workflow: issue-fix
+      wait: true
+      input:
+        number: "{{ input.number }}"
+        key: "{{ input.key }}"
+        diagnosis: "{{ input.diagnosis }}"
+        hosts: "{{ input.hosts | default([]) }}"
+        revise:
+          pr: "{{ input.pr }}"
+          review: |
+            {% for r in steps.reviews.output.json %}{% if r.user.login == "bcnelson" and r.commit_id == steps.pr.output.json.head.sha and r.state == "REQUEST_CHANGES" %}{{ r.body }}
+            {% endif %}{% endfor %}
+
+  # Back to polling for the owner's verdict on the revision.
+  - id: again
+    kind: noop
+    needs: [revise]
+    if: "steps.revise.status == 'completed'"
+    loop_back: {to: wait, max_iters: 5, when: "true"}
+
+  - id: expired
+    kind: forge.comment
+    needs: [state]
+    if: "steps.state.output.state == 'pending'"
+    with:
+      repo: bcnelson/nix-config
+      issue: "{{ input.pr }}"
+      key: watch
+      body: "Foreman stopped watching this PR after ~14 days without an approval or requested changes. Merge or close it yourself; foreman's follow-up on the issue keeps going. ({{ run.url }})"

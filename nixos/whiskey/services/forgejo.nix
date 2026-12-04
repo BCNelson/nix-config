@@ -168,8 +168,13 @@ in
         "bcnelson/nix-config" = {
           collaborators.${foremanForge.user} = "write";
           # foreman's alert-triage and deploy-failure-triage keep one issue
-          # per alert / failing host here (public, like the repo).
-          settings.has_issues = true;
+          # per alert / failing host here (public, like the repo), and
+          # issue-fix proposes fixes as PRs the owner approves here. PRs run
+          # check-hosts in CI but never advance auto-update (main only).
+          settings = {
+            has_issues = true;
+            has_pull_requests = true;
+          };
         };
         # Release tags (<app>-v<date>) are what OpenBao lets sign an app's
         # release (nixos/romeo/services/openbao/bootstrap.sh, role apk-<app>),

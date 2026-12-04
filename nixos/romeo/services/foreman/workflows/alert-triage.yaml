@@ -11,12 +11,16 @@
 #      this needs a real look (`escalate`), is the same thing as last time
 #      (`repeat`), or is a monitoring artefact (`noise`).
 #   4. investigate: Sonnet, the repo and Grafana, only on `escalate`.
-# Resolved closes the issue. A closed issue is reopened if the alert fires
-# again within 14 days; after that it gets a new issue that links the old one
-# (and the old diagnosis still reaches the agents through `history`).
+# Resolved only notes it on the issue: the symptom stopping isn't the cause
+# going away. Every issue written here gets an issue-followup, which closes it
+# once a fix is live and quiet (or it proves a non-issue). A closed issue is
+# reopened if the alert fires again within 30 days; after that it gets a new
+# issue that links the old one (and the old diagnosis still reaches the agents
+# through `history`).
 #
-# The agents can read and query, nothing else: no shell, no edits, no forge
-# access. Fixes stay with the human (or a separate fix workflow).
+# The agents here can read and query, nothing else. When the investigation
+# finds a repo change worth making, issue-fix writes it as a PR for the owner
+# to approve in Forgejo.
 name: alert-triage
 description: Triage a Prometheus alert cheaply, investigate it with Claude when needed, and keep one Forgejo issue per alert.
 triggers:
@@ -47,7 +51,7 @@ steps:
       key: "alert:{{ input.payload.alerts[0].fingerprint }}"
       title: "[alert] {% if input.payload.alerts[0].labels.host %}{{ input.payload.alerts[0].labels.host }}: {% endif %}{{ input.payload.alerts[0].labels.alertname }} (flapping)"
       body: "Fired again at {{ input.payload.alerts[0].startsAt }}: {{ steps.history.output.occurrences + 1 }} times in 7 days. **Flapping**; not re-investigated until it settles. ({{ run.url }})"
-      reopen_within: 14d
+      reopen_within: 30d
 
   - id: triage
     kind: agent.run
@@ -163,7 +167,7 @@ steps:
       output_schema:
         type: object
         additionalProperties: false
-        required: [summary, real, root_cause, evidence, fix, urgency, recurring]
+        required: [summary, real, root_cause, evidence, fix, urgency, recurring, repo_fixable]
         properties:
           summary: {type: string, description: "One line for the issue title"}
           real: {type: boolean, description: "false if this is a monitoring artefact"}
@@ -172,6 +176,7 @@ steps:
           fix: {type: string, description: "Smallest fix: a repo change or a one-line command for the human"}
           urgency: {type: string, enum: [now, today, whenever]}
           recurring: {type: boolean, description: "true if this is the same cause as an earlier occurrence"}
+          repo_fixable: {type: boolean, description: "true if a concrete change to this repo would fix the root cause or stop it recurring (not just a command for the human, and not a secret)"}
 
   - id: report
     kind: forge.issue
@@ -180,7 +185,7 @@ steps:
     with:
       repo: bcnelson/nix-config
       key: "alert:{{ input.payload.alerts[0].fingerprint }}"
-      reopen_within: 14d
+      reopen_within: 30d
       title: "[alert] {% if input.payload.alerts[0].labels.host %}{{ input.payload.alerts[0].labels.host }}: {% endif %}{{ input.payload.alerts[0].labels.alertname }} - {{ steps.investigate.output.output.summary | truncate(80) }}"
       body: |
         **{{ input.payload.alerts[0].labels.alertname }}** firing since {{ input.payload.alerts[0].startsAt }}{% if not steps.investigate.output.output.real %} (**likely a monitoring artefact**){% endif %}{% if steps.investigate.output.output.recurring %} · **recurring**{% endif %} · urgency: **{{ steps.investigate.output.output.urgency }}**
@@ -206,7 +211,7 @@ steps:
     with:
       repo: bcnelson/nix-config
       key: "alert:{{ input.payload.alerts[0].fingerprint }}"
-      reopen_within: 14d
+      reopen_within: 30d
       title: "[alert] {% if input.payload.alerts[0].labels.host %}{{ input.payload.alerts[0].labels.host }}: {% endif %}{{ input.payload.alerts[0].labels.alertname }} - {{ steps.triage.output.output.summary | truncate(80) }}"
       body: |
         **{{ input.payload.alerts[0].labels.alertname }}** firing since {{ input.payload.alerts[0].startsAt }} · triage: **{{ steps.triage.output.output.action }}**
@@ -217,11 +222,58 @@ steps:
 
         <sub>Triaged by foreman ({{ run.url }}), Haiku only; not investigated further. Labels: `{{ input.payload.alerts[0].labels | tojson }}`</sub>
 
-  - id: resolved
-    kind: forge.issue
+  # A real problem with a repo fix: write it as a PR (issue-fix, then
+  # pr-watch waits for the owner's review in Forgejo).
+  - id: fix
+    kind: workflow.spawn
+    needs: [report]
+    if: "steps.report.status == 'completed' && steps.investigate.output.output.real && steps.investigate.output.output.repo_fixable"
+    with:
+      workflow: issue-fix
+      wait: false
+      input:
+        number: "{{ steps.report.output.number }}"
+        key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+        hosts: "{{ [input.payload.alerts[0].labels.host] if input.payload.alerts[0].labels.host else [] }}"
+        diagnosis: |
+          Alert {{ input.payload.alerts[0].labels.alertname }}: {{ input.payload.alerts[0].annotations.summary | default("") }}
+          Labels: {{ input.payload.alerts[0].labels | tojson }}
+
+          Root cause: {{ steps.investigate.output.output.root_cause }}
+
+          Suggested fix: {{ steps.investigate.output.output.fix }}
+
+          Evidence:
+          {% for e in steps.investigate.output.output.evidence %}- {{ e }}
+          {% endfor %}
+
+  # Whatever was written to the issue, make sure something follows it up
+  # (a no-op while one is already following this alert).
+  - id: follow
+    kind: workflow.spawn
+    needs: [report, noted, flapping]
+    if: "steps.report.status == 'completed' || steps.noted.status == 'completed' || steps.flapping.status == 'completed'"
+    with:
+      workflow: issue-followup
+      wait: false
+      input:
+        key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+
+  # Resolved is a note, not a close: issue-followup decides that.
+  - id: resolved_find
+    kind: forge.issue_find
     if: "input.payload.alerts[0].status == 'resolved'"
     with:
       repo: bcnelson/nix-config
       key: "alert:{{ input.payload.alerts[0].fingerprint }}"
-      body: "Resolved at {{ input.payload.alerts[0].endsAt }} (Alertmanager). Closed by foreman ({{ run.url }})."
-      close: true
+      within: 90d
+      comments: 0
+
+  - id: resolved
+    kind: forge.comment
+    needs: [resolved_find]
+    if: "steps.resolved_find.status == 'completed' && steps.resolved_find.output.found && steps.resolved_find.output.open"
+    with:
+      repo: bcnelson/nix-config
+      issue: "{{ steps.resolved_find.output.number }}"
+      body: "Alert resolved at {{ input.payload.alerts[0].endsAt }} (Alertmanager). Foreman's follow-up decides when this can close. ({{ run.url }})"
