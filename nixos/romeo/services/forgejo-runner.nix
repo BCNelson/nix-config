@@ -41,12 +41,28 @@ let
   #   steps: - run: echo /nix/var/ci/bin >> "$GITHUB_PATH"
   # Builds run outside user-1010.slice, so the CI memory cap below doesn't
   # cover them.
+  #
+  # The client's max-jobs wins: the daemon applies it even for untrusted
+  # clients, and a job container has no nix.conf, so CI got Nix's default of
+  # 1 and built everything one derivation at a time while romeo's own
+  # max-jobs = 32 never applied (oscar-os's three independent Gradle apps
+  # back to back, 2026-12). The wrappers default the client to 4: enough for
+  # a job's independent builds to overlap, while up to `capacity` jobs at
+  # once times 4 builds stays sane for memory, since builds escape the CI
+  # slice's cap. A workflow can still override it with NIX_CONFIG.
   ciNixDir = "/nix/var/ci";
-  ciNix = pkgs.buildEnv {
-    name = "forgejo-ci-nix";
-    paths = [ config.nix.package ];
-    pathsToLink = [ "/bin" ];
-  };
+  ciNixConf = pkgs.writeText "forgejo-ci-nix.conf" ''
+    max-jobs = 4
+  '';
+  # Each tool is a symlink to the multi-call `nix`, which acts on argv[0];
+  # makeWrapper's `exec -a "$0"` keeps that intact.
+  ciNix = pkgs.runCommand "forgejo-ci-nix" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    mkdir -p $out/bin
+    for f in ${config.nix.package}/bin/*; do
+      makeWrapper "$f" "$out/bin/$(basename "$f")" \
+        --set-default NIX_USER_CONF_FILES ${ciNixConf}
+    done
+  '';
 
   runnerSecretFile = ../../../secrets/store/shared/forgejo_runner_romeo.age;
   # Written by the generator (modules/nixos/forgejoProvision/runner-secret.nix).
