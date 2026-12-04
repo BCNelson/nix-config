@@ -208,6 +208,21 @@ in {
     serviceConfig.ExecStartPre = let
       b = cfg.builder;
     in ["+${pkgs.coreutils}/bin/chown -R oscar-os:oscar-os ${b.outDir} ${b.workDir}"];
+
+    # A deploy must not kill a build half-way: every oscar-os bump changes
+    # this unit, and switch-to-configuration restarts an active unit that
+    # changed, so a 25-minute build died 16 minutes in and started over
+    # (2026-12-04 00:14). Left running, it finishes on the old builder; the
+    # module's oscar-builder-trigger then finds it active (its `start` is a
+    # no-op), so the new builder's respin waits for the hourly timer.
+    restartIfChanged = false;
+
+    # The build shares romeo's CPUs with oscar-os CI and auto-update, which
+    # someone is waiting on; it has hours. Relative to nix-daemon and the
+    # rest of system.slice (default 100). The module already sets Nice=10
+    # and IOSchedulingClass=idle, but the I/O class (and IOWeight) do
+    # nothing on the root NVMe: its scheduler is `none`.
+    serviceConfig.CPUWeight = 20;
   };
 
   ##########################################################################
