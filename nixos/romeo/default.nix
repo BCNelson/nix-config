@@ -51,6 +51,17 @@ in
     services.networkBacked
   ];
 
+  # nix-gc at midnight (the common default, `daily`) took 21-28 min on romeo
+  # and ran into late-evening oscar-os CI, auto-update and an OTA build, all
+  # on the same NVMe (2026-12-03). 05:15 is clear of the daily flake bump's
+  # deploy (update.yml, 09:00 UTC = ~02:00 here) and is the quietest hour
+  # for CI. Lowest CPU share as well; it is a cleanup, nothing waits on it.
+  nix.gc.dates = "*-*-* 05:15:00";
+  systemd.services.nix-gc.serviceConfig = {
+    Nice = 19;
+    CPUWeight = 10;
+  };
+
   systemd.timers.auto-update-services = {
     enable = true;
     timerConfig = {
