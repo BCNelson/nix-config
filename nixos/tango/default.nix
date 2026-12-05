@@ -14,6 +14,9 @@ in
 
   time.timeZone = "America/Denver";
 
+  # A TV box administered over SSH, like the servers (roles/server sets the same).
+  security.sudo.wheelNeedsPassword = false;
+
   # Updates: romeo builds this host's closure and the box only fetches and
   # switches to it -- the thin clients' pull path (see docs/thin-clients.md),
   # without their role. The kernel is cross-compiled from x86_64, so the box
