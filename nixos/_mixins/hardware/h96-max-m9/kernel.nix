@@ -105,7 +105,19 @@ linux_7_3.override {
   kernelPatches =
     linux_7_3.kernelPatches
     ++ map (p: { name = baseNameOf p; patch = "${sources.patches}/${p}"; }) fixes
-    ++ [ { name = "h96-max-m9-dts"; patch = dtsPatch; } ];
+    ++ [
+      { name = "h96-max-m9-dts"; patch = dtsPatch; }
+      # Ours. vb2 never waits on the fences an importer leaves on an exported
+      # buffer, so with zero-copy video (decoder dma-buf straight to KWin) the
+      # decoder overwrote frames the GPU was still sampling: torn, out-of-order
+      # playback in mpv and GStreamer alike, from correct decoder output.
+      # Verified on tango 2026-12-05 by swapping the rebuilt module in live.
+      # Not upstream; drop once vb2 gains implicit-sync support.
+      {
+        name = "media-videobuf2-dma-contig-implicit-sync";
+        patch = ./patches/media-videobuf2-dma-contig-implicit-sync.patch;
+      }
+    ];
 
   # boot2deb's fragments/soc/rk3576.config + fragments/device/h96-max-m9.config,
   # on top of nixpkgs' generic aarch64 config. The fragments say `=y` throughout,

@@ -1,0 +1,90 @@
+Subject: [PATCH] media: videobuf2-dma-contig: honour implicit fences on exported buffers
+
+A dma-buf exported from a vb2 MMAP buffer gets a fresh reservation object
+per export, and nothing in vb2 ever waits on one. When an importer -- a
+Wayland compositor sampling a decoded frame on the GPU -- attaches a read
+fence and releases the buffer before that read completes (as implicit sync
+permits), the buffer is queued back to the device and the decoder writes
+the next frame into it while the GPU is still reading. The result is torn,
+out-of-order frames on screen, though the decoder's output is correct.
+
+Give each dma-contig buffer one dma_resv shared by all its exports, and
+wait in ->prepare (run on every QBUF before the buffer reaches the driver)
+for all fences on it, bounded at 200 ms.
+
+Seen on RK3576 (rkvdec, VDPU383) with KWin 6.8 and panfrost, via both
+FFmpeg's v4l2-request hwaccel (mpv --vo=dmabuf-wayland) and GStreamer
+v4l2codecs + waylandsink.
+
+--- a/drivers/media/common/videobuf2/videobuf2-dma-contig.c
++++ b/drivers/media/common/videobuf2/videobuf2-dma-contig.c
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <linux/dma-buf.h>
++#include <linux/dma-resv.h>
+ #include <linux/module.h>
+ #include <linux/refcount.h>
+ #include <linux/scatterlist.h>
+@@ -38,6 +39,13 @@
+ 	struct vb2_vmarea_handler	handler;
+ 	refcount_t			refcount;
+ 	struct sg_table			*sgt_base;
++	/*
++	 * Shared by every dma-buf exported from this buffer, so that fences
++	 * an importer attaches (e.g. a GPU still sampling the frame) are
++	 * visible here and can be waited on before the device writes again.
++	 */
++	struct dma_resv			resv;
++	bool				has_resv;
+ 
+ 	/* DMABUF related */
+ 	struct dma_buf_attachment	*db_attach;
+@@ -125,6 +133,19 @@
+ 	struct vb2_dc_buf *buf = buf_priv;
+ 	struct sg_table *sgt = buf->dma_sgt;
+ 
++	/*
++	 * Implicit sync: before the buffer goes back to the device, wait for
++	 * every fence importers left on it. A Wayland compositor may release a
++	 * buffer as soon as its GPU work is queued, relying on exactly this.
++	 */
++	if (buf->has_resv) {
++		long ret = dma_resv_wait_timeout(&buf->resv, DMA_RESV_USAGE_READ,
++						 false, msecs_to_jiffies(200));
++		if (ret == 0)
++			dev_warn_ratelimited(buf->dev,
++				"buffer still busy after 200 ms, queueing anyway\n");
++	}
++
+ 	/* This takes care of DMABUF and user-enforced cache sync hint */
+ 	if (buf->vb->skip_cache_sync_on_prepare)
+ 		return;
+@@ -171,6 +192,9 @@
+ 	if (!refcount_dec_and_test(&buf->refcount))
+ 		return;
+ 
++	if (buf->has_resv)
++		dma_resv_fini(&buf->resv);
++
+ 	if (buf->non_coherent_mem) {
+ 		if (buf->vaddr)
+ 			dma_vunmap_noncontiguous(buf->dev, buf->vaddr);
+@@ -267,6 +291,9 @@
+ 	buf->handler.put = vb2_dc_put;
+ 	buf->handler.arg = buf;
+ 
++	dma_resv_init(&buf->resv);
++	buf->has_resv = true;
++
+ 	refcount_set(&buf->refcount, 1);
+ 
+ 	return buf;
+@@ -508,6 +535,7 @@
+ 	exp_info.size = buf->size;
+ 	exp_info.flags = flags;
+ 	exp_info.priv = buf;
++	exp_info.resv = &buf->resv;
+ 
+ 	if (!buf->sgt_base)
+ 		buf->sgt_base = vb2_dc_get_base_sgt(buf);
