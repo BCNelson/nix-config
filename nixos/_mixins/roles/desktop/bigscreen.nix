@@ -30,6 +30,13 @@ in
     };
   };
 
+  # The home screen's header has a KDE Connect indicator that imports the
+  # org.kde.kdeconnect QML module, which plasma-bigscreen doesn't depend on.
+  # Without it the whole homescreen applet fails to load ("Type HomeScreen
+  # unavailable") and the session comes up as an empty shell. This installs
+  # kdeconnect and opens its ports (1714-1764), so a phone can drive the TV.
+  programs.kdeconnect.enable = true;
+
   # plasma-bigscreen-inputhandler turns HDMI-CEC (the TV's own remote) and game
   # controllers into key presses through uinput.
   hardware.uinput.enable = true;

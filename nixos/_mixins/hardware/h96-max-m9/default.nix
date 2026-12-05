@@ -110,10 +110,18 @@ in
   };
 
   # --- Power ------------------------------------------------------------------
-  # `deep` never resumes on this board, so pin s2idle. But nothing we have wakes it
-  # from s2idle either (tested 2026-12-04: neither the BT remote nor a USB keyboard),
-  # so no key may suspend it -- one press would mean unplugging the box.
-  systemd.sleep.settings.Sleep.SuspendState = "freeze";
+  # `deep` never resumes on this board, and nothing we have wakes it from s2idle
+  # either (tested 2026-12-04: neither the BT remote nor a USB keyboard), so any
+  # suspend means unplugging the box. Ignoring the keys wasn't enough: on first
+  # boot Plasma's PowerDevil idle timer suspended it after ~17 minutes. So forbid
+  # sleep outright -- logind refuses, and PowerDevil sees CanSuspend=no and drops
+  # the action from its timers and menus. Revisit if BT wake ever works.
+  systemd.sleep.settings.Sleep = {
+    AllowSuspend = "no";
+    AllowHibernation = "no";
+    AllowHybridSleep = "no";
+    AllowSuspendThenHibernate = "no";
+  };
   services.logind.settings.Login = {
     HandlePowerKey = "ignore";
     HandlePowerKeyLongPress = "ignore";
