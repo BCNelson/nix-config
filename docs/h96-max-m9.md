@@ -40,6 +40,15 @@ What was built, replacing parts of the plan below where they differ:
     flashing another image.
   - The image's bcnelson password is the repo's placeholder `bcnelson_init_password`, because
     flashing skips the install script that forces a change. Change it on first login.
+  - **Plasma suspended it** after ~17 min idle (PowerDevil), and nothing wakes it. logind now
+    forbids all sleep (`AllowSuspend=no` etc.).
+  - **Bigscreen came up empty:** the homescreen applet imports `org.kde.kdeconnect`, so the role now
+    enables `programs.kdeconnect`.
+  - **The remote's buttons were ignored:** its Consumer Control node (keys plus `ABS_VOLUME`) gets
+    tagged as a tablet pad by udev's `input_id`, on the event node *and* its parent `input*` node.
+    libinput reads both. The udev rule in the board module untags both and marks it a keyboard.
+    Re-pair the remote after a reflash (agent `NoInputNoOutput`, one `bluetoothctl` session).
+  - wheel has passwordless sudo on tango.
   - No SSH keys are authorised fleet-wide; tango joins Tailscale (`roles/tailscale.nix`, login link
     via ntfy) like other hosts.
 - **Follow-ups:** closure size (8.6 GiB), glibc-locales and two Rust crates that build under
