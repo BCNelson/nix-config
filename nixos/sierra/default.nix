@@ -105,13 +105,6 @@
     user = "bcnelson";
   };
 
-  # ventoy-full ships vendor binary blobs, so nixpkgs marks it insecure
-  # (https://github.com/NixOS/nixpkgs/issues/404663). A predicate is used
-  # instead of permittedInsecurePackages = [ "ventoy-<version>" ] so a routine
-  # nixpkgs bump does not break this host's auto-update rebuild by hand-editing
-  # a version string.
-  nixpkgs.config.allowInsecurePredicate = pkg: lib.getName pkg == "ventoy";
-
   zramSwap.enable = true;
 
   # Phone access for oscar-os's oscar-rebuild CLI. systemd's own

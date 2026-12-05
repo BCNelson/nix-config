@@ -154,6 +154,25 @@
 
       channels.nixpkgs.input = inputs.nixpkgs;
       channels.nixpkgs-unstable.input = inputs.nixpkgs-unstable;
+      # flake-utils-plus supplies nixpkgs.pkgs, so package policy belongs
+      # in the channel import for the hosts that need it.
+      channels.romeo = {
+        input = inputs.nixpkgs-unstable;
+        config.permittedInsecurePackages = [
+          "dotnet-sdk-6.0.428"
+          "aspnetcore-runtime-6.0.36"
+        ];
+      };
+      channels.sierra = {
+        input = inputs.nixpkgs-unstable;
+        # Ventoy ships vendor binary blobs. Match by name so updates do not
+        # require changing the exception (nixpkgs#404663).
+        config.allowInsecurePredicate = pkg: inputs.nixpkgs-unstable.lib.getName pkg == "ventoy";
+      };
+      channels.xray = {
+        input = inputs.nixpkgs-unstable;
+        config.permittedInsecurePackages = [ "libsoup-2.74.3" ];
+      };
       channels.nixpkgs-unstable-small.input = inputs.nixpkgs-unstable-small;
       channels.nixpkgs-unstable-small-patched = {
         input = inputs.nixpkgs-unstable-small;
@@ -177,15 +196,15 @@
         # INSERT_NEW_HOST_CONFIG_HERE
         "wyse-1" = libx.mkHost { hostname = "wyse-1"; usernames = [ "bcnelson" ]; };
         "qilin-1" = libx.mkHost { hostname = "qilin-1"; usernames = [ "bcnelson" "ldporter" ]; desktop = "kde6"; };
-        "xray-3" = libx.mkHost { hostname = "xray-3"; usernames = [ "bcnelson" "hlnelson" ]; desktop = "kde6"; };
+        "xray-3" = libx.mkHost { hostname = "xray-3"; usernames = [ "bcnelson" "hlnelson" ]; desktop = "kde6"; channelName = "xray"; };
         "charlie-1" = libx.mkHost { hostname = "charlie-1"; usernames = [ "bcnelson" ]; };
         "golf-4" = libx.mkHost { hostname = "golf-4"; usernames = [ "bcnelson" ]; desktop = "kde6"; };
         "golf-3" = libx.mkHost { hostname = "golf-3"; usernames = [ "bcnelson" ]; desktop = "kde6"; };
         "bravo-1" = libx.mkHost { hostname = "bravo-1"; usernames = [ "bcnelson" "brnelson" "hlnelson" ]; desktop = "kde6"; };
         "ryuu-2" = libx.mkHost { hostname = "ryuu-2"; usernames = [ "bcnelson" ]; };
         "berg-1" = libx.mkHost { hostname = "berg-1"; usernames = [ "bcnelson" "dsross" ]; desktop = "kde6"; };
-        "sierra-2" = libx.mkHost { hostname = "sierra-2"; usernames = [ "bcnelson" ]; desktop = "kde6"; };
-        "xray-2" = libx.mkHost { hostname = "xray-2"; usernames = [ "bcnelson" "hlnelson" ]; desktop = "kde6"; };
+        "sierra-2" = libx.mkHost { hostname = "sierra-2"; usernames = [ "bcnelson" ]; desktop = "kde6"; channelName = "sierra"; };
+        "xray-2" = libx.mkHost { hostname = "xray-2"; usernames = [ "bcnelson" "hlnelson" ]; desktop = "kde6"; channelName = "xray"; };
         "golf-2" = libx.mkHost { hostname = "golf-2"; usernames = [ "bcnelson" ]; desktop = "kde6"; };
         "iso_console" = libx.mkHost {
           hostname = "iso_console";
@@ -202,7 +221,7 @@
           nixosMods = inputs.nixpkgs-unstable + "/nixos/modules/installer/cd-dvd/installation-cd-graphical-calamares.nix";
           desktop = "kde6";
         };
-        "romeo-2" = libx.mkHost { hostname = "romeo-2"; usernames = [ "bcnelson" ]; };
+        "romeo-2" = libx.mkHost { hostname = "romeo-2"; usernames = [ "bcnelson" ]; channelName = "romeo"; };
         "whiskey-1" = libx.mkHost { hostname = "whiskey-1"; usernames = [ "bcnelson" ]; nixosMods = inputs.disko.nixosModules.disko; };
         "vor-2" = libx.mkHost { hostname = "vor-2"; usernames = [ "bcnelson" ]; };
       };

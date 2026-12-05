@@ -34,8 +34,5 @@ in
       outputs.overlays.unstable-packages
       outputs.overlays.additions
     ];
-    config = {
-      allowUnfree = true;
-    };
   };
 }

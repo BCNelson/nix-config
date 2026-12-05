@@ -204,8 +204,8 @@ let
 in
 {
   # --- Steam (override mirrors nixos/_mixins/roles/gaming.nix) ---
-  nixpkgs.config.packageOverrides = pkgs: {
-    steam = pkgs.steam.override {
+  nixpkgs.overlays = [ (_final: prev: {
+    steam = prev.steam.override {
       extraPkgs =
         pkgs: with pkgs; [
           libxcursor
@@ -220,7 +220,7 @@ in
           keyutils
         ];
     };
-  };
+  }) ];
   programs.steam.enable = true;
   programs.gamescope.enable = true;
 

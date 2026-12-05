@@ -1,7 +1,7 @@
 { pkgs, ... }:
 {
-  nixpkgs.config.packageOverrides = pkgs: {
-    steam = pkgs.steam.override {
+  nixpkgs.overlays = [ (_final: prev: {
+    steam = prev.steam.override {
       extraPkgs =
         pkgs: with pkgs; [
           libxcursor
@@ -16,7 +16,7 @@
           keyutils
         ];
     };
-  };
+  }) ];
   programs.steam.enable = true;
   programs.gamemode.enable = true;
   programs.gamescope.enable = true;
