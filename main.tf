@@ -257,6 +257,20 @@ resource "porkbun_dns_record" "charlie_b_nel_family-AAAA" {
   content = "fd7a:115c:a1e0::2f01:607e"
 }
 
+resource "porkbun_dns_record" "tango_b_nel_family-A" {
+  domain  = "nel.family"
+  name    = "tango.b"
+  type    = "A"
+  content = "100.64.30.112"
+}
+
+resource "porkbun_dns_record" "tango_b_nel_family-AAAA" {
+  domain  = "nel.family"
+  name    = "tango.b"
+  type    = "AAAA"
+  content = "fd7a:115c:a1e0::de36:1e71"
+}
+
 resource "porkbun_dns_record" "homeassistant_b_nel_family-A" {
   domain  = "nel.family"
   name    = "homeassistant.b"

@@ -34,7 +34,9 @@
         "--host",
         "ryuu=bcnelson@ryuu.llp.nel.family",
         "--host",
-        "vor=bcnelson@vor.ck.nel.family"
+        "vor=bcnelson@vor.ck.nel.family",
+        "--host",
+        "tango=bcnelson@tango.b.nel.family"
       ]
     },
     "grafana": {
