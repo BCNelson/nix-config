@@ -141,6 +141,13 @@ in
      KEYBOARD_KEY_c003d=prog3
      KEYBOARD_KEY_c003e=prog4
   '';
+  # Every button arrives on the remote's "Consumer Control" node, which also
+  # advertises absolute axes, so udev's input_id calls it a tablet pad. libinput
+  # then treats it as a drawing tablet's button pad, KWin reports keyboard=false
+  # for it, and every press is dropped. Reclassify it as a keyboard.
+  services.udev.extraRules = ''
+    ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="2b54", ATTRS{id/product}=="1600", ENV{ID_INPUT_TABLET}="", ENV{ID_INPUT_TABLET_PAD}="", ENV{ID_INPUT_KEYBOARD}="1"
+  '';
 
   # --- Graphics ---------------------------------------------------------------
   # Mali-G52 MC3 is driven by mainline panfrost; Mesa is the whole userspace.
