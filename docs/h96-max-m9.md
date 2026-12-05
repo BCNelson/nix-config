@@ -23,8 +23,25 @@ What was built, replacing parts of the plan below where they differ:
   `plasma-bigscreen-wayland` session with autologin. bcnelson's workstation home profile is left out.
 - **Image:** `nix build .#nixosConfigurations.tango-1.config.system.build.sdImage`, uncompressed;
   flash it with `dd` over `ums` (see "When it arrives").
-- **Host key:** `hosts/data/tango-1.nix` is a **placeholder** until first boot. Replace it with the
-  real key and rekey before giving tango any secret.
+- **Host key:** `hosts/data/tango-1.nix` holds the real key, taken at first boot (2026-12-04).
+- **Flashed 2026-12-04.** `reboot ums` / `reboot loader` from boot2deb's Debian did *not* reach
+  sierra (it booted straight back to Debian). The AV-button maskrom route worked.
+  What first boot taught us:
+  - romeo's closure differed from the image's, so tango pulled it on its first poll. The update
+    path works end to end.
+  - **The firewall failed:** "Failed to initialize nft". With `autoModules` off, nothing enabled
+    `NF_TABLES`. Now set in `kernel.nix`, and the config check requires it. The legacy `IP_NF_*`
+    tables stay off; iptables-nft doesn't need them.
+  - **BT never attached:** nixpkgs' `SERIAL_8250_RUNTIME_UARTS=4` made uart4 ttyS1, not ttyS4.
+    Fixed with `8250.nr_uarts=8`.
+  - **The root partition didn't grow:** nixpkgs' `expand-root-partition` parses the partition
+    number from `lsblk`'s padded MAJ:MIN column (`'2  '`), which `sfdisk` rejects. It only runs on
+    first boot, so we grew it by hand (`sfdisk -N2` + `partx -u` + `resize2fs`). Fix it before
+    flashing another image.
+  - The image's bcnelson password is the repo's placeholder `bcnelson_init_password`, because
+    flashing skips the install script that forces a change. Change it on first login.
+  - No SSH keys are authorised fleet-wide; tango joins Tailscale (`roles/tailscale.nix`, login link
+    via ntfy) like other hosts.
 - **Follow-ups:** closure size (8.6 GiB), glibc-locales and two Rust crates that build under
   emulation, BT wake, and hardware video decode.
 
