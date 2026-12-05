@@ -17,7 +17,10 @@ in
   ++ lib.optional (!thinClient) ./_mixins/herdr/core.nix
   ++ lib.optional (builtins.pathExists ./${hostnamePrefix}.nix) ./${hostnamePrefix}.nix
   ++ lib.optional (builtins.pathExists ./${hostname}.nix) ./${hostname}.nix
-  ++ lib.optional (builtins.isString desktop) ./desktop.nix;
+  # The workstation desktop (Discord, Obsidian, browsers, editors, syncthing...).
+  # A Bigscreen TV box is driven from the couch with a remote, and several of
+  # those apps don't exist on aarch64 anyway.
+  ++ lib.optional (builtins.isString desktop && desktop != "bigscreen") ./desktop.nix;
 
   home.username = "bcnelson";
   home.homeDirectory = "/home/bcnelson";

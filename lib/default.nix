@@ -102,9 +102,11 @@ let
 in
 {
   # Helper function for generating flake-utils-plus host configs
-  mkHost = { hostname, usernames, desktop ? null, nixosMods ? null, channelName ? "nixpkgs-unstable" }:
+  mkHost = { hostname, usernames, desktop ? null, nixosMods ? null, channelName ? "nixpkgs-unstable", system ? "x86_64-linux" }:
     let thinClient = isThinClient hostname; in {
-    inherit channelName;
+    # flake-utils-plus builds the host's pkgs from this, so an aarch64 host must
+    # say so here -- setting nixpkgs.hostPlatform in its config is not enough.
+    inherit channelName system;
     specialArgs = {
       inherit inputs hostname usernames desktop stateVersion thinClient;
       inherit outputs;
@@ -114,7 +116,7 @@ in
       ../nixos
       # Always use home-manager-unstable regardless of nixpkgs version
       inputs.home-manager-unstable.nixosModules.home-manager
-      (mkHome { inherit hostname usernames desktop thinClient; })
+      (mkHome { inherit hostname usernames desktop thinClient; platform = system; })
     ] ++ (if nixosMods != null then [ nixosMods ] else []);
   };
 

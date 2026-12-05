@@ -173,6 +173,7 @@
       };
 
       hosts = {
+        "tango-1" = libx.mkHost { hostname = "tango-1"; usernames = [ "bcnelson" ]; desktop = "bigscreen"; system = "aarch64-linux"; };
         # INSERT_NEW_HOST_CONFIG_HERE
         "wyse-1" = libx.mkHost { hostname = "wyse-1"; usernames = [ "bcnelson" ]; };
         "qilin-1" = libx.mkHost { hostname = "qilin-1"; usernames = [ "bcnelson" "ldporter" ]; desktop = "kde6"; };

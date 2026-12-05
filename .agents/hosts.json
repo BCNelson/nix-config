@@ -22,6 +22,7 @@
     "qilin-1": { "checkout": "/config", "interval": "24h", "ntfy": false, "reboot": false },
     "berg-1": { "checkout": "/config", "interval": "24h", "ntfy": false, "reboot": true },
     "wyse-1": { "auto_update": false, "note": "thin client: romeo's thin-client-build publishes its closure; it pulls every 15m" },
+    "tango-1": { "auto_update": false, "note": "aarch64 TV box (H96 MAX M9): romeo's thin-client-build publishes its closure (prebuiltHosts); it pulls every 15m. Not a thin client by role" },
     "iso_console": { "auto_update": false, "note": "installer image" },
     "iso_desktop": { "auto_update": false, "note": "installer image" }
   }
