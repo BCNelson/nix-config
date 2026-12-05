@@ -96,6 +96,16 @@ in
   '';
 
   hardware.bluetooth.enable = true;
+  # The remote is Bluetooth, so the adapter must come up on every login. Plasma's
+  # bluedevil defaults to restoring the adapter's last power state, and once it
+  # saved "off" (2026-12-05, the session was restarted mid-test) the remote was
+  # dead from the next login on. Set at the system level, under the user's
+  # bluedevilglobalrc, which only holds that saved state; [$i] stops a stray
+  # settings click from changing it.
+  environment.etc."xdg/bluedevilglobalrc".text = ''
+    [General][$i]
+    launchState=enable
+  '';
   systemd.services.aic8800-bluetooth = {
     description = "AIC8800D80 Bluetooth (UART HCI on ttyS4)";
     before = [ "bluetooth.service" ];

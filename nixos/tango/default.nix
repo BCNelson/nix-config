@@ -10,6 +10,7 @@ in
   imports = [
     ../_mixins/hardware/h96-max-m9
     ../_mixins/roles/tailscale.nix
+    ./jellyfin.nix
   ];
 
   time.timeZone = "America/Denver";

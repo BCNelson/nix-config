@@ -1,0 +1,192 @@
+Subject: [PATCH] hwdec_drmprime: show NV15 frames through the OpenGL interop
+
+Rockchip decoders output 10-bit 4:2:0 as NV15 (four 10-bit samples packed
+into five bytes), which FFmpeg's request-API hwaccel reports as yuv420p10.
+The GL dmabuf interop maps each plane as its own R/RG texture, which can't
+describe that packing, so the mapper rejected the frame ("unsupported DRM
+image format yuv420p10") and libmpv users (Jellyfin Desktop) got no picture.
+
+For that format, import all planes as one EGLImage on one GL_TEXTURE_2D. The
+driver unpacks it and upsamples chroma as it samples, but (outside
+samplerExternalOES, which desktop GL lacks) does not convert to RGB: it
+returns Y, Cb, Cr. So report the frame as packed 4:4:4 (vuyx), swizzle the
+texture into that order, and let mpv do the colour conversion and tone
+mapping as for any other YUV frame.
+
+diff --git a/video/out/hwdec/dmabuf_interop_gl.c b/video/out/hwdec/dmabuf_interop_gl.c
+--- a/video/out/hwdec/dmabuf_interop_gl.c
++++ b/video/out/hwdec/dmabuf_interop_gl.c
+@@ -51,6 +51,7 @@
+ #define EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT 0x3449
+ #define EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT 0x344A
+ 
++
+ struct vaapi_gl_mapper_priv {
+     GLuint gl_textures[AV_DRM_MAX_PLANES];
+     EGLImageKHR images[AV_DRM_MAX_PLANES];
+@@ -197,6 +198,64 @@
+     } \
+     } while (0)
+ 
++/*
++ * Import all planes of the (single) layer as one EGLImage on one texture. The
++ * driver unpacks the layout and upsamples chroma as it samples, returning
++ * (Y, Cb, Cr) in (r, g, b) -- unconverted, since Mesa only converts YUV to RGB
++ * for samplerExternalOES, which desktop GL lacks. Swizzle that into vuyx order
++ * (r=Cr, g=Cb, b=Y), the format hwdec_drmprime reports for these frames, and
++ * mpv applies the colour matrix as usual. Used for formats the per-plane path
++ * can't express (NV15).
++ */
++static bool gl_map_whole_frame(struct ra_hwdec_mapper *mapper,
++                               struct dmabuf_interop *dmabuf_interop,
++                               bool probing)
++{
++    struct dmabuf_interop_priv *p_mapper = mapper->priv;
++    struct vaapi_gl_mapper_priv *p = p_mapper->interop_mapper_priv;
++    GL *gl = ra_gl_get(mapper->ra);
++
++    if (p_mapper->desc.nb_layers != 1 || p_mapper->desc.layers[0].nb_planes > 3)
++        return false;
++
++    int attribs[48] = {EGL_NONE};
++    int num_attribs = 0;
++    ADD_ATTRIB(EGL_LINUX_DRM_FOURCC_EXT, p_mapper->desc.layers[0].format);
++    ADD_ATTRIB(EGL_WIDTH,  p_mapper->tex[0]->params.w);
++    ADD_ATTRIB(EGL_HEIGHT, p_mapper->tex[0]->params.h);
++    for (int i = 0, j = 0; j < p_mapper->desc.layers[0].nb_planes; j++) {
++        switch (j) {
++        case 0: ADD_PLANE_ATTRIBS(0); break;
++        case 1: ADD_PLANE_ATTRIBS(1); break;
++        case 2: ADD_PLANE_ATTRIBS(2); break;
++        }
++    }
++
++    p->images[0] = p->CreateImageKHR(eglGetCurrentDisplay(), EGL_NO_CONTEXT,
++                                     EGL_LINUX_DMA_BUF_EXT, NULL, attribs);
++    if (!p->images[0]) {
++        mp_msg(mapper->log, probing ? MSGL_DEBUG : MSGL_ERR,
++               "Failed to import whole-frame surface (0x%08X) in EGL: %u\n",
++               p_mapper->desc.layers[0].format, eglGetError());
++        return false;
++    }
++
++    gl->BindTexture(GL_TEXTURE_2D, p->gl_textures[0]);
++    if (p->EGLImageTargetTexStorageEXT) {
++        p->EGLImageTargetTexStorageEXT(GL_TEXTURE_2D, p->images[0], NULL);
++    } else {
++        p->EGLImageTargetTexture2DOES(GL_TEXTURE_2D, p->images[0]);
++    }
++    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
++    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
++    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
++    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
++    gl->BindTexture(GL_TEXTURE_2D, 0);
++
++    mapper->tex[0] = p_mapper->tex[0];
++    return true;
++}
++
+ static bool vaapi_gl_map(struct ra_hwdec_mapper *mapper,
+                          struct dmabuf_interop *dmabuf_interop,
+                          bool probing)
+@@ -211,6 +270,9 @@
+             return false;
+     }
+ 
++    if (p_mapper->whole_frame)
++        return gl_map_whole_frame(mapper, dmabuf_interop, probing);
++
+     for (int i = 0, n = 0; i < p_mapper->desc.nb_layers; i++) {
+         /*
+          * As we must map surfaces as one texture per plane, we can only support
+@@ -361,6 +423,7 @@
+ 
+     dmabuf_interop->use_modifiers =
+         gl_check_extension(exts, "EGL_EXT_image_dma_buf_import_modifiers");
++    dmabuf_interop->whole_frame = true;
+ 
+     MP_VERBOSE(hw, "Using EGL dmabuf interop via %s\n", imageext);
+ 
+diff --git a/video/out/hwdec/dmabuf_interop.h b/video/out/hwdec/dmabuf_interop.h
+--- a/video/out/hwdec/dmabuf_interop.h
++++ b/video/out/hwdec/dmabuf_interop.h
+@@ -24,6 +24,9 @@
+ struct dmabuf_interop {
+     bool use_modifiers;
+     bool composed_layers;
++    // The backend can import a whole multi-plane frame as one RGB texture,
++    // letting the driver unpack and convert it (see dmabuf_interop_priv).
++    bool whole_frame;
+ 
+     bool (*interop_init)(struct ra_hwdec_mapper *mapper,
+                          const struct ra_imgfmt_desc *desc);
+@@ -43,6 +46,11 @@
+     AVDRMFrameDescriptor desc;
+     bool surface_acquired;
+ 
++    // Import the frame as a single texture that the driver samples as RGB,
++    // instead of one texture per plane. For layouts that can't be described as
++    // plain per-plane textures, like NV15's packed 10-bit samples.
++    bool whole_frame;
++
+     void *interop_mapper_priv;
+ };
+ 
+diff --git a/video/out/hwdec/hwdec_drmprime.c b/video/out/hwdec/hwdec_drmprime.c
+--- a/video/out/hwdec/hwdec_drmprime.c
++++ b/video/out/hwdec/hwdec_drmprime.c
+@@ -247,10 +247,33 @@
+      * comparison is used to identify them instead of a mpv IMGFMT.
+      */
+     const char* fmt_name = mp_imgfmt_to_name(mapper->src_params.hw_subfmt);
+-    if (strcmp(fmt_name, "rpi4_8") == 0 || strcmp(fmt_name, "rpi4_10") == 0)
++    if (strcmp(fmt_name, "rpi4_8") == 0 || strcmp(fmt_name, "rpi4_10") == 0) {
+         mapper->dst_params.imgfmt = IMGFMT_NV12;
+-    else
++    } else if (p_owner->dmabuf_interop.whole_frame &&
++               mapper->src_params.hw_subfmt == pixfmt2imgfmt(AV_PIX_FMT_YUV420P10)) {
++        /*
++         * Rockchip's decoders output 10-bit 4:2:0 as NV15 (four samples packed
++         * into five bytes), which FFmpeg's request-API hwaccel reports as
++         * yuv420p10. That can't be split into per-plane textures, so the GL
++         * interop imports the whole frame as one texture: the driver unpacks it
++         * and upsamples chroma, and sampling returns full-resolution Y, Cb, Cr.
++         * Describe that as packed 4:4:4 (vuyx; the interop swizzles to match),
++         * so mpv still does the colour conversion and tone mapping itself.
++         */
++        p->whole_frame = true;
++        mapper->dst_params.imgfmt = pixfmt2imgfmt(AV_PIX_FMT_VUYX);
++        // Sampling returns normalized values, not 16-bit-container ones.
++        mapper->dst_params.repr.bits = (struct pl_bit_encoding) {0};
++        // Profile 8.x Dolby Vision: show the BT.2020 base layer; the RPU
++        // reshaping only applies to mpv's own decoded planes.
++        if (mapper->dst_params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION) {
++            mapper->dst_params.repr.sys = PL_COLOR_SYSTEM_BT_2020_NC;
++            mapper->dst_params.repr.dovi = NULL;
++        }
++        mapper->dst_params.chroma_location = PL_CHROMA_CENTER;
++    } else {
+         mapper->dst_params.imgfmt = mapper->src_params.hw_subfmt;
++    }
+     mapper->dst_params.hw_subfmt = 0;
+ 
+     struct ra_imgfmt_desc desc = {0};
+@@ -266,7 +289,7 @@
+         if (!p_owner->dmabuf_interop.interop_init(mapper, &desc))
+             return -1;
+ 
+-    if (!check_fmt(mapper, mapper->dst_params.imgfmt))
++    if (!p->whole_frame && !check_fmt(mapper, mapper->dst_params.imgfmt))
+     {
+         MP_FATAL(mapper, "unsupported DRM image format %s\n",
+                  mp_imgfmt_to_name(mapper->dst_params.imgfmt));
+@@ -327,7 +350,8 @@
+         num_returned_planes += p->desc.layers[i].nb_planes;
+     }
+ 
+-    if (p->num_planes != 0 && p->num_planes != num_returned_planes) {
++    if (!p->whole_frame && p->num_planes != 0 &&
++        p->num_planes != num_returned_planes) {
+         MP_ERR(mapper,
+                "Mapped surface with format '%s' has unexpected number of planes. "
+                "(%d layers and %d planes, but expected %d planes)\n",

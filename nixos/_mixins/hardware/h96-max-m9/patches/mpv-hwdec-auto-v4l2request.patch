@@ -1,0 +1,17 @@
+Subject: [PATCH] vd_lavc: let hwdec=auto pick v4l2request
+
+hwdec=auto (auto-safe) only tries whitelisted methods, and the V4L2
+request-API hwdec from PR 14690 is not on the list, so a client that asks
+for "auto" -- Jellyfin Desktop does -- decodes in software. Whitelist it
+next to drm, the other stateless-V4L2 path.
+
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -277,6 +277,7 @@
+     {"vaapi",           HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
+     {"vdpau",           HWDEC_FLAG_AUTO},
+     {"drm",             HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
++    {"v4l2request",     HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
+     {"mediacodec",      HWDEC_FLAG_AUTO},
+     {"videotoolbox",    HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
+     {"d3d11va-copy",    HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
