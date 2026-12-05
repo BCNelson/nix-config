@@ -7,7 +7,10 @@ let
   cacheKeyFile = ../../secrets/store/romeo/nix_cache_key.pub;
 in
 {
-  imports = [ ../_mixins/hardware/h96-max-m9 ];
+  imports = [
+    ../_mixins/hardware/h96-max-m9
+    ../_mixins/roles/tailscale.nix
+  ];
 
   time.timeZone = "America/Denver";
 

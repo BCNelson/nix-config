@@ -62,6 +62,10 @@ in
   boot.kernelParams = [
     "console=ttyS0,1500000n8"
     "console=tty1"
+    # The Bluetooth UART is uart4, which its DT alias makes ttyS4. nixpkgs builds
+    # SERIAL_8250_RUNTIME_UARTS=4, so line 4 doesn't exist and the driver hands
+    # uart4 ttyS1 instead, and the attach service never finds its port.
+    "8250.nr_uarts=8"
     # A core suspended into the DT CPU_SLEEP state can miss its wakeup with
     # rkbin's BL31. Drop once BL31 (or TF-A) delivers core-off wakeups reliably.
     "cpuidle.off=1"
@@ -166,7 +170,10 @@ in
                VIDEO_ROCKCHIP_VDEC SND_SOC_ROCKCHIP_SAI SND_SOC_ROCKCHIP_SPDIF SND_SOC_HDMI_CODEC \
                SND_SIMPLE_CARD IR_GPIO_CIR IR_NEC_DECODER LIRC BT BT_HCIUART BT_HCIUART_H4 UHID \
                INPUT_UINPUT CFG80211 ROCKCHIP_THERMAL ROCKCHIP_SARADC SYSCON_REBOOT_MODE \
-               INPUT_RK805_PWRKEY KEYBOARD_GPIO; do need $s ym; done
+               INPUT_RK805_PWRKEY KEYBOARD_GPIO \
+               NF_TABLES NFT_COMPAT NFT_CT NFT_NAT NFT_MASQ NFT_FIB_INET NF_NAT \
+               IP_NF_MATCH_RPFILTER IP6_NF_MATCH_RPFILTER NETFILTER_XT_TARGET_LOG \
+               NETFILTER_XT_MATCH_PKTTYPE NETFILTER_XT_MARK TUN; do need $s ym; done
       [ $fail = 0 ] && touch $out
     '')
   ];

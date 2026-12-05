@@ -184,5 +184,54 @@ linux_7_3.override {
     RC_DECODERS = yes; # bool
     IR_NEC_DECODER = module;
     IR_GPIO_CIR = module;
+
+    # Netfilter for the NixOS firewall and Tailscale. nixpkgs' iptables is the
+    # nft backend, so the xtables matches the firewall uses run through
+    # NFT_COMPAT and need NF_TABLES under them. With autoModules off nothing
+    # pulled these in, and firewall.service failed at first boot with
+    # "Failed to initialize nft: Protocol not supported".
+    NF_TABLES = module;
+    NF_TABLES_INET = yes;
+    NF_TABLES_IPV4 = yes;
+    NF_TABLES_IPV6 = yes;
+    NFT_COMPAT = module;
+    NFT_CT = module;
+    NFT_LOG = module;
+    NFT_LIMIT = module;
+    NFT_NAT = module;
+    NFT_MASQ = module;
+    NFT_REJECT = module;
+    NFT_FIB_INET = module;
+    NFT_FIB_IPV4 = module;
+    NFT_FIB_IPV6 = module;
+    NF_NAT = module;
+    # The IP*_NF_{FILTER,NAT,MANGLE,RAW} tables below depend on the legacy
+    # xtables backend (IP_NF_IPTABLES_LEGACY), which is off, so Kconfig drops
+    # them. That's fine: iptables-nft builds those tables in nf_tables. They
+    # stay listed only because removing them would change the kernel's
+    # derivation for no difference in the built config.
+    IP_NF_FILTER = module;
+    IP6_NF_FILTER = module;
+    IP_NF_NAT = module;
+    IP_NF_MANGLE = module;
+    IP6_NF_MANGLE = module;
+    IP_NF_RAW = module;
+    IP6_NF_RAW = module;
+    IP_NF_TARGET_REJECT = module;
+    IP6_NF_TARGET_REJECT = module;
+    IP_NF_TARGET_MASQUERADE = module;
+    # The firewall's reverse-path check (checkReversePath).
+    IP_NF_MATCH_RPFILTER = module;
+    IP6_NF_MATCH_RPFILTER = module;
+    NETFILTER_XT_TARGET_LOG = module;
+    NETFILTER_XT_MATCH_PKTTYPE = module;
+    NETFILTER_XT_MATCH_LIMIT = module;
+    NETFILTER_XT_MATCH_ADDRTYPE = module;
+    NETFILTER_XT_MATCH_COMMENT = module;
+    NETFILTER_XT_MATCH_MULTIPORT = module;
+    NETFILTER_XT_MARK = module;
+    NETFILTER_XT_CONNMARK = module;
+    NETFILTER_XT_NAT = module;
+    NETFILTER_XT_TARGET_MASQUERADE = module;
   };
 }
