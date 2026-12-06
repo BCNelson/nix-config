@@ -22,6 +22,7 @@ let
     "org.jellyfin.JellyfinDesktop.desktop"
     "youtube-tv.desktop"
     "disney-plus.desktop"
+    "steamlink.desktop"
   ];
 
   layout = pkgs.writeShellScript "bigscreen-home-layout" ''

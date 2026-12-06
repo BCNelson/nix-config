@@ -38,6 +38,7 @@ pkgs: rec {
   kwin-adaptive-workspaces = pkgs.callPackage ./kwin-adaptive-workspaces { };
   spec-kit = pkgs.callPackage ./spec-kit.nix { };
   pince = pkgs.callPackage ./pince { };
+  steamlink = pkgs.callPackage ./steamlink/package.nix { };
   distrobox-bazel = pkgs.callPackage ./distrobox-bazel.nix { };
   nix-store-selinux = pkgs.callPackage ./nix-store-selinux.nix { };
   robocode = pkgs.callPackage ./robocode.nix { };

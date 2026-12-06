@@ -14,6 +14,7 @@ in
     ./youtube.nix
     ./disney-plus.nix
     ./home-screen.nix
+    ./steamlink.nix
   ];
 
   time.timeZone = "America/Denver";
