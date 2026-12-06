@@ -120,8 +120,10 @@ linux_7_3.override {
       # Ours. AV1 on the VDPU383, which mainline rkvdec drives for H.264 and
       # HEVC only; ported from Rockchip MPP's vdpu383 HAL. 8-bit for now, no
       # film grain. 180/188 8-bit conformance vectors bit-exact against dav1d
-      # on tango (2026-12-05). docs/rk3576-av1.md has the gaps, the test
-      # tooling and the out-of-tree dev loop.
+      # on tango (2026-12-05). Also fixes rkvdec's image-format bookkeeping,
+      # without which Chromium's V4L2 AV1 decoder gets its frame controls
+      # dropped. docs/rk3576-av1.md has the gaps, the test tooling and the
+      # out-of-tree dev loop.
       # Not upstream; drop once rkvdec gains VDPU383 AV1.
       {
         name = "media-rkvdec-vdpu383-av1";

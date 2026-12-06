@@ -1,9 +1,11 @@
 // Runs in the page before YouTube's own scripts. Two jobs:
 //
-// 1. Codecs. tango's decoder (RK3576 VDPU383 on mainline rkvdec) does H.264
-//    and HEVC only, and YouTube serves no HEVC, so every VP9/AV1 stream would
-//    be decoded on the CPU. Say "no" to those everywhere YouTube asks and it
-//    falls back to H.264 (avc1, up to 1080p60). Same approach as h264ify.
+// 1. Codecs. tango's decoder (RK3576 VDPU383 on mainline rkvdec, plus our
+//    AV1 patch) does H.264, HEVC and 8-bit AV1; YouTube serves no HEVC, and
+//    VP9 and 10-bit AV1 would be decoded on the CPU. Say "no" to those
+//    everywhere YouTube asks, so it picks 8-bit AV1 (av01.P.LLT.08) or H.264
+//    (avc1). Same approach as h264ify. Needs the Chromium built with
+//    use_av1_hw_decoder (nixos/_mixins/hardware/h96-max-m9/chromium-hybrid.nix).
 //
 // 2. Limits. YouTube's TV player probes MediaSource.isTypeSupported the way
 //    Cobalt (YouTube's TV runtime) answers it, with extra parameters --
@@ -14,7 +16,15 @@
 //    at 720p30 (seen 2026-12-05 even though 1080p60 avc1 was on offer). Answer
 //    like a 1080p60 SDR TV instead.
 (() => {
-  const blocked = (type) => /vp0?9|vp8|av01|av1/i.test(String(type || ""));
+  // AV1 codec strings are av01.<profile>.<level><tier>.<bitdepth>: let only
+  // profile 0 at 8 bits through.
+  const blocked = (type) => {
+    const s = String(type || "");
+    if (/vp0?9|vp8/i.test(s)) return true;
+    const av1 = s.match(/av01\.(\d+)\.\d+[MH]\.(\d+)/i);
+    if (av1) return av1[1] !== "0" || av1[2] !== "08";
+    return /av01|\bav1\b/i.test(s);
+  };
 
   const MAX = { width: 1920, height: 1080, framerate: 60, bitrate: 60e6 };
   const ENUMS = {

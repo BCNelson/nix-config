@@ -21,6 +21,14 @@ writes adapted CDFs (and a segment map only when the frame codes one);
 frames that disable the frame-end update, or inherit their map, record
 where theirs came from. Default CDFs are MPP's packed tables.
 
+Also fixes an rkvdec bug Chromium's V4L2 AV1 decoder runs into: setting
+the OUTPUT format forgets the image format, and Chromium sets it again
+after its initial SEQUENCE control and allocating CAPTURE. Every request's
+unchanged SEQUENCE then looked like a format change with CAPTURE busy,
+s_ctrl returned -EBUSY, v4l2_ctrl_request_setup() stopped there, and the
+frame controls after it were never applied. When the decoded format
+already is the requested image format, rkvdec now just records it.
+
 Also: AV1 registers for regs 168-232 (eight slot references, CDF/segment
 map bases in 178-185), a per-coded-format RCB table (AV1 adds the
 superres upscaler's tile-column buffer, reg160/161), and growth of the
@@ -2599,10 +2607,52 @@ index f17ca0d..8d2c40e 100644
 +
  #endif /* __RKVDEC_VDPU838_REGS_H__ */
 diff --git a/drivers/media/platform/rockchip/rkvdec/rkvdec.c b/drivers/media/platform/rockchip/rkvdec/rkvdec.c
-index 1f7c2b6..0a1e113 100644
+index 1f7c2b6..44d2ac2 100644
 --- a/drivers/media/platform/rockchip/rkvdec/rkvdec.c
 +++ b/drivers/media/platform/rockchip/rkvdec/rkvdec.c
-@@ -591,6 +591,55 @@ static const struct rkvdec_coded_fmt_desc vdpu381_coded_fmts[] = {
+@@ -96,6 +96,21 @@ static bool rkvdec_image_fmt_changed(struct rkvdec_ctx *ctx,
+ 	return ctx->image_fmt != image_fmt;
+ }
+ 
++/* Whether the current decoded (CAPTURE) format is one for @image_fmt. */
++static bool rkvdec_decoded_fmt_is(struct rkvdec_ctx *ctx,
++				  enum rkvdec_image_fmt image_fmt)
++{
++	const struct rkvdec_coded_fmt_desc *desc = ctx->coded_fmt_desc;
++	u32 fourcc = ctx->decoded_fmt.fmt.pix_mp.pixelformat;
++	unsigned int i;
++
++	for (i = 0; i < desc->num_decoded_fmts; i++)
++		if (desc->decoded_fmts[i].fourcc == fourcc)
++			return desc->decoded_fmts[i].image_fmt == image_fmt;
++
++	return false;
++}
++
+ static u32 rkvdec_enum_decoded_fmt(struct rkvdec_ctx *ctx, int index,
+ 				   enum rkvdec_image_fmt image_fmt)
+ {
+@@ -215,6 +230,19 @@ static int rkvdec_s_ctrl(struct v4l2_ctrl *ctrl)
+ 
+ 	image_fmt = desc->ops->get_image_fmt(ctx, ctrl);
+ 	if (rkvdec_image_fmt_changed(ctx, image_fmt)) {
++		/*
++		 * Setting the OUTPUT format forgets the image format, so a
++		 * client that sets it again after the controls (Chromium does)
++		 * comes back with RKVDEC_IMG_FMT_ANY and its capture buffers
++		 * allocated. If the decoded format already is this image
++		 * format, nothing changes: record it rather than refusing every
++		 * later request with -EBUSY.
++		 */
++		if (rkvdec_decoded_fmt_is(ctx, image_fmt)) {
++			ctx->image_fmt = image_fmt;
++			return 0;
++		}
++
+ 		vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
+ 				     V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 		if (vb2_is_busy(vq))
+@@ -591,6 +619,55 @@ static const struct rkvdec_coded_fmt_desc vdpu381_coded_fmts[] = {
  	},
  };
  
@@ -2658,7 +2708,7 @@ index 1f7c2b6..0a1e113 100644
  static const struct rkvdec_coded_fmt_desc vdpu383_coded_fmts[] = {
  	{
  		.fourcc = V4L2_PIX_FMT_HEVC_SLICE,
-@@ -624,6 +673,23 @@ static const struct rkvdec_coded_fmt_desc vdpu383_coded_fmts[] = {
+@@ -624,6 +701,23 @@ static const struct rkvdec_coded_fmt_desc vdpu383_coded_fmts[] = {
  		.decoded_fmts = rkvdec_h264_decoded_fmts,
  		.subsystem_flags = VB2_V4L2_FL_SUPPORTS_M2M_HOLD_CAPTURE_BUF,
  	},
@@ -2682,7 +2732,7 @@ index 1f7c2b6..0a1e113 100644
  };
  
  static const struct rkvdec_coded_fmt_desc *
-@@ -1034,7 +1100,10 @@ static int rkvdec_start_streaming(struct vb2_queue *q, unsigned int count)
+@@ -1034,7 +1128,10 @@ static int rkvdec_start_streaming(struct vb2_queue *q, unsigned int count)
  	if (WARN_ON(!desc))
  		return -EINVAL;
  
@@ -2694,7 +2744,7 @@ index 1f7c2b6..0a1e113 100644
  	if (ret)
  		return ret;
  
-@@ -1385,11 +1454,10 @@ static int rkvdec_queue_init(void *priv,
+@@ -1385,11 +1482,10 @@ static int rkvdec_queue_init(void *priv,
  
  	/*
  	 * Driver does mostly sequential access, so sacrifice TLB efficiency

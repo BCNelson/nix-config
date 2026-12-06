@@ -47,6 +47,31 @@ in
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
+  # Chromium with its V4L2 AV1 decoder compiled in (nixpkgs' aarch64 build
+  # leaves it out), cross-compiled against the native libraries: see
+  # ./chromium-hybrid.nix. An overlay, so every Chromium on the box is this
+  # one, `.override { enableWideVine = true; }` included.
+  nixpkgs.overlays = [
+    (final: prev: {
+      chromium = import ./chromium-hybrid.nix {
+        # final, not prev: the stdenv's own overrides (coreutils, glibc, ...)
+        # land after overlays, so prev's are other derivations than the box's.
+        pkgs = final;
+        stockChromium = prev.chromium;
+        extraGnFlags = {
+          use_av1_hw_decoder = true;
+          # Not needed on a TV box. Printing and the PDF viewer can't go:
+          # chrome/test's interactive_ui_tests list print_preview
+          # unconditionally, which asserts enable_print_preview, and that is
+          # enable_printing && enable_pdf (Chromium 158). GN fails otherwise.
+          enable_hangout_services_extension = false;
+        };
+        # No CUPS: nixpkgs' own switch, which turns off use_cups.
+        cupsSupport = false;
+      };
+    })
+  ];
+
   # --- Boot ------------------------------------------------------------------
   # U-Boot (written raw at sector 64 by the image) reads extlinux.conf from the
   # root partition. common.nix enables systemd-boot for the x86 fleet.

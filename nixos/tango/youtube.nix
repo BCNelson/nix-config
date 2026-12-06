@@ -1,9 +1,11 @@
 # YouTube: the official TV interface (youtube.com/tv), decoding in hardware.
 #
-# rkvdec does H.264 and HEVC only and YouTube serves no HEVC, so ./youtube-h264
-# steers YouTube to H.264, and answers the TV player's capability probes like a
-# 1080p60 TV (without that it caps itself at 720p30). See docs/rk3576-av1.md
-# for what VP9/AV1 would take.
+# rkvdec (with our AV1 patch) does H.264, HEVC and 8-bit AV1, and the box's
+# Chromium is built with its V4L2 AV1 decoder (h96-max-m9/chromium-hybrid.nix).
+# YouTube serves no HEVC, and VP9 and 10-bit AV1 would decode on the CPU, so
+# ./youtube-h264 steers YouTube to 8-bit AV1 or H.264, and answers the TV
+# player's capability probes like a 1080p60 TV (without that it caps itself at
+# 720p30). See docs/rk3576-av1.md.
 #
 # Verified on tango 2026-12-05 (Chromium 158): 1080p60 avc1 (itag 299) with
 # V4L2VideoDecoder, one decoder interrupt per frame, ~20% CPU, ~1% dropped
