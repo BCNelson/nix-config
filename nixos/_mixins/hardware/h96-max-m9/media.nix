@@ -112,18 +112,47 @@ let
     ];
     mesonFlags = (o.mesonFlags or [ ]) ++ [ "-Dv4l2request=enabled" ];
   });
-in
-{
-  inherit ffmpeg mpv-unwrapped;
-  mpv = pkgs.mpv.override { inherit mpv-unwrapped; };
-  # Jellyfin Desktop renders through libmpv, directly and via mpvqt; both have to
-  # be this libmpv, or the process loads two.
-  jellyfin-desktop = (pkgs.jellyfin-desktop.override {
+
+  # --- Jellyfin Desktop, cross-compiled ---------------------------------------------
+  # Same idea for a Qt/CMake app (~45 s instead of ~9 min emulated): link tango's
+  # native Qt, but run Qt's code generators (moc, rcc, qmlcachegen...) from the
+  # x86_64 Qt, which Qt 6 supports when cross-compiling via QT_HOST_PATH. Qt's
+  # wrapper hook is rebuilt here so its launcher is compiled by our cross gcc
+  # (against the native glibc) and it doesn't drag in a cross-built qtbase.
+  # Checked 2026-12-05: same closure and same wrapper environment as the
+  # emulated build.
+  #
+  # It renders through libmpv, directly and via mpvqt; both have to be this
+  # libmpv, or the process loads two. mpvqt is small (about a minute emulated)
+  # and built by KDE's mkKdeDerivation, which is harder to retarget, so it stays
+  # emulated.
+  build = cross.buildPackages;
+  qtWrapHook = build.makeSetupHook {
+    name = "wrap-qt6-apps-hook";
+    propagatedBuildInputs = [ (build.makeBinaryWrapper.override { cc = crossStdenv.cc; }) ];
+  } "${pkgs.path}/pkgs/development/libraries/qt-6/hooks/wrap-qt-apps-hook.sh";
+  mpvqt = pkgs.kdePackages.mpvqt.override { inherit mpv-unwrapped; };
+  jellyfin-desktop = (cross.jellyfin-desktop.override {
+    stdenv = crossStdenv;
     inherit mpv-unwrapped;
-    kdePackages = pkgs.kdePackages.overrideScope (_: _: {
-      mpvqt = pkgs.kdePackages.mpvqt.override { inherit mpv-unwrapped; };
-    });
+    inherit (pkgs) libcec SDL2 libxrandr cacert;
   }).overrideAttrs (o: {
+    nativeBuildInputs = [ build.cmake build.ninja qtWrapHook ];
+    buildInputs = (with pkgs.kdePackages; [ qtbase qtdeclarative qtwebchannel qtwebengine ]) ++ [
+      # Before the cross gcc's own: link tango's libstdc++/libgcc_s (same gcc
+      # version), not a cross-built copy that would bring a second glibc.
+      (lib.getLib pkgs.stdenv.cc.cc)
+      mpvqt
+      mpv-unwrapped
+      pkgs.libcec
+      pkgs.SDL2
+      pkgs.libxrandr
+      pkgs.cacert
+    ];
+    cmakeFlags = (o.cmakeFlags or [ ]) ++ [
+      "-DQT_HOST_PATH=${build.kdePackages.qtbase}"
+      "-DQT_ADDITIONAL_HOST_PACKAGES_PREFIX_PATH=${build.kdePackages.qtdeclarative}"
+    ];
     # Its "Hardware Decoding" setting defaults to "copy" (hwdec=auto-copy): mpv
     # reads each frame back to the CPU, which v4l2request can't do (FFmpeg has no
     # NV15 download), so it falls back to software decode. Default to "enabled"
@@ -141,4 +170,8 @@ in
         'm_mpv->setProperty( "hwdec-codecs", "all"); m_mpv->command(QStringList() << "apply-profile" << "fast");'
     '';
   });
+in
+{
+  inherit ffmpeg mpv-unwrapped jellyfin-desktop;
+  mpv = pkgs.mpv.override { inherit mpv-unwrapped; };
 }
