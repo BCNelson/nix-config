@@ -117,6 +117,16 @@ linux_7_3.override {
         name = "media-videobuf2-dma-contig-implicit-sync";
         patch = ./patches/media-videobuf2-dma-contig-implicit-sync.patch;
       }
+      # Ours. AV1 on the VDPU383, which mainline rkvdec drives for H.264 and
+      # HEVC only; ported from Rockchip MPP's vdpu383 HAL. 8-bit for now, no
+      # film grain. 180/188 8-bit conformance vectors bit-exact against dav1d
+      # on tango (2026-12-05). docs/rk3576-av1.md has the gaps, the test
+      # tooling and the out-of-tree dev loop.
+      # Not upstream; drop once rkvdec gains VDPU383 AV1.
+      {
+        name = "media-rkvdec-vdpu383-av1";
+        patch = ./patches/media-rkvdec-vdpu383-av1.patch;
+      }
     ];
 
   # boot2deb's fragments/soc/rk3576.config + fragments/device/h96-max-m9.config,
@@ -184,7 +194,7 @@ linux_7_3.override {
     DRM_PANFROST = module;
     DRM_DW_HDMI_QP_CEC = yes; # bool
     MEDIA_CEC_RC = yes; # bool
-    # VDPU383 stateless decoder (H.264/HEVC).
+    # VDPU383 stateless decoder (H.264/HEVC, and AV1 with the patch above).
     VIDEO_ROCKCHIP_VDEC = module;
     NVMEM_ROCKCHIP_OTP = module;
     ROCKCHIP_THERMAL = module;
