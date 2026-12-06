@@ -2,7 +2,7 @@
 let
   cfg = config.services.mcpproxy;
   profileUrl = name: "http://127.0.0.1:${toString cfg.port}/mcp/p/${name}";
-  agentProfiles = [ "shared" "codex" "claude" "opencode" "pi" ];
+  agentProfiles = [ "shared" "codex" "claude" "opencode" "pi" "antigravity" ];
 in
 {
   imports = [
@@ -42,6 +42,17 @@ in
 
       home.file.".pi/agent/mcp.json".text = builtins.toJSON {
         mcpServers.gateway.url = profileUrl "pi";
+      };
+
+      # Antigravity CLI (`agy`, installed by ../herdr) reads global MCP servers
+      # only from ~/.gemini/config/mcp_config.json -- not from
+      # programs.antigravity-cli, which this repo doesn't use. agy can add
+      # servers to that file itself, so config-merge owns it (as with
+      # hooks.json in ../herdr) and preserveUnknown keeps those alongside ours.
+      services.config-merge.antigravity-mcp = {
+        settings.mcpServers.gateway.url = profileUrl "antigravity";
+        live = "${config.home.homeDirectory}/.gemini/config/mcp_config.json";
+        preserveUnknown = true;
       };
     })
   ];
