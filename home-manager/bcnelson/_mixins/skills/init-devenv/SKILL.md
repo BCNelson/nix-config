@@ -20,7 +20,7 @@ Set up a repository with direnv and devenv configuration files for reproducible 
    The `.envrc` template relies on a git-based flake ref; in a
    non-git directory nix would fall back to copying the whole tree.
    If there is no repo, ask the user before running `git init`.
-1. **Detect project type** - Run `./detect-project.sh` or check for indicators manually
+1. **Detect project type** - Run `detect-project.sh` from this skill's directory (next to this SKILL.md, not the project) or check for indicators manually
 2. **Check existing files** - Look for flake.nix, devenv.nix, .envrc
 3. **Handle conflicts** - If files exist, ask whether to overwrite
 4. **Generate files** - Create all three files using appropriate template

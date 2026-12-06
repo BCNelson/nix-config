@@ -43,7 +43,7 @@ looking for another way round.
 | `nixos/` | `default.nix` splits the hostname on `-`: `romeo-2` imports `nixos/romeo/` and `nixos/romeo/2.hardware-configuration.nix` |
 | `nixos/_mixins/` | shared NixOS config: `roles/`, `hardware/`, `users/` |
 | `modules/nixos/` | custom modules: `autoUpdate`, `generationRetention`, `thinClientBuilder`, `bitwarden-sync`, ... |
-| `home-manager/` | user environments; `bcnelson/_mixins/` holds agent, MCP and tool config |
+| `home-manager/` | user environments; `bcnelson/_mixins/` holds agent, MCP and tool config. User-wide skills go in `bcnelson/_mixins/skills/` (installed to `~/.claude/skills` and `~/.agents/skills` for every agent), never `programs.<agent>.skills` |
 | `pkgs/` | in-house packages: `pkgs/<name>/` + an entry in `pkgs/default.nix`; Go MCP servers (`ssh-mcp`, `nixcfg-mcp`), Rust CLIs |
 | `secrets/` | agenix-rekey: `store/` master-encrypted sources, `hosts/<host>/` rekeyed outputs, `masterKeys/` identity stubs |
 | `hosts/data/<host>.nix` | each host's SSH `hostKey` (used for rekeying). Not a host registry |

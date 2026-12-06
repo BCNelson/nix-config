@@ -14,15 +14,15 @@ Draft brief, professional responses to PR or MR review comments.
 
 ## Workflow
 
-1. Select the provider from the review URL or repository remote (`git remote -v`). Run the sibling fetch script from the repository being reviewed, using its absolute path if needed.
+1. Select the provider from the review URL or repository remote (`git remote -v`). Run the sibling fetch script from the repository being reviewed, using its absolute path (`<skill-dir>` is the directory holding this SKILL.md).
 
    GitHub (auto-detect from the current branch, or specify repository and PR number):
    ```bash
-   /path/to/skill/fetch-unresolved-comments.sh [OWNER/REPO PR_NUMBER]
+   <skill-dir>/fetch-unresolved-comments.sh [OWNER/REPO PR_NUMBER]
    ```
    GitLab (auto-detect from the current branch, or specify an MR IID/URL and optionally a repository):
    ```bash
-   /path/to/skill/fetch-unresolved-comments.sh --gitlab [MR_IID_OR_URL] [--repo HOST/GROUP/PROJECT]
+   <skill-dir>/fetch-unresolved-comments.sh --gitlab [MR_IID_OR_URL] [--repo HOST/GROUP/PROJECT]
    ```
    GitLab requires `glab auth login` for the relevant host. This mode follows discussion pagination and includes replies in unresolved, resolvable threads; standalone comments without resolution state are excluded. If the provider is ambiguous, ask which remote or review to use.
 2. Read relevant code files for context

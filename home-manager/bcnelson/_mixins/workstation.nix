@@ -35,8 +35,7 @@ in
     ./mcp/pulumi.nix
     ./mcp/rea.nix
     ./claude
-    ./claude/skill/pr-review-response
-    ./claude/skill/init-devenv
+    ./skills
     ./codex
     ./opencode
     ./herdr
