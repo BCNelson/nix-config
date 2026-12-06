@@ -52,7 +52,8 @@ What was built, replacing parts of the plan below where they differ:
   - No SSH keys are authorised fleet-wide; tango joins Tailscale (`roles/tailscale.nix`, login link
     via ntfy) like other hosts.
 - **Follow-ups:** closure size (8.6 GiB), glibc-locales and two Rust crates that build under
-  emulation, BT wake, and hardware video decode.
+  emulation, BT wake, and hardware video decode. AV1 (and VP9) hardware decode needs a new
+  VDPU383 backend in mainline `rkvdec`: see docs/rk3576-av1.md.
 
 ## The hardware
 
