@@ -23,6 +23,7 @@
       ./goose-desktop.nix
       ./herdr-web-ui.nix
       ./remote-desktop.nix
+      ./gamestream.nix
     ];
   networking.firewall = {
     enable = true;

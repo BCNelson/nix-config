@@ -15,6 +15,7 @@ in
     ./disney-plus.nix
     ./home-screen.nix
     ./steamlink.nix
+    ./moonlight.nix
   ];
 
   time.timeZone = "America/Denver";

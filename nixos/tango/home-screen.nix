@@ -23,6 +23,7 @@ let
     "youtube-tv.desktop"
     "disney-plus.desktop"
     "steamlink.desktop"
+    "com.moonlight_stream.Moonlight.desktop"
   ];
 
   layout = pkgs.writeShellScript "bigscreen-home-layout" ''
