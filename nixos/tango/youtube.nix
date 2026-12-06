@@ -9,7 +9,9 @@
 #
 # Verified on tango 2026-12-05 (Chromium 158): 1080p60 avc1 (itag 299) with
 # V4L2VideoDecoder, one decoder interrupt per frame, ~20% CPU, ~1% dropped
-# frames. The first launch spends ~70 s building the fontconfig cache.
+# frames. And 2026-12-06, AV1: 1080p60 Big Buck Bunny as av1 profile main
+# through V4L2VideoDecoder (AV1F), ~60 decoder interrupts a second, 1.5%
+# dropped frames, clean picture. The first launch spends ~70 s building the fontconfig cache.
 #
 # YouTube only serves the TV interface to TV-like user agents; a desktop
 # browser is redirected to the regular site.
