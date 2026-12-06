@@ -12,6 +12,7 @@ in
     ../_mixins/roles/tailscale.nix
     ./jellyfin.nix
     ./youtube.nix
+    ./disney-plus.nix
   ];
 
   time.timeZone = "America/Denver";
