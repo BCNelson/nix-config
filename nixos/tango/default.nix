@@ -13,6 +13,7 @@ in
     ./jellyfin.nix
     ./youtube.nix
     ./disney-plus.nix
+    ./home-screen.nix
   ];
 
   time.timeZone = "America/Denver";

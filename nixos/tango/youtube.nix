@@ -20,6 +20,11 @@ in
     name = "youtube-tv";
     desktopName = "YouTube";
     url = "https://www.youtube.com/tv";
+    icon = pkgs.fetchurl {
+      name = "youtube.svg";
+      url = "https://upload.wikimedia.org/wikipedia/commons/0/09/YouTube_full-color_icon_%282017%29.svg";
+      hash = "sha256-fROAuewbDLM/ZhsgM9E77KfETCxAiabRTElVX/4/Ir8=";
+    };
     userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Version/6.0 TV Safari/537.36";
     extensions = [ ./youtube-h264 ];
     # The remote's YouTube button arrives as KEY_PROG1 (hwdb in the board

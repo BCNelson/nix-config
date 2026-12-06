@@ -17,5 +17,10 @@ in
     name = "disney-plus";
     desktopName = "Disney+";
     url = "https://www.disneyplus.com/";
+    icon = pkgs.fetchurl {
+      name = "disney-plus.svg";
+      url = "https://upload.wikimedia.org/wikipedia/commons/3/3e/Disney%2B_logo.svg";
+      hash = "sha256-rQ6gfLZifCaNrnIdlkcBnm484bUcj0uo7I3fRhhUYUA=";
+    };
   };
 }
