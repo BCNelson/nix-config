@@ -14,6 +14,9 @@ let
   keyName = "nixcache.nel.family-1";
 in
 {
+  # tango's Chromium is built here; see the module.
+  imports = [ ../../_mixins/chromium-ccache-builder.nix ];
+
   config = lib.mkMerge [
     {
       # The key the builder signs published closures with. agenix generates it

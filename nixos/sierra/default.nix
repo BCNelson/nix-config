@@ -8,6 +8,8 @@
       ../_mixins/roles/flatpak.nix
       ../_mixins/roles/fonts.nix
       ../_mixins/roles/appimage.nix
+      # Dev builds of tango's Chromium.
+      ../_mixins/chromium-ccache-builder.nix
       ../_mixins/roles/nixified-ai.nix
       ../_mixins/roles/emulator.nix
       ../_mixins/hardware/streamdeck.nix
