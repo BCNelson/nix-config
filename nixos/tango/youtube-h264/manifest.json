@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Prefer H.264",
+  "version": "1.0",
+  "description": "Hide VP9 and AV1 from page capability checks so YouTube serves H.264, which tango's decoder handles in hardware.",
+  "content_scripts": [
+    {
+      "matches": ["https://*.youtube.com/*"],
+      "js": ["h264.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    }
+  ]
+}

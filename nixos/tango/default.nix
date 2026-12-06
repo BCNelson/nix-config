@@ -11,6 +11,7 @@ in
     ../_mixins/hardware/h96-max-m9
     ../_mixins/roles/tailscale.nix
     ./jellyfin.nix
+    ./youtube.nix
   ];
 
   time.timeZone = "America/Denver";
