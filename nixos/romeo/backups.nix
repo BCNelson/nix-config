@@ -295,6 +295,17 @@ in
     wants = map (u: "${u}.service") afterSnapshot;
     before = map (u: "${u}.service") afterSnapshot;
   };
+  # The pull timers are Persistent, so after a reboot they fire in early boot,
+  # which once beat unbound by a second: ssh/curl failed to resolve vor and
+  # health.b.nel.family and the units alerted as failed. Wait for the resolver.
+  systemd.services.syncoid-vor-liveData-level2 = {
+    after = [ "unbound.service" "network-online.target" ];
+    wants = [ "unbound.service" "network-online.target" ];
+  };
+  systemd.services.syncoid-vor-vault-Backups-NelsonData = {
+    after = [ "unbound.service" "network-online.target" ];
+    wants = [ "unbound.service" "network-online.target" ];
+  };
   systemd.timers = lib.genAttrs afterSnapshot (_: { enable = false; }) // {
     "syncoid-vor-liveData-level2".timerConfig.OnCalendar = lib.mkForce "*-*-* *:05:00";
     "syncoid-vor-vault-Backups-NelsonData".timerConfig.OnCalendar = lib.mkForce "*-*-* *:05:00";
