@@ -15,6 +15,9 @@
 }: let
   inherit (lib.android) sources;
 in {
+  # the rest of the daily phone's apps, through Aurora by default
+  imports = [./caiman-apps.nix];
+
   android = {
     device = "caiman";
 
@@ -41,6 +44,12 @@ in {
       # pinned APK only installs it when it's missing; after that Obtainium
       # keeps it current, so the pin never needs bumping. Obtainium's
       # Forgejo source is called "Codeberg" internally.
+      # caiman-apps.nix sends Play apps through Aurora; these stay on sandboxed Play: Tasker
+      # is paid, and Bitwarden and ntfy are the Play `unarchive` tests
+      bitwarden.store = "play";
+      tasker.store = "play";
+      ntfy.store = "play";
+
       herdr = {
         package = "dev.bcnelson.herdr";
         source = sources.forgejoRelease {
