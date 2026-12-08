@@ -295,6 +295,18 @@ in
     wants = map (u: "${u}.service") afterSnapshot;
     before = map (u: "${u}.service") afterSnapshot;
   };
+  # The pulls are Persistent, so after a reboot they fire at startup, possibly
+  # before romeo's own unbound answers: ssh to vor and the cadence ping then
+  # failed with "Could not resolve host" and left the unit failed (alerting)
+  # until the next :05. Order them after the local resolver.
+  systemd.services."syncoid-vor-liveData-level2" = {
+    after = [ "unbound.service" "network-online.target" ];
+    wants = [ "network-online.target" ];
+  };
+  systemd.services."syncoid-vor-vault-Backups-NelsonData" = {
+    after = [ "unbound.service" "network-online.target" ];
+    wants = [ "network-online.target" ];
+  };
   systemd.timers = lib.genAttrs afterSnapshot (_: { enable = false; }) // {
     "syncoid-vor-liveData-level2".timerConfig.OnCalendar = lib.mkForce "*-*-* *:05:00";
     "syncoid-vor-vault-Backups-NelsonData".timerConfig.OnCalendar = lib.mkForce "*-*-* *:05:00";
