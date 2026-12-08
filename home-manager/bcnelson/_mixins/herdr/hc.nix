@@ -157,9 +157,10 @@ let
   # The login session's variables (DISPLAY, WAYLAND_DISPLAY, SSH_AUTH_SOCK,
   # DBUS_SESSION_BUS_ADDRESS, XDG_SESSION_*, XDG_CURRENT_DESKTOP, ...) need
   # nothing here: core re-reads them from the manager for every terminal it
-  # opens (platform/systemd.rs apply_session). What the desktop session adds
-  # beyond those and the login-shell files (KDE/GTK settings,
-  # SESSION_MANAGER, ...) is deliberately not inherited.
+  # opens (platform/systemd.rs apply_session; KDE_FULL_SESSION and
+  # KDE_SESSION_VERSION only with pkgs/herdr-core/kde-session-env.patch).
+  # What the desktop session adds beyond those and the login-shell files
+  # (KDE/GTK settings, SESSION_MANAGER, ...) is deliberately not inherited.
   #
   # A package rather than a store path in ExecStart, so the unit file (and with
   # it the restart trigger) doesn't change on every bash or systemd bump.

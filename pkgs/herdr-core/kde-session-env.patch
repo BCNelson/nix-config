@@ -1,0 +1,14 @@
+--- a/crates/herdr-core/src/platform/systemd.rs
++++ b/crates/herdr-core/src/platform/systemd.rs
+@@ -27,6 +27,11 @@
+     "XDG_SESSION_ID",
+     "XDG_CURRENT_DESKTOP",
+     "DESKTOP_SESSION",
++    // Plasma's companions to XDG_CURRENT_DESKTOP. xdg-open and Qt read them
++    // to pick the KDE handler and theme; with XDG_CURRENT_DESKTOP=KDE but no
++    // KDE_SESSION_VERSION, xdg-open falls back to KDE 3's kfmclient.
++    "KDE_FULL_SESSION",
++    "KDE_SESSION_VERSION",
+ ];
+ 
+ /// What systemd sets for a service: not a program's business, and a service

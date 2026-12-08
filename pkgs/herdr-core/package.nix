@@ -68,6 +68,14 @@ rustPlatform.buildRustPackage (finalAttrs: {
     NIX_LDFLAGS = "--strip-debug";
   };
 
+  # Local, not from the nixpkgs PR (see overlays/bumps/herdr-core.nix). Core
+  # hands terminals XDG_CURRENT_DESKTOP from the user manager but not Plasma's
+  # KDE_SESSION_VERSION, so xdg-open in a herdr terminal takes its KDE branch,
+  # finds no version and execs KDE 3's kfmclient: no browser for
+  # `aws sso login` and the like on redo-3. Lost when nixpkgs' herdr-core
+  # takes over from the bump; carry it upstream before then.
+  patches = [ ./kde-session-env.patch ];
+
   postPatch =
     let
       # What the tests expect on the other machine.
