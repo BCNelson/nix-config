@@ -156,6 +156,7 @@
     "com.rubenmayayo.lemmy" = "Boost";
     "com.server.auditor.ssh.client" = "Termius";
     "com.shopify.arrive" = "Shop";
+    "com.Slack" = "Slack";
     "com.sofi.mobile" = "SoFi";
     "com.sony.songpal.mdr" = "Sound Connect";
     "com.sportclips.ultimatemvp" = "Sport Clips";
@@ -297,7 +298,6 @@
   #
   # Work profile (oscar-os's profile owner): Google Workspace under a work account, and the
   # meeting apps. Workspace apps stay in the owner too: one APK, installed for both users.
-  # Slack is missing: no phone it was read off, so no recorded signer yet.
   workShared = [
     "com.google.android.gm"
     "com.google.android.calendar"
@@ -306,7 +306,7 @@
     "com.google.android.apps.docs.editors.slides"
     "com.google.android.apps.tachyon"
   ];
-  workOnly = ["us.zoom.videomeetings"];
+  workOnly = ["com.Slack" "us.zoom.videomeetings"];
   # Private Space: money, health and 2FA, locked on their own and hidden while locked
   privateOnly = [
     "com.ally.MobileBanking"
