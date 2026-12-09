@@ -289,9 +289,36 @@
     };
   };
 
-  fdroid = {
-    "net.typeblog.shelter" = "Shelter";
-  };
+  # F-Droid apps (none now: Shelter made its own work profile, and Android allows one per
+  # device, which the declared `work` profile below takes)
+  fdroid = {};
+
+  # Where the apps above live, by package name; everything else is the owner's.
+  #
+  # Work profile (oscar-os's profile owner): Google Workspace under a work account, and the
+  # meeting apps. Workspace apps stay in the owner too: one APK, installed for both users.
+  # Slack is missing: no phone it was read off, so no recorded signer yet.
+  workShared = [
+    "com.google.android.gm"
+    "com.google.android.calendar"
+    "com.google.android.apps.docs"
+    "com.google.android.apps.docs.editors.docs"
+    "com.google.android.apps.docs.editors.slides"
+    "com.google.android.apps.tachyon"
+  ];
+  workOnly = ["us.zoom.videomeetings"];
+  # Private Space: money, health and 2FA, locked on their own and hidden while locked
+  privateOnly = [
+    "com.ally.MobileBanking"
+    "com.sofi.mobile"
+    "com.venmo"
+    "com.google.android.apps.walletnfcrel"
+    "org.sclhealth.sclmychart"
+    "org.selecthealth.myhealth"
+    "com.firststophealth"
+    "com.fitbit.FitbitMobile"
+    "com.beemdevelopment.aegis"
+  ];
 
   # an android.apps name per package: lower case, dashes (unique across this list; none
   # collides with a catalog name)
@@ -330,6 +357,44 @@ in {
       // lib.mapAttrs' (p: a: lib.nameValuePair (nameOf p) {install.method = a.method;})
       (lib.filterAttrs (_: a: a ? method) obtainium);
 
-    users.owner.packages = catalog ++ pkgs';
+    users = {
+      owner.packages = catalog ++ lib.filter (p: !lib.elem p.pname (map nameOf (workOnly ++ privateOnly))) pkgs';
+
+      # One per device. Google sign-in and the Workspace apps need sandboxed Play in the
+      # profile itself (installed for it from the owner's APK).
+      work = {
+        type = "managedProfile";
+        displayName = "Work";
+        packages = lib.filter (p: lib.elem p.pname (map nameOf (workShared ++ workOnly))) pkgs';
+        apps = {
+          playServices = {};
+          playStore = {};
+        };
+        profile = {
+          organizationName = "Work";
+          # work events in the personal calendar (Calendar supports connected apps)
+          crossProfile.packages = ["com.google.android.calendar"];
+          # caiman is the test phone: adb into the profile for debugging (a new work profile
+          # forbids it)
+          restrictions.no_debugging_features = false;
+        };
+      };
+
+      # The owner's Private Space (no profile owner). Its apps get their store (Aurora,
+      # Obtainium) installed in the space; Play services for push and the banks' checks.
+      private = {
+        type = "privateSpace";
+        displayName = "Private";
+        packages = lib.filter (p: lib.elem p.pname (map nameOf privateOnly)) pkgs';
+        apps = {
+          playServices = {};
+          playStore = {};
+        };
+      };
+
+      # For crossing borders: a full user with no accounts and no apps beyond the system's,
+      # to switch to while the owner stays locked (its keys evicted after a reboot).
+      travel.displayName = "Travel";
+    };
   };
 }
