@@ -132,6 +132,23 @@ let
       };
     }
     {
+      alert = "DriveTooHot";
+      # Disks whose temperature reaches hwmon through the drivetemp module
+      # (romeo loads it). Hard drives are rated to ~60 C; past 50 C for a
+      # while means the case airflow isn't keeping up with them.
+      expr = ''
+        node_hwmon_temp_celsius{sensor="temp1"}
+          * on(instance, chip) group_left(chip_name) node_hwmon_chip_names{chip_name="drivetemp"}
+          > 50
+      '';
+      for = "15m";
+      labels.severity = "warning";
+      annotations = {
+        summary = "A drive on {{ $labels.host }} is at {{ $value }} C";
+        description = "hwmon chip {{ $labels.chip }} (drivetemp) has been above 50 C for 15 minutes. The part after the underscore is the disk's SCSI address (H:C:T:L); lsblk -S on the host shows which disk that is. Check the case fans and their curves (romeo: nixos/romeo/2.hardware-configuration.nix).";
+      };
+    }
+    {
       alert = "CheckResultsUnreadable";
       expr = "node_textfile_scrape_error == 1";
       for = "15m";
