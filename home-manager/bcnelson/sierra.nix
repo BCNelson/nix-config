@@ -101,4 +101,12 @@ in
     "${routingTools}/share/kicad/scripting/plugins/KiCadRoutingTools";
 
   programs.mcp.kubernetes.enable = false;
+
+  # Amazon Order Exporter: writes what each Amazon order contained into the
+  # notes of the matching Actual Budget transaction. Sierra only, in the
+  # Firefox profile used for Amazon; the Actual server URL and the
+  # budget-scoped API key are entered in the extension's own settings page,
+  # not here. Nix-installed, so firefox.nix's ExtensionSettings also pins it
+  # (updates_disabled). See pkgs/amazon-order-exporter.
+  programs.firefox.profiles.personal.extensions.packages = [ pkgs.amazon-order-exporter ];
 }
