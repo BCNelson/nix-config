@@ -197,6 +197,12 @@ in
           };
           settings.has_actions = true;
           tagProtections."v*".users = ["bcnelson"];
+          # addons.mozilla.org API credentials (JWT issuer + secret) the
+          # release job signs with: https://addons.mozilla.org/developers/addon/api/key/
+          actions.secrets = {
+            AMO_JWT_ISSUER = config.age.secrets.amo-jwt-issuer.path;
+            AMO_JWT_SECRET = config.age.secrets.amo-jwt-secret.path;
+          };
         };
       };
       integrations.foreman = {
@@ -221,6 +227,12 @@ in
     rekeyFile = ../../../secrets/store/shared/forgejo_runner_romeo.age;
     generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
   };
+
+  # Hand-entered (agenix edit), from AMO's API key page; read as root by
+  # forgejo-provision's LoadCredential, so they stay root-owned. Rotate there
+  # and re-enter both here.
+  age.secrets.amo-jwt-issuer.rekeyFile = ../../../secrets/store/whiskey/amo_jwt_issuer.age;
+  age.secrets.amo-jwt-secret.rekeyFile = ../../../secrets/store/whiskey/amo_jwt_secret.age;
 
   # The dump otherwise includes the repo-archive cache: regenerable downloads,
   # and the reason dump sizes swung between 0.5 and 6GB.
