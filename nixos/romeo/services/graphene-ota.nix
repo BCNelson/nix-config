@@ -195,7 +195,14 @@ in {
   # on the root disk, where it is then hidden under the dataset.
   systemd.services.oscar-builder = {
     requires = ["zfs-mount.service"];
-    after = ["zfs-mount.service"];
+    # romeo resolves through its local unbound, which can still be starting
+    # when network-online.target is reached; a boot-time build then failed
+    # with "Could not resolve host" (2026-12-08, twice). Order after it, and
+    # retry in case it is still not answering.
+    after = ["zfs-mount.service" "network-online.target" "unbound.service"];
+    wants = ["network-online.target"];
+    serviceConfig.Restart = "on-failure";
+    serviceConfig.RestartSec = "5min";
 
     # Migration from graphene-nix (2026-11): the builder used to run as the
     # `graphene-nix` user, and the old releases in outDir (the delta sources)
