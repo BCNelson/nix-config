@@ -69,6 +69,7 @@
     "com.chickfila.cfaflagship" = "Chick-fil-A";
     "com.collegehumor.chdropout" = "Dropout";
     "com.costco.app.android" = "Costco";
+    "com.datadog.app" = "Datadog";
     "com.dd.doordash" = "DoorDash";
     "com.delta.mobile.android" = "Fly Delta";
     "com.digibites.accubattery" = "AccuBattery";
@@ -142,12 +143,15 @@
     "com.mobieos.karan.Wolf_Android14_11_13" = "One Night Ultimate Werewolf";
     "com.nextdoor" = "Nextdoor";
     "com.oceanwing.battery.cam" = "Anker eufy";
+    "com.okta.android.auth" = "Okta Verify";
     "com.olo.dairyqueen.production" = "Dairy Queen";
+    "com.onepassword.android" = "1Password";
     "com.openai.chatgpt" = "ChatGPT";
     "com.privacy.pay" = "Privacy";
     "com.privateinternetaccess.android" = "PIA VPN";
     "com.prusa3d.connect" = "Prusa";
     "com.rainbird" = "Rain Bird";
+    "com.ramp.android.app" = "Ramp";
     "com.readermobile" = "Reader";
     "com.readwise" = "Readwise Highlights";
     "com.reddit.frontpage" = "Reddit";
@@ -306,7 +310,14 @@
     "com.google.android.apps.docs.editors.slides"
     "com.google.android.apps.tachyon"
   ];
-  workOnly = ["com.Slack" "us.zoom.videomeetings"];
+  workOnly = [
+    "com.Slack"
+    "us.zoom.videomeetings"
+    "com.okta.android.auth"
+    "com.datadog.app"
+    "com.onepassword.android"
+    "com.ramp.android.app"
+  ];
   # Private Space: money, health and 2FA, locked on their own and hidden while locked
   privateOnly = [
     "com.ally.MobileBanking"
