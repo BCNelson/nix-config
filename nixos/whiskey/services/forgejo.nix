@@ -183,6 +183,21 @@ in
           createIfMissing = false;
           tagProtections."*-v*".users = ["bcnelson"];
         };
+        # Firefox extension that writes what each Amazon order bought into
+        # the matching Actual Budget transactions' notes; installed on sierra
+        # from its releases (pkgs/amazon-order-exporter). Public, because
+        # every host fetching that XPI does so without credentials. A v* tag
+        # makes CI spend the AMO signing credentials, so only the owner may
+        # push one.
+        "bcnelson/AmazonExporter" = {
+          create = {
+            default_branch = "main";
+            description = "Amazon order history -> Actual Budget transaction notes (Firefox extension)";
+            private = false;
+          };
+          settings.has_actions = true;
+          tagProtections."v*".users = ["bcnelson"];
+        };
       };
       integrations.foreman = {
         owner = foremanForge.user;
