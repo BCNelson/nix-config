@@ -20,24 +20,16 @@ let
   fanTctlOffset = 11;
   fanTempSource = 8;
 
-  # Headers (fan/pwm index on the chip). Labels follow the usual ASUS B550
-  # layout; the "pump" header actually drives case fans, and the BIOS won't
-  # offer a custom curve for it, but the chip accepts one (tested 2026-12-09).
-  fanHeaders = {
-    "1" = "CHA_FAN1";
-    "2" = "CPU_FAN";
-    "3" = "CHA_FAN2";
-    "6" = "AIO_PUMP";
-  };
-
   # Smart Fan IV has five points and interpolates linearly between them
   # (verified 2026-12-09). The kernel docs call the last point the "critical
   # temperature" that forces full speed, but on this board it does nothing:
   # with point 4 at 165 and the source 11 C above point 5, the fans stayed at
   # 165 (point5_pwm is read-only 255). So full speed has to come from point 4
-  # itself -- keep point 4 at 100%. Point 1 sits well below idle so the fan
-  # never drops under it.
-  fanCurve = [
+  # itself -- keep point 4 at 100% in every curve. Point 1 sits well below
+  # idle so the fan never drops under it.
+
+  # CPU cooler and the AIO_PUMP case fans: ramp early, the CPU's own cooling.
+  cpuCurve = [
     { tctl = 30; percent = 30; }
     { tctl = 50; percent = 30; }
     { tctl = 65; percent = 65; }
@@ -45,17 +37,41 @@ let
     { tctl = 85; percent = 100; } # "critical"; inert on this board, see above
   ];
 
+  # CHA_FAN1/2 are Noctua NF-F12 iPPC-3000s: loud above ~1500 rpm, so they
+  # stay near their floor until the CPU is properly hot. 25% is ~1000 rpm,
+  # above the fan's 750 rpm minimum. All-core load tops out at Tctl 67-68
+  # (power-limited), which lands at ~40%. The disks sat at 30-34 C with these
+  # fans at ~1470 rpm (2026-12-09); drivetemp below puts their temperatures
+  # in node-exporter to keep an eye on that.
+  chassisCurve = [
+    { tctl = 30; percent = 25; }
+    { tctl = 55; percent = 25; }
+    { tctl = 68; percent = 40; }
+    { tctl = 85; percent = 100; }
+    { tctl = 90; percent = 100; } # "critical"; inert on this board, see above
+  ];
+
+  # Headers (fan/pwm index on the chip). Labels follow the usual ASUS B550
+  # layout; the "pump" header actually drives case fans, and the BIOS won't
+  # offer a custom curve for it, but the chip accepts one (tested 2026-12-09).
+  fanHeaders = {
+    "1" = { label = "CHA_FAN1"; curve = chassisCurve; };
+    "2" = { label = "CPU_FAN"; curve = cpuCurve; };
+    "3" = { label = "CHA_FAN2"; curve = chassisCurve; };
+    "6" = { label = "AIO_PUMP"; curve = cpuCurve; };
+  };
+
   toPwm = percent: percent * 255 / 100;
   toMilli = tctl: (tctl - fanTctlOffset) * 1000;
 
-  setFanHeader = n: label: ''
-    echo "pwm${n} (${label})"
+  setFanHeader = n: h: ''
+    echo "pwm${n} (${h.label})"
     put pwm${n}_enable 5
     put pwm${n}_temp_sel ${toString fanTempSource}
     ${lib.concatImapStrings (i: p: ''
       put pwm${n}_auto_point${toString i}_temp ${toString (toMilli p.tctl)}
       put pwm${n}_auto_point${toString i}_pwm ${toString (toPwm p.percent)}
-    '') fanCurve}
+    '') h.curve}
   '';
 
   fanCurveScript = pkgs.writeShellScript "romeo-fan-curves" ''
@@ -104,7 +120,9 @@ in
   boot.initrd.kernelModules = [ "i915" "xe" ];  # Load both drivers, i915 first for A380
   # nct6775 drives the board's NCT6798D Super I/O, the only source of fan RPM,
   # PWM duty and SYSTIN; without it node-exporter sees no motherboard fans.
-  boot.kernelModules = [ "kvm-amd" "nct6775" ];
+  # drivetemp exposes each SATA/SAS disk's temperature as hwmon, so
+  # node-exporter reports it (the chassis fans follow the CPU, not the disks).
+  boot.kernelModules = [ "kvm-amd" "nct6775" "drivetemp" ];
   boot.extraModulePackages = [ ];
 
   fileSystems."/" =
@@ -203,6 +221,65 @@ in
       Type = "oneshot";
       RemainAfterExit = true;
       ExecStart = fanCurveScript;
+    };
+  };
+
+  # The two LSI SAS9207-8i HBAs (SAS2308) run hot and sit in the airflow of
+  # the chassis fans, which follow the CPU, not them. Their chip temperature
+  # isn't in hwmon; the firmware reports it in MPI config page IO Unit 7
+  # (offset 0x10: 16-bit temperature, then a units byte, 2 = Celsius), which
+  # lsiutil can read. lsiutil numbers its ports by IOC, the same id the
+  # kernel shows as the SCSI host's unique_id. Read-only: menu 9 (expert)
+  # dumps the page and every following prompt gets the "quit" default.
+  # Idle readings, 2026-12-09: 77/77 C with the chassis fans at ~1470 rpm,
+  # 81/82 C at ~950 rpm (chassisCurve). CHA_FAN2 at full speed took
+  # 08:00.0 down to 60 C but 0a:00.0 only to 79 C: that card sits outside
+  # CHA_FAN2's airflow.
+  services.bcnelson.checks.hba-temp = {
+    description = "The SAS HBAs are reporting a sane temperature";
+    runtimeInputs = [ pkgs.lsiutil ];
+    interval = "1m";
+    script = ''
+      ports=$(echo 0 | lsiutil 2>&1 || true)
+      {
+        echo "# HELP hba_temperature_celsius IOC (chip) temperature of an LSI SAS HBA, from MPI IO Unit Page 7."
+        echo "# TYPE hba_temperature_celsius gauge"
+      } >> "$CHECK_METRICS"
+      found=0
+      for h in /sys/class/scsi_host/host*; do
+        case "$(cat "$h/proc_name")" in mpt2sas|mpt3sas) ;; *) continue ;; esac
+        ioc=$(cat "$h/unique_id")
+        pci=$(basename "$(readlink -f "$h/device/..")")
+        board=$(cat "$h/board_name")
+        port=$(awk -v n="ioc$ioc" '$2 == n { sub(/\.$/, "", $1); print $1 }' <<<"$ports")
+        if [ -z "$port" ]; then
+          echo "$pci: lsiutil lists no port for ioc$ioc" >&2
+          exit 1
+        fi
+        page=$(printf 'e\n9\n0\n7\n\n\n\n\n0\n0\n' | lsiutil -p "$port" 2>&1 || true)
+        word=$(awk '$1 == "0010" { print $3; exit }' <<<"$page")
+        if [ -z "$word" ]; then
+          echo "$pci: no IO Unit Page 7 from lsiutil port $port" >&2
+          exit 1
+        fi
+        v=$((16#$word))
+        temp=$((v & 0xffff))
+        units=$(((v >> 16) & 0xff))
+        if [ "$units" -ne 2 ]; then
+          echo "$pci: IOC temperature units $units, not Celsius" >&2
+          exit 1
+        fi
+        echo "$pci ($board, lsiutil port $port): $temp C"
+        echo "hba_temperature_celsius{pci=\"$pci\",board=\"$board\"} $temp" >> "$CHECK_METRICS"
+        found=$((found + 1))
+      done
+      [ "$found" -gt 0 ]
+    '';
+    alert = {
+      expr = ''max by (host, pci) (hba_temperature_celsius{host="${config.networking.hostName}"}) > 90'';
+      for = "15m";
+      summary = "SAS HBA {{ $labels.pci }} on {{ $labels.host }} is at {{ $value }} C";
+      description = "The SAS2308 HBAs idle around 80 C; above 90 C for 15 minutes the case airflow over the PCIe slots isn't keeping up. CHA_FAN2 cools 0000:08:00.0 strongly but barely reaches 0000:0a:00.0 (fan curves are in romeo/2.hardware-configuration.nix). Check the fans and the slot area for blockage.";
     };
   };
 
