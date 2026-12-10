@@ -364,6 +364,10 @@ in
       repo = borgReposSecrets.level3;
       paths = "/mnt/vault/data/level3";
       cadenceSlug = "borgbackup-romeo-level3";
+      # Chromium in prismcast rewrites its BrowserMetrics *.pma files live;
+      # borg's "file changed while we backed it up" is a warning (exit 1)
+      # that systemd counts as a failed unit. Pure telemetry, safe to skip.
+      exclude = [ "/mnt/vault/data/level3/prismcast/chromedata/BrowserMetrics" ];
       prune.keep = {
         within = "7d";
         daily = 7;
