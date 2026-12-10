@@ -16,9 +16,12 @@ let
           --data-binary @- \
           "$url" || true
   '';
+  # Non-fatal: a successful backup must not fail the unit because the health
+  # endpoint was unreachable. The missing ping itself trips the cadence check.
   cadencePingExec = slug: pkgs.writeShellScript "cadence-ping-${slug}" ''
-    exec ${pkgs.curl}/bin/curl -fsS -m 10 --retry 2 --retry-delay 2 \
-      "https://health.b.nel.family/ping/$(cat /run/agenix/cadence_check_${builtins.replaceStrings [ "-" ] [ "_" ] slug})"
+    ${pkgs.curl}/bin/curl -fsS -m 10 --retry 2 --retry-delay 2 \
+      "https://health.b.nel.family/ping/$(cat /run/agenix/cadence_check_${builtins.replaceStrings [ "-" ] [ "_" ] slug})" \
+      || true
   '';
   cadenceStartExec = slug: pkgs.writeShellScript "cadence-start-${slug}" ''
     exec ${pkgs.curl}/bin/curl -fsS -m 10 --retry 2 --retry-delay 2 \
