@@ -8,7 +8,9 @@
 
   boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" "mpt3sas" "nvme" "usbhid" "usb_storage" "sd_mod" ];
   boot.initrd.kernelModules = [ "i915" "xe" ];  # Load both drivers, i915 first for A380
-  boot.kernelModules = [ "kvm-amd" ];
+  # nct6775 drives the board's NCT6798D Super I/O, the only source of fan RPM,
+  # PWM duty and SYSTIN; without it node-exporter sees no motherboard fans.
+  boot.kernelModules = [ "kvm-amd" "nct6775" ];
   boot.extraModulePackages = [ ];
 
   fileSystems."/" =
