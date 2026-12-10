@@ -91,6 +91,12 @@
     script = "${config.nix.package}/bin/nix-collect-garbage -d";
   };
 
+  # Keep bcnelson's user manager (and /run/user/1000/bus) up permanently.
+  # Otherwise it only exists while an ssh session is open, and when a switch
+  # reloads dbus-broker the "reloading user units" step races the user bus and
+  # fails (exit 4, "Failed to open dbus connection"), failing auto-update.
+  users.users.bcnelson.linger = true;
+
   networking.hostId = "9a637b7f";
 
   age.secrets.ntfy_topic.rekeyFile = ../../secrets/store/ntfy_topic.age;
