@@ -211,6 +211,8 @@ steps:
         ---
         Review this in Forgejo: **Approve** and foreman merges it (squash);
         **Request changes** and the agent revises it from your review;
+        **comment** to ask a question or suggest a change and foreman
+        replies here (and revises if you asked for a change);
         **close** it to drop the fix. Merging doesn't close the issue:
         foreman closes it once the fix is live and the problem has stayed
         quiet.
