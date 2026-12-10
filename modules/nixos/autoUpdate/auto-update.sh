@@ -206,6 +206,17 @@ if ! nixos-rebuild switch --flake ".#$(hostname -s)" |& tee -a "$tempfile" "$reb
             cleanup_and_exit 1
         fi
         rebootRequired=1
+    elif failed_units=$(grep -F 'warning: the following units failed:' "$rebuild_output" | sed 's/.*units failed: *//') &&
+         [ -n "$failed_units" ] &&
+         ! printf '%s\n' "$failed_units" | tr -d '\r' | tr ' ' '\n' | grep -v '^$' | grep -qvE '^session-[0-9]+\.scope$' &&
+         grep -qF 'failed (status 4)' "$rebuild_output"; then
+        # switch-to-configuration exits 4 when *any* unit is failed after
+        # activation. A transient login session scope (an ssh probe that exits
+        # while systemd is still moving its PID into the cgroup: "No PIDs left
+        # to attach to the scope's control group") is a race unrelated to the
+        # new generation, which was fully activated. Treat it as success rather
+        # than burning a retry and reporting a failed deploy.
+        log "Switch only reported failed session scope(s) ($failed_units); activation completed, treating as success"
     else
         log "Failed to rebuild"
         rm -f "$rebuild_output"
