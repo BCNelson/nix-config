@@ -65,7 +65,9 @@ in
   systemd.timers.auto-update-services = {
     enable = true;
     timerConfig = {
-      OnBootSec = "30min";
+      # Short boot delay: after a reboot (auto-update reboots post-switch) the
+      # first run must land inside the 1h+30m Cadence grace, not 30min later.
+      OnBootSec = "5min";
       OnUnitActiveSec = "60m";
       Persistent = true;
     };
