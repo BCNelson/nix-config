@@ -26,7 +26,6 @@ in
 
   networking.hostName = hostname;
   system.stateVersion = stateVersion;
-  nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux"; #Orverride if nessary
   nixpkgs = {
     overlays = [
       # outputs.overlays.additions

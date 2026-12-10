@@ -162,17 +162,7 @@
 
       channelsConfig.allowUnfree = true;
 
-      hostDefaults = {
-        system = "x86_64-linux";
-        modules = [
-          inputs.agenix.nixosModules.default
-          inputs.agenix-rekey.nixosModules.default
-          inputs.agenix-template.nixosModules.default
-          inputs.authentik-nix.nixosModules.default
-        ] ++ (builtins.attrValues (import ./modules/nixos));
-      };
-
-      hosts = {
+      nixosConfigurations = {
         "tango-1" = libx.mkHost { hostname = "tango-1"; usernames = [ "bcnelson" ]; desktop = "bigscreen"; system = "aarch64-linux"; };
         # INSERT_NEW_HOST_CONFIG_HERE
         "wyse-1" = libx.mkHost { hostname = "wyse-1"; usernames = [ "bcnelson" ]; };
