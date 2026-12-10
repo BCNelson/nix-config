@@ -1,4 +1,95 @@
 { inputs, config, lib, modulesPath, pkgs, ... }:
+let
+  # Fan curves for the PRIME B550-PLUS, written into the board's NCT6798D
+  # Super I/O at boot (romeo-fan-curves.service below).
+  #
+  # The curves stay in the chip's own Smart Fan IV mode (pwmN_enable = 5):
+  # the hardware runs them, so nothing in Linux has to stay alive for the
+  # fans to keep following the CPU. A hung or panicked kernel leaves them
+  # working (and the watchdog / kernel.panic below reboot it, after which
+  # the BIOS curves take over until the unit runs again). The unit only
+  # replaces the BIOS-written curve points; if it fails, it forces every
+  # header to full speed rather than leave a half-written curve behind.
+  #
+  # Temperature source: the BIOS uses temp8 "PECI Agent 0 Calibration",
+  # which on this board reads a steady ~11 C below k10temp Tctl (measured
+  # 10.8-13.4 C across Tctl 52-77 C, 2026-12-09). TSI0 (temp13) tracks Tctl
+  # directly but the driver rejects it as a curve source (only temp1-10 are
+  # selectable). So the curve is written in Tctl -- the number Grafana
+  # shows -- and shifted by fanTctlOffset when it is programmed.
+  fanTctlOffset = 11;
+  fanTempSource = 8;
+
+  # Headers (fan/pwm index on the chip). Labels follow the usual ASUS B550
+  # layout; the "pump" header actually drives case fans, and the BIOS won't
+  # offer a custom curve for it, but the chip accepts one (tested 2026-12-09).
+  fanHeaders = {
+    "1" = "CHA_FAN1";
+    "2" = "CPU_FAN";
+    "3" = "CHA_FAN2";
+    "6" = "AIO_PUMP";
+  };
+
+  # Smart Fan IV has five points and interpolates between them; the last is
+  # the critical temperature, above which the chip runs the fan at full speed
+  # (with pwmN_crit_temp_tolerance, 2 C, of hysteresis). Point 1 sits well
+  # below idle so the fan never drops under it.
+  fanCurve = [
+    { tctl = 30; percent = 30; }
+    { tctl = 50; percent = 30; }
+    { tctl = 65; percent = 65; }
+    { tctl = 80; percent = 100; }
+    { tctl = 85; percent = 100; } # critical
+  ];
+
+  toPwm = percent: percent * 255 / 100;
+  toMilli = tctl: (tctl - fanTctlOffset) * 1000;
+
+  setFanHeader = n: label: ''
+    echo "pwm${n} (${label})"
+    put pwm${n}_enable 5
+    put pwm${n}_temp_sel ${toString fanTempSource}
+    ${lib.concatImapStrings (i: p: ''
+      put pwm${n}_auto_point${toString i}_temp ${toString (toMilli p.tctl)}
+      put pwm${n}_auto_point${toString i}_pwm ${toString (toPwm p.percent)}
+    '') fanCurve}
+  '';
+
+  fanCurveScript = pkgs.writeShellScript "romeo-fan-curves" ''
+    set -euo pipefail
+
+    hw=""
+    for d in /sys/class/hwmon/hwmon*; do
+      if [ "$(cat "$d/name")" = nct6798 ]; then hw=$d; fi
+    done
+    if [ -z "$hw" ]; then
+      echo "nct6798 hwmon device not found; leaving the BIOS curves in place" >&2
+      exit 1
+    fi
+    cd "$hw"
+
+    failsafe() {
+      echo "fan curve setup failed; forcing all headers to full speed" >&2
+      for n in ${lib.concatStringsSep " " (lib.attrNames fanHeaders)}; do
+        echo 0 > "pwm''${n}_enable" || true
+      done
+    }
+    trap failsafe ERR
+
+    # Write a value and read it back; a mismatch counts as a failure.
+    put() {
+      echo "$2" > "$1"
+      got=$(cat "$1")
+      if [ "$got" != "$2" ]; then
+        echo "$1: wrote $2, reads back $got" >&2
+        return 1
+      fi
+    }
+
+    ${lib.concatStrings (lib.mapAttrsToList setFanHeader fanHeaders)}
+    echo "fan curves applied"
+  '';
+in
 {
   imports =
     [
@@ -100,4 +191,22 @@
 
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
   hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
+
+  systemd.services.romeo-fan-curves = {
+    description = "Program romeo's fan curves into the NCT6798D";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-modules-load.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = fanCurveScript;
+    };
+  };
+
+  # Reboot instead of freezing: a panic used to hang romeo forever
+  # (kernel.panic = 0), and a hard kernel hang now trips the chipset's SP5100
+  # TCO watchdog. Either way the board resets and the BIOS fan curves take
+  # over again during POST.
+  boot.kernel.sysctl."kernel.panic" = 10;
+  systemd.settings.Manager.RuntimeWatchdogSec = "30s";
 }
