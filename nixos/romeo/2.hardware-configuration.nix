@@ -30,16 +30,19 @@ let
     "6" = "AIO_PUMP";
   };
 
-  # Smart Fan IV has five points and interpolates between them; the last is
-  # the critical temperature, above which the chip runs the fan at full speed
-  # (with pwmN_crit_temp_tolerance, 2 C, of hysteresis). Point 1 sits well
-  # below idle so the fan never drops under it.
+  # Smart Fan IV has five points and interpolates linearly between them
+  # (verified 2026-12-09). The kernel docs call the last point the "critical
+  # temperature" that forces full speed, but on this board it does nothing:
+  # with point 4 at 165 and the source 11 C above point 5, the fans stayed at
+  # 165 (point5_pwm is read-only 255). So full speed has to come from point 4
+  # itself -- keep point 4 at 100%. Point 1 sits well below idle so the fan
+  # never drops under it.
   fanCurve = [
     { tctl = 30; percent = 30; }
     { tctl = 50; percent = 30; }
     { tctl = 65; percent = 65; }
     { tctl = 80; percent = 100; }
-    { tctl = 85; percent = 100; } # critical
+    { tctl = 85; percent = 100; } # "critical"; inert on this board, see above
   ];
 
   toPwm = percent: percent * 255 / 100;
