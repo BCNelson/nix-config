@@ -1,0 +1,545 @@
+diff --git a/src/actual-automation-api.ts b/src/actual-automation-api.ts
+new file mode 100644
+index 0000000..fa6736b
+--- /dev/null
++++ b/src/actual-automation-api.ts
+@@ -0,0 +1,62 @@
++// ----------------------------
++// ACTUAL API: SCHEDULES
++// ----------------------------
++// Reason: kept apart from actual-api.ts so neither file grows past the 500-line limit.
++// (nix-config: the schedule subset of upstream PR #281; its notes, budget-template,
++// preference and reconcile parts are left out.)
++
++import * as api from '@actual-app/api';
++import type { APIScheduleEntity } from '@actual-app/core/server/api-models';
++import type { Handlers } from '@actual-app/core/types/handlers';
++import { getActualConnection } from './integrations/actual/connection.js';
++
++export type { APIScheduleEntity };
++
++/**
++ * Invokes an Actual server handler through the initialized connection handle.
++ */
++async function send<K extends keyof Handlers>(name: K, args?: Parameters<Handlers[K]>[0]): Promise<unknown> {
++  return getActualConnection().run((actualLib) => actualLib.send(name, args));
++}
++
++/**
++ * Returns every schedule, including completed ones.
++ */
++export function getSchedules(): Promise<APIScheduleEntity[]> {
++  return getActualConnection().run(() => api.getSchedules());
++}
++
++/**
++ * Creates a schedule and returns its identifier.
++ */
++export function createSchedule(schedule: Omit<APIScheduleEntity, 'id'>): Promise<string> {
++  return getActualConnection().run(() => api.createSchedule(schedule));
++}
++
++/**
++ * Updates a schedule's name, payee, account, amount, date or posting flag.
++ */
++export function updateSchedule(
++  id: string,
++  fields: Partial<APIScheduleEntity>,
++  resetNextDate?: boolean
++): Promise<string> {
++  return getActualConnection().run(() => api.updateSchedule(id, fields, resetNextDate));
++}
++
++/**
++ * Marks a schedule completed (or active again), as the UI's Complete button does.
++ *
++ * Reason: the public API treats `completed` as system-managed and refuses it, so this
++ * goes through the same handler the UI uses.
++ */
++export async function setScheduleCompleted(id: string, completed: boolean): Promise<void> {
++  await send('schedule/update', { schedule: { id, completed } });
++}
++
++/**
++ * Deletes a schedule and its underlying rule.
++ */
++export function deleteSchedule(id: string): Promise<void> {
++  return getActualConnection().run(() => api.deleteSchedule(id));
++}
+diff --git a/src/tools/index.ts b/src/tools/index.ts
+index d0295df..6ac44ff 100644
+--- a/src/tools/index.ts
++++ b/src/tools/index.ts
+@@ -55,6 +55,10 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
+ import * as createTransaction from './create-transaction/index.js';
+ import * as importTransactions from './import-transactions/index.js';
+ import * as runBankSync from './run-bank-sync/index.js';
++import * as getSchedules from './schedules/get-schedules/index.js';
++import * as createSchedule from './schedules/create-schedule/index.js';
++import * as updateSchedule from './schedules/update-schedule/index.js';
++import * as deleteSchedule from './schedules/delete-schedule/index.js';
+ 
+ const readTools = [
+   getTransactions,
+@@ -74,6 +78,7 @@ const readTools = [
+   getDashboards,
+   getBudgetMonths,
+   getBudgetMonth,
++  getSchedules,
+ ];
+ 
+ const writeTools = [
+@@ -109,6 +114,9 @@ const writeTools = [
+   setBudgetCarryover,
+   holdBudgetForNextMonth,
+   resetBudgetHold,
++  createSchedule,
++  updateSchedule,
++  deleteSchedule,
+ ];
+ 
+ export const setupTools = (server: Server, enableWrite: boolean): void => {
+diff --git a/src/tools/schedules/create-schedule/index.ts b/src/tools/schedules/create-schedule/index.ts
+new file mode 100644
+index 0000000..811fdb7
+--- /dev/null
++++ b/src/tools/schedules/create-schedule/index.ts
+@@ -0,0 +1,52 @@
++// ----------------------------
++// CREATE SCHEDULE TOOL
++// ----------------------------
++
++import { createSchedule } from '../../../actual-automation-api.js';
++import type { APIScheduleEntity } from '../../../actual-automation-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++import { parseScheduleFields, schedulePropertySchemas } from '../schedule-input.js';
++
++export const schema = {
++  name: 'create-schedule',
++  description:
++    'Create a schedule for a recurring or one-off bill, so Actual matches the transaction when it arrives ' +
++    'and budget templates can refer to it by name.',
++  inputSchema: {
++    type: 'object',
++    properties: schedulePropertySchemas,
++    required: ['name', 'account', 'payee', 'amount', 'date'],
++    additionalProperties: false,
++  },
++};
++
++/**
++ * Validates the arguments and creates the schedule.
++ *
++ * @param args - Schedule fields (see schedulePropertySchemas)
++ * @returns The new schedule's ID, or an error response
++ */
++export async function handler(
++  args: Record<string, unknown>
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    for (const key of schema.inputSchema.required) {
++      if (args[key] === undefined) {
++        return errorFromCatch(`${key} is required`);
++      }
++    }
++    const parsed = parseScheduleFields({ amountOp: 'isapprox', ...args });
++    if ('error' in parsed) {
++      return errorFromCatch(parsed.error);
++    }
++
++    const id = await createSchedule({
++      posts_transaction: false,
++      ...parsed.fields,
++    } as Omit<APIScheduleEntity, 'id'>);
++
++    return successWithJson({ id, message: `Created schedule "${parsed.fields.name}"` });
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
+diff --git a/src/tools/schedules/delete-schedule/index.ts b/src/tools/schedules/delete-schedule/index.ts
+new file mode 100644
+index 0000000..514b8c9
+--- /dev/null
++++ b/src/tools/schedules/delete-schedule/index.ts
+@@ -0,0 +1,40 @@
++// ----------------------------
++// DELETE SCHEDULE TOOL
++// ----------------------------
++
++import { deleteSchedule } from '../../../actual-automation-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++
++export const schema = {
++  name: 'delete-schedule',
++  description:
++    'Permanently delete a schedule and its rule. To stop a finished bill, prefer update-schedule with completed: true.',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      id: { type: 'string', description: 'Schedule ID (UUID).' },
++    },
++    required: ['id'],
++    additionalProperties: false,
++  },
++};
++
++/**
++ * Deletes a schedule by ID.
++ *
++ * @param args - Tool arguments containing `id`
++ * @returns A success message, or an error response
++ */
++export async function handler(
++  args: Record<string, unknown>
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    if (!args.id || typeof args.id !== 'string') {
++      return errorFromCatch('id is required and must be a string');
++    }
++    await deleteSchedule(args.id);
++    return successWithJson(`Deleted schedule ${args.id}`);
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
+diff --git a/src/tools/schedules/get-schedules/index.ts b/src/tools/schedules/get-schedules/index.ts
+new file mode 100644
+index 0000000..2036a49
+--- /dev/null
++++ b/src/tools/schedules/get-schedules/index.ts
+@@ -0,0 +1,52 @@
++// ----------------------------
++// GET SCHEDULES TOOL
++// ----------------------------
++
++import { getSchedules } from '../../../actual-automation-api.js';
++import { getAccounts, getPayees } from '../../../actual-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++
++export const schema = {
++  name: 'get-schedules',
++  description:
++    'List schedules (recurring and one-off bills) with their payee, account, amount, recurrence and next date. ' +
++    'Amounts are integer cents: negative for payments, positive for deposits.',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      includeCompleted: {
++        type: 'boolean',
++        description: 'Also list completed schedules. Default false.',
++      },
++    },
++    additionalProperties: false,
++  },
++};
++
++/**
++ * Lists schedules with payee and account names resolved.
++ *
++ * @param args - Tool arguments; `includeCompleted` also lists completed schedules
++ * @returns The schedules as JSON, or an error response
++ */
++export async function handler(
++  args: Record<string, unknown> = {}
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    const [schedules, payees, accounts] = await Promise.all([getSchedules(), getPayees(), getAccounts()]);
++    const payeeNames = new Map(payees.map((p) => [p.id, p.name]));
++    const accountNames = new Map(accounts.map((a) => [a.id, a.name]));
++
++    const result = schedules
++      .filter((s) => args.includeCompleted === true || !s.completed)
++      .map((s) => ({
++        ...s,
++        payee_name: s.payee ? (payeeNames.get(s.payee) ?? null) : null,
++        account_name: s.account ? (accountNames.get(s.account) ?? null) : null,
++      }));
++
++    return successWithJson(result);
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
+diff --git a/src/tools/schedules/schedule-input.ts b/src/tools/schedules/schedule-input.ts
+new file mode 100644
+index 0000000..9f4c33c
+--- /dev/null
++++ b/src/tools/schedules/schedule-input.ts
+@@ -0,0 +1,192 @@
++// ----------------------------
++// SCHEDULE INPUT: shared JSON schema and validation for create/update-schedule
++// ----------------------------
++
++import type { APIScheduleEntity } from '../../actual-automation-api.js';
++
++const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
++const FREQUENCIES = ['daily', 'weekly', 'monthly', 'yearly'];
++const AMOUNT_OPS = ['is', 'isapprox', 'isbetween'];
++const END_MODES = ['never', 'after_n_occurrences', 'on_date'];
++const PATTERN_TYPES = ['day', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
++
++export const schedulePropertySchemas = {
++  name: {
++    type: 'string',
++    description: 'Unique schedule name. Budget templates refer to schedules by this name (#template schedule <name>).',
++  },
++  account: { type: 'string', description: 'Account ID the payment comes from or goes to (UUID).' },
++  payee: { type: 'string', description: 'Payee ID (UUID).' },
++  amount: {
++    description:
++      'Amount in integer cents: negative for a payment, positive for a deposit (e.g. -4550 = -45.50). ' +
++      'With amountOp "isbetween", an object {num1, num2}.',
++    oneOf: [
++      { type: 'number' },
++      {
++        type: 'object',
++        properties: { num1: { type: 'number' }, num2: { type: 'number' } },
++        required: ['num1', 'num2'],
++      },
++    ],
++  },
++  amountOp: {
++    type: 'string',
++    enum: AMOUNT_OPS,
++    description:
++      'How strictly the amount must match: "is", "isapprox" (±7.5%), or "isbetween". Default "isapprox" on create; ' +
++      'on update, pass it together with amount.',
++  },
++  date: {
++    description:
++      'A one-off date "YYYY-MM-DD", or a recurrence: {frequency: daily|weekly|monthly|yearly, interval (default 1), ' +
++      'start "YYYY-MM-DD", patterns (monthly: [{type, value}]), endMode: never|after_n_occurrences|on_date, endOccurrences, endDate, skipWeekend, ' +
++      'weekendSolveMode: before|after}.',
++    oneOf: [
++      { type: 'string', pattern: DATE_PATTERN.source },
++      {
++        type: 'object',
++        properties: {
++          frequency: { type: 'string', enum: FREQUENCIES },
++          interval: { type: 'number' },
++          start: { type: 'string', pattern: DATE_PATTERN.source },
++          endMode: { type: 'string', enum: END_MODES },
++          endOccurrences: { type: 'number' },
++          endDate: { type: 'string', pattern: DATE_PATTERN.source },
++          patterns: {
++            type: 'array',
++            description:
++              'Monthly only: which days of the month, instead of the start date\'s day. ' +
++              '{type: "day", value: 1..31 or -1 for the last day} or ' +
++              '{type: "MO".."SU", value: 1..5 for the nth weekday or -1 for the last}.',
++            items: {
++              type: 'object',
++              properties: {
++                type: { type: 'string', enum: PATTERN_TYPES },
++                value: { type: 'number' },
++              },
++              required: ['type', 'value'],
++            },
++          },
++          skipWeekend: { type: 'boolean' },
++          weekendSolveMode: { type: 'string', enum: ['before', 'after'] },
++        },
++        required: ['frequency', 'start'],
++      },
++    ],
++  },
++  posts_transaction: {
++    type: 'boolean',
++    description: 'Let Actual add the transaction automatically on its date. Default false.',
++  },
++};
++
++/**
++ * Validates a schedule's date: a YYYY-MM-DD string or a recurrence object.
++ *
++ * @returns An error message, or null when valid
++ */
++function dateError(date: unknown): string | null {
++  if (typeof date === 'string') {
++    return DATE_PATTERN.test(date) ? null : 'date must be YYYY-MM-DD';
++  }
++  if (!date || typeof date !== 'object') {
++    return 'date must be a YYYY-MM-DD string or a recurrence object';
++  }
++  const recur = date as Record<string, unknown>;
++  if (typeof recur.frequency !== 'string' || !FREQUENCIES.includes(recur.frequency)) {
++    return `date.frequency must be one of ${FREQUENCIES.join(', ')}`;
++  }
++  if (typeof recur.start !== 'string' || !DATE_PATTERN.test(recur.start)) {
++    return 'date.start must be YYYY-MM-DD';
++  }
++  if (recur.patterns !== undefined) {
++    if (!Array.isArray(recur.patterns)) {
++      return 'date.patterns must be an array of {type, value}';
++    }
++    for (const pattern of recur.patterns as Array<Record<string, unknown>>) {
++      if (
++        !pattern ||
++        typeof pattern.type !== 'string' ||
++        !PATTERN_TYPES.includes(pattern.type) ||
++        !Number.isInteger(pattern.value)
++      ) {
++        return `each date.patterns entry must be {type: ${PATTERN_TYPES.join('|')}, value: integer}`;
++      }
++    }
++  }
++  if (recur.endMode !== undefined && !END_MODES.includes(recur.endMode as string)) {
++    return `date.endMode must be one of ${END_MODES.join(', ')}`;
++  }
++  return null;
++}
++
++/**
++ * Validates an amount against its operator.
++ *
++ * @returns An error message, or null when valid
++ */
++function amountError(amount: unknown, amountOp: unknown): string | null {
++  if (amountOp === 'isbetween') {
++    const range = amount as { num1?: unknown; num2?: unknown } | null;
++    return range && Number.isInteger(range.num1) && Number.isInteger(range.num2)
++      ? null
++      : 'with amountOp "isbetween", amount must be {num1, num2} in integer cents';
++  }
++  return Number.isInteger(amount) ? null : 'amount must be an integer number of cents';
++}
++
++/**
++ * Picks the schedule fields present in the tool arguments and validates them.
++ *
++ * @param args - Raw tool arguments
++ * @returns The validated fields, or an error message
++ */
++export function parseScheduleFields(
++  args: Record<string, unknown>
++): { fields: Partial<APIScheduleEntity> } | { error: string } {
++  const fields: Partial<APIScheduleEntity> = {};
++
++  if (args.name !== undefined) {
++    if (typeof args.name !== 'string' || args.name.trim() === '') {
++      return { error: 'name must be a non-empty string' };
++    }
++    fields.name = args.name.trim();
++  }
++  for (const key of ['account', 'payee'] as const) {
++    if (args[key] !== undefined) {
++      if (typeof args[key] !== 'string' || args[key] === '') {
++        return { error: `${key} must be an ID string` };
++      }
++      fields[key] = args[key] as string;
++    }
++  }
++  if (args.amountOp !== undefined) {
++    if (!AMOUNT_OPS.includes(args.amountOp as string)) {
++      return { error: `amountOp must be one of ${AMOUNT_OPS.join(', ')}` };
++    }
++    fields.amountOp = args.amountOp as APIScheduleEntity['amountOp'];
++  }
++  if (args.amount !== undefined) {
++    const problem = amountError(args.amount, args.amountOp);
++    if (problem) {
++      return { error: problem };
++    }
++    fields.amount = args.amount as APIScheduleEntity['amount'];
++  }
++  if (args.date !== undefined) {
++    const problem = dateError(args.date);
++    if (problem) {
++      return { error: problem };
++    }
++    fields.date = args.date as APIScheduleEntity['date'];
++  }
++  if (args.posts_transaction !== undefined) {
++    if (typeof args.posts_transaction !== 'boolean') {
++      return { error: 'posts_transaction must be a boolean' };
++    }
++    fields.posts_transaction = args.posts_transaction;
++  }
++
++  return { fields };
++}
+diff --git a/src/tools/schedules/update-schedule/index.ts b/src/tools/schedules/update-schedule/index.ts
+new file mode 100644
+index 0000000..d4a3d20
+--- /dev/null
++++ b/src/tools/schedules/update-schedule/index.ts
+@@ -0,0 +1,78 @@
++// ----------------------------
++// UPDATE SCHEDULE TOOL
++// ----------------------------
++
++import { setScheduleCompleted, updateSchedule } from '../../../actual-automation-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++import { parseScheduleFields, schedulePropertySchemas } from '../schedule-input.js';
++
++export const schema = {
++  name: 'update-schedule',
++  description:
++    'Update a schedule: rename it, change its payee, account, amount or recurrence, or mark it completed ' +
++    '(to change the amount, send amount and amountOp together) ' +
++    '(prefer completing a finished schedule over deleting it, so its history stays linked).',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      id: { type: 'string', description: 'Schedule ID (UUID).' },
++      ...schedulePropertySchemas,
++      completed: {
++        type: 'boolean',
++        description: 'true marks the schedule completed (stops it); false makes it active again.',
++      },
++      resetNextDate: {
++        type: 'boolean',
++        description: 'With a field change: recalculate the next date from the (new) recurrence. Default false.',
++      },
++    },
++    required: ['id'],
++    additionalProperties: false,
++  },
++};
++
++/**
++ * Applies the given field changes and/or completion state to a schedule.
++ *
++ * @param args - `id` plus any schedule fields, `completed` and `resetNextDate`
++ * @returns A success message, or an error response
++ */
++export async function handler(
++  args: Record<string, unknown>
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    if (!args.id || typeof args.id !== 'string') {
++      return errorFromCatch('id is required and must be a string');
++    }
++    if (args.completed !== undefined && typeof args.completed !== 'boolean') {
++      return errorFromCatch('completed must be a boolean');
++    }
++    const parsed = parseScheduleFields(args);
++    if ('error' in parsed) {
++      return errorFromCatch(parsed.error);
++    }
++    // Reason: Actual validates amount against the schedule's operator only when the rule
++    // runs, so a lone scalar amount on an "isbetween" schedule (or the reverse) is stored broken.
++    if ((args.amount === undefined) !== (args.amountOp === undefined)) {
++      return errorFromCatch('Pass amount and amountOp together');
++    }
++    const hasFields = Object.keys(parsed.fields).length > 0;
++    if (args.resetNextDate === true && !hasFields) {
++      return errorFromCatch('resetNextDate needs a field change (e.g. date); on its own Actual changes nothing');
++    }
++    if (!hasFields && args.completed === undefined) {
++      return errorFromCatch('Nothing to update: pass at least one field or completed');
++    }
++
++    if (hasFields) {
++      await updateSchedule(args.id, parsed.fields, args.resetNextDate === true);
++    }
++    if (typeof args.completed === 'boolean') {
++      await setScheduleCompleted(args.id, args.completed);
++    }
++
++    return successWithJson(`Updated schedule ${args.id}`);
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
