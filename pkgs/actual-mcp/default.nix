@@ -38,12 +38,16 @@ buildNpmPackage (finalAttrs: {
     # matches the 26.12 client's, and runBankSync now returns a result. Types
     # only; runtime behaviour is the 26.12 client's either way.
     ./api-26.12-types.patch
-    # get/create/update/delete-schedule: the schedule part of upstream PR #281
-    # (https://github.com/s-stefanov/actual-mcp/pull/281), without its notes,
-    # budget-template, preference and reconcile tools, plus RecurConfig
-    # `patterns` (e.g. the 1st and 15th, or the last day of the month), which
-    # that PR's schema leaves out. Drop it once a release ships schedule tools.
-    ./schedule-tools.patch
+    # Schedule, note and budget-template tools from upstream PR #281
+    # (https://github.com/s-stefanov/actual-mcp/pull/281), without its
+    # preference and reconcile tools. Local changes on top:
+    #  - RecurConfig `patterns` (e.g. the 1st and 15th, or the last day of the
+    #    month), which that PR's schedule schema leaves out;
+    #  - template warnings (e.g. insufficient funds) reported as `warnings`
+    #    rather than as errors on a successful apply;
+    #  - apply-budget-templates reports per-category before/after amounts.
+    # Drop it once a release ships these tools.
+    ./automation-tools.patch
   ];
 
   npmDepsHash = "sha256-I6+NsZWcLtpne7WyvbQcxxmR0jh9EV+bZ9v28zItBQE=";

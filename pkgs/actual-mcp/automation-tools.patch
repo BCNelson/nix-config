@@ -1,22 +1,33 @@
 diff --git a/src/actual-automation-api.ts b/src/actual-automation-api.ts
 new file mode 100644
-index 0000000..fa6736b
+index 0000000..1f704a3
 --- /dev/null
 +++ b/src/actual-automation-api.ts
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,125 @@
 +// ----------------------------
-+// ACTUAL API: SCHEDULES
++// ACTUAL API: SCHEDULES, NOTES, BUDGET TEMPLATES
 +// ----------------------------
 +// Reason: kept apart from actual-api.ts so neither file grows past the 500-line limit.
-+// (nix-config: the schedule subset of upstream PR #281; its notes, budget-template,
-+// preference and reconcile parts are left out.)
++// (nix-config: the schedule, note and budget-template parts of upstream PR #281;
++// its preference and reconcile parts are left out.)
 +
 +import * as api from '@actual-app/api';
 +import type { APIScheduleEntity } from '@actual-app/core/server/api-models';
 +import type { Handlers } from '@actual-app/core/types/handlers';
++import type { NoteEntity } from '@actual-app/core/types/models';
 +import { getActualConnection } from './integrations/actual/connection.js';
 +
 +export type { APIScheduleEntity };
++
++/** Result Actual returns after checking or applying budget templates. */
++export interface TemplateNotification {
++  type?: 'message' | 'error' | 'warning';
++  pre?: string;
++  title?: string;
++  message: unknown;
++  sticky?: boolean;
++  count?: number;
++}
 +
 +/**
 + * Invokes an Actual server handler through the initialized connection handle.
@@ -66,11 +77,250 @@ index 0000000..fa6736b
 +export function deleteSchedule(id: string): Promise<void> {
 +  return getActualConnection().run(() => api.deleteSchedule(id));
 +}
++
++/**
++ * Returns every saved note.
++ */
++export function getAllNotes(): Promise<NoteEntity[]> {
++  return getActualConnection().run(async (actualLib) => {
++    const result = (await api.aqlQuery(actualLib.q('notes').select('*'))) as { data: NoteEntity[] };
++    return result.data ?? [];
++  });
++}
++
++/**
++ * Returns one note by its note ID, or null when none is saved.
++ */
++export function getNote(id: string): Promise<NoteEntity | null> {
++  return getActualConnection().run(() => api.getNote(id));
++}
++
++/**
++ * Saves a note under a note ID, replacing any existing text.
++ */
++export function updateNote(id: string, note: string): Promise<void> {
++  return getActualConnection().run(() => api.updateNote(id, note));
++}
++
++/**
++ * Parses every category's `#template` lines and reports any that are invalid.
++ */
++export async function checkBudgetTemplates(): Promise<TemplateNotification> {
++  return (await send('budget/check-templates')) as TemplateNotification;
++}
++
++/**
++ * Applies budget templates for a month.
++ *
++ * @param month - Month in YYYY-MM format
++ * @param options.categoryIds - Only these categories (always overwrites their budgeted amount)
++ * @param options.overwrite - Without categoryIds: also replace amounts that are already budgeted
++ */
++export async function applyBudgetTemplates(
++  month: string,
++  options: { categoryIds?: string[]; overwrite?: boolean } = {}
++): Promise<TemplateNotification> {
++  if (options.categoryIds && options.categoryIds.length > 0) {
++    return (await send('budget/apply-multiple-templates', {
++      month,
++      categoryIds: options.categoryIds,
++    })) as TemplateNotification;
++  }
++  const handler = options.overwrite ? 'budget/overwrite-goal-template' : 'budget/apply-goal-template';
++  return (await send(handler, { month })) as TemplateNotification;
++}
+diff --git a/src/tools/budget-templates/apply-budget-templates/index.ts b/src/tools/budget-templates/apply-budget-templates/index.ts
+new file mode 100644
+index 0000000..3225229
+--- /dev/null
++++ b/src/tools/budget-templates/apply-budget-templates/index.ts
+@@ -0,0 +1,94 @@
++// ----------------------------
++// APPLY BUDGET TEMPLATES TOOL
++// ----------------------------
++
++import { applyBudgetTemplates } from '../../../actual-automation-api.js';
++import { getBudgetMonth } from '../../../actual-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++import { toTemplateResult } from '../template-result.js';
++
++export const schema = {
++  name: 'apply-budget-templates',
++  description:
++    'Fill a month\'s budget from the "#template" lines in category notes, like the UI\'s "Apply budget template". ' +
++    'By default only categories with nothing budgeted yet are filled; overwrite replaces existing amounts; ' +
++    'categoryIds limits it to those categories (and always overwrites them). ' +
++    'Returns {ok, status, errors, warnings, applied, changes: [{id, name, before, after}]} (amounts in cents).',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      month: { type: 'string', pattern: '^\\d{4}-\\d{2}$', description: 'Month in YYYY-MM format.' },
++      overwrite: { type: 'boolean', description: 'Replace amounts that are already budgeted. Default false.' },
++      categoryIds: {
++        type: 'array',
++        items: { type: 'string' },
++        description: 'Only apply the templates of these categories.',
++      },
++    },
++    required: ['month'],
++    additionalProperties: false,
++  },
++};
++
++/**
++ * Reads each category's budgeted amount for a month.
++ *
++ * Reason: Actual's apply handlers only return how many categories they touched, so
++ * the per-category result comes from comparing the month before and after.
++ * (nix-config addition; not in upstream PR #281.)
++ */
++async function budgetedByCategory(month: string): Promise<Map<string, { name: string; budgeted: number }>> {
++  const data = (await getBudgetMonth(month)) as unknown as {
++    categoryGroups?: Array<{ categories?: Array<{ id: string; name: string; budgeted?: number }> }>;
++  };
++  const amounts = new Map<string, { name: string; budgeted: number }>();
++  for (const group of data.categoryGroups ?? []) {
++    for (const category of group.categories ?? []) {
++      amounts.set(category.id, { name: category.name, budgeted: category.budgeted ?? 0 });
++    }
++  }
++  return amounts;
++}
++
++/**
++ * Applies budget templates for a month.
++ *
++ * @param args - `month`, optional `overwrite` and `categoryIds`
++ * @returns { ok, status, errors, warnings, applied, changes }: changes lists each category whose
++ *   budgeted amount moved, in cents; or an error response
++ */
++export async function handler(
++  args: Record<string, unknown>
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    if (typeof args.month !== 'string' || !/^\d{4}-\d{2}$/.test(args.month)) {
++      return errorFromCatch('month is required in YYYY-MM format');
++    }
++    if (args.overwrite !== undefined && typeof args.overwrite !== 'boolean') {
++      return errorFromCatch('overwrite must be a boolean');
++    }
++    if (
++      args.categoryIds !== undefined &&
++      (!Array.isArray(args.categoryIds) ||
++        args.categoryIds.length === 0 ||
++        !args.categoryIds.every((id) => typeof id === 'string' && id))
++    ) {
++      return errorFromCatch('categoryIds must be a non-empty array of category IDs (omit it for every category)');
++    }
++
++    const before = await budgetedByCategory(args.month);
++    const result = await applyBudgetTemplates(args.month, {
++      overwrite: args.overwrite === true,
++      categoryIds: args.categoryIds as string[] | undefined,
++    });
++    const after = await budgetedByCategory(args.month);
++
++    const changes = [...after]
++      .filter(([id, { budgeted }]) => (before.get(id)?.budgeted ?? 0) !== budgeted)
++      .map(([id, { name, budgeted }]) => ({ id, name, before: before.get(id)?.budgeted ?? 0, after: budgeted }));
++
++    return successWithJson({ ...toTemplateResult(result), changes });
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
+diff --git a/src/tools/budget-templates/check-budget-templates/index.ts b/src/tools/budget-templates/check-budget-templates/index.ts
+new file mode 100644
+index 0000000..9c7e8e5
+--- /dev/null
++++ b/src/tools/budget-templates/check-budget-templates/index.ts
+@@ -0,0 +1,33 @@
++// ----------------------------
++// CHECK BUDGET TEMPLATES TOOL
++// ----------------------------
++
++import { checkBudgetTemplates } from '../../../actual-automation-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++import { toTemplateResult } from '../template-result.js';
++
++export const schema = {
++  name: 'check-budget-templates',
++  description:
++    'Check every "#template" line in category notes and report the invalid ones, ' +
++    'including templates that name a schedule that does not exist. Changes nothing. Returns {ok, status, errors}.',
++  inputSchema: {
++    type: 'object',
++    description: 'This tool does not accept any arguments.',
++    properties: {},
++    additionalProperties: false,
++  },
++};
++
++/**
++ * Runs Actual's template check.
++ *
++ * @returns { ok, status, errors }: ok is true when every template is valid; or an error response
++ */
++export async function handler(): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    return successWithJson(toTemplateResult(await checkBudgetTemplates()));
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
+diff --git a/src/tools/budget-templates/template-result.ts b/src/tools/budget-templates/template-result.ts
+new file mode 100644
+index 0000000..69600b7
+--- /dev/null
++++ b/src/tools/budget-templates/template-result.ts
+@@ -0,0 +1,42 @@
++// ----------------------------
++// TEMPLATE RESULT: turns Actual's template notification into a plain answer
++// ----------------------------
++
++import type { TemplateNotification } from '../../actual-automation-api.js';
++
++export interface TemplateResult {
++  /** True when every template parsed (check) or the month was filled without errors (apply). */
++  ok: boolean;
++  /** Actual's status code, e.g. templates-check-passed, templates-applied, templates-up-to-date, template-errors. */
++  status: string;
++  /** One entry per invalid template line, as "<category>: <problem>". */
++  errors: string[];
++  /** Problems that did not stop the templates from applying (e.g. not enough funds). */
++  warnings: string[];
++  /** How many categories were budgeted (apply only). */
++  applied?: number;
++}
++
++const OK_STATUSES = new Set(['templates-check-passed', 'templates-applied', 'templates-up-to-date']);
++
++/**
++ * Converts Actual's notification into a result an agent can act on.
++ *
++ * @param notification - What budget/check-templates or an apply handler returned
++ * @returns ok flag, status code, the list of template errors and, for apply, the count
++ */
++export function toTemplateResult(notification: TemplateNotification): TemplateResult {
++  const status = typeof notification.message === 'string' ? notification.message : 'unknown';
++  const lines = notification.pre ? notification.pre.split('\n\n').filter((line) => line.trim() !== '') : [];
++  // Reason: Actual reports warnings (e.g. insufficient funds) in `pre` too, on a
++  // successful apply with type "warning"; only a template-errors result means failure.
++  // (nix-config: upstream PR #281 counted those warnings as errors.)
++  const isWarning = notification.type === 'warning' && status !== 'template-errors';
++  const errors = isWarning ? [] : lines;
++  const warnings = isWarning ? lines : [];
++  const result: TemplateResult = { ok: OK_STATUSES.has(status) && errors.length === 0, status, errors, warnings };
++  if (status === 'templates-applied' || status === 'templates-up-to-date') {
++    result.applied = notification.count ?? 0;
++  }
++  return result;
++}
 diff --git a/src/tools/index.ts b/src/tools/index.ts
-index d0295df..6ac44ff 100644
+index d0295df..0fc5459 100644
 --- a/src/tools/index.ts
 +++ b/src/tools/index.ts
-@@ -55,6 +55,10 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
+@@ -55,6 +55,14 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
  import * as createTransaction from './create-transaction/index.js';
  import * as importTransactions from './import-transactions/index.js';
  import * as runBankSync from './run-bank-sync/index.js';
@@ -78,27 +328,234 @@ index d0295df..6ac44ff 100644
 +import * as createSchedule from './schedules/create-schedule/index.js';
 +import * as updateSchedule from './schedules/update-schedule/index.js';
 +import * as deleteSchedule from './schedules/delete-schedule/index.js';
++import * as getNotes from './notes/get-notes/index.js';
++import * as updateNote from './notes/update-note/index.js';
++import * as checkBudgetTemplates from './budget-templates/check-budget-templates/index.js';
++import * as applyBudgetTemplates from './budget-templates/apply-budget-templates/index.js';
  
  const readTools = [
    getTransactions,
-@@ -74,6 +78,7 @@ const readTools = [
+@@ -74,6 +82,9 @@ const readTools = [
    getDashboards,
    getBudgetMonths,
    getBudgetMonth,
 +  getSchedules,
++  getNotes,
++  checkBudgetTemplates,
  ];
  
  const writeTools = [
-@@ -109,6 +114,9 @@ const writeTools = [
+@@ -109,6 +120,11 @@ const writeTools = [
    setBudgetCarryover,
    holdBudgetForNextMonth,
    resetBudgetHold,
 +  createSchedule,
 +  updateSchedule,
 +  deleteSchedule,
++  updateNote,
++  applyBudgetTemplates,
  ];
  
  export const setupTools = (server: Server, enableWrite: boolean): void => {
+diff --git a/src/tools/notes/get-notes/index.ts b/src/tools/notes/get-notes/index.ts
+new file mode 100644
+index 0000000..856803f
+--- /dev/null
++++ b/src/tools/notes/get-notes/index.ts
+@@ -0,0 +1,76 @@
++// ----------------------------
++// GET NOTES TOOL
++// ----------------------------
++
++import { getAllNotes, getNote } from '../../../actual-automation-api.js';
++import { getAccounts, getCategoryGroups } from '../../../actual-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++import { NOTE_TARGETS, noteIdFor, parseNoteId } from '../note-id.js';
++import type { NoteTarget } from '../note-id.js';
++
++export const schema = {
++  name: 'get-notes',
++  description:
++    'Read notes on accounts, categories, category groups and budget months. Category notes hold ' +
++    'budget templates (#template lines). Pass target and id for one note, or nothing to list every non-empty note.',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      target: { type: 'string', enum: NOTE_TARGETS, description: 'Kind of object the note belongs to.' },
++      id: { type: 'string', description: 'The object ID, or YYYY-MM for a budget month.' },
++    },
++    additionalProperties: false,
++  },
++};
++
++/**
++ * Builds a lookup from object ID to display name for accounts, categories and groups.
++ */
++async function loadNames(): Promise<{ names: Map<string, string>; groupIds: Set<string> }> {
++  const [accounts, groups] = await Promise.all([getAccounts(), getCategoryGroups()]);
++  const names = new Map<string, string>();
++  const groupIds = new Set(groups.map((g) => g.id));
++  accounts.forEach((a) => names.set(a.id, a.name));
++  groups.forEach((g) => {
++    names.set(g.id, g.name);
++    (g.categories ?? []).forEach((c) => names.set(c.id, c.name));
++  });
++  return { names, groupIds };
++}
++
++/**
++ * Returns one note, or every non-empty note with the name of the object it belongs to.
++ *
++ * @param args - Optional `target` and `id`
++ * @returns Notes as JSON, or an error response
++ */
++export async function handler(
++  args: Record<string, unknown> = {}
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    if (args.target !== undefined || args.id !== undefined) {
++      if (!NOTE_TARGETS.includes(args.target as NoteTarget) || typeof args.id !== 'string' || !args.id) {
++        return errorFromCatch(`Pass both target (${NOTE_TARGETS.join(', ')}) and id`);
++      }
++      const noteId = noteIdFor(args.target as NoteTarget, args.id);
++      const note = await getNote(noteId);
++      return successWithJson({ target: args.target, id: args.id, note: note?.note ?? null });
++    }
++
++    const [notes, { names, groupIds }] = await Promise.all([getAllNotes(), loadNames()]);
++    const result = notes
++      .filter((n) => n.note && n.note.trim() !== '')
++      .flatMap((n) => {
++        const parsed = parseNoteId(n.id, groupIds);
++        if (!parsed) {
++          return [];
++        }
++        const { target, id } = parsed;
++        return [{ target, id, name: names.get(id) ?? (target === 'budget-month' ? id : null), note: n.note }];
++      });
++
++    return successWithJson(result);
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
+diff --git a/src/tools/notes/note-id.ts b/src/tools/notes/note-id.ts
+new file mode 100644
+index 0000000..b4152b5
+--- /dev/null
++++ b/src/tools/notes/note-id.ts
+@@ -0,0 +1,48 @@
++// ----------------------------
++// NOTE IDS: how Actual keys the notes it shows for each kind of object
++// ----------------------------
++
++export const NOTE_TARGETS = ['account', 'category', 'category-group', 'budget-month'] as const;
++export type NoteTarget = (typeof NOTE_TARGETS)[number];
++
++/**
++ * Builds the note ID the Actual UI reads for an object.
++ *
++ * Reason: account notes are stored under `account-<id>`; a note saved under the bare
++ * account ID is never shown in the app.
++ *
++ * @param target - Kind of object the note belongs to
++ * @param id - The object's ID, or YYYY-MM for a budget month
++ * @returns The note ID
++ */
++export function noteIdFor(target: NoteTarget, id: string): string {
++  switch (target) {
++    case 'account':
++      return `account-${id}`;
++    case 'budget-month':
++      return `budget-${id}`;
++    case 'category':
++    case 'category-group':
++      return id;
++  }
++}
++
++/**
++ * Splits a stored note ID back into its target kind and object ID.
++ *
++ * @param noteId - A stored note ID
++ * @param categoryGroupIds - IDs of category groups, to tell them apart from categories
++ * @returns The target kind and object ID, or null for notes the Actual UI does not show
++ */
++export function parseNoteId(noteId: string, categoryGroupIds: Set<string>): { target: NoteTarget; id: string } | null {
++  if (noteId.startsWith('account-')) {
++    return { target: 'account', id: noteId.slice('account-'.length) };
++  }
++  if (noteId.startsWith('schedule-')) {
++    return null;
++  }
++  if (/^budget-\d{4}-\d{2}$/.test(noteId)) {
++    return { target: 'budget-month', id: noteId.slice('budget-'.length) };
++  }
++  return { target: categoryGroupIds.has(noteId) ? 'category-group' : 'category', id: noteId };
++}
+diff --git a/src/tools/notes/update-note/index.ts b/src/tools/notes/update-note/index.ts
+new file mode 100644
+index 0000000..0e1589b
+--- /dev/null
++++ b/src/tools/notes/update-note/index.ts
+@@ -0,0 +1,57 @@
++// ----------------------------
++// UPDATE NOTE TOOL
++// ----------------------------
++
++import { updateNote } from '../../../actual-automation-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++import { NOTE_TARGETS, noteIdFor } from '../note-id.js';
++import type { NoteTarget } from '../note-id.js';
++
++export const schema = {
++  name: 'update-note',
++  description:
++    'Write the note on an account, category, category group or budget month, replacing its text. ' +
++    'Budget templates live in category notes as "#template ..." lines; run check-budget-templates after editing them. ' +
++    'An empty string clears the note.',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      target: { type: 'string', enum: NOTE_TARGETS, description: 'Kind of object the note belongs to.' },
++      id: { type: 'string', description: 'The object ID, or YYYY-MM for a budget month.' },
++      note: { type: 'string', description: 'The full note text (Markdown).' },
++    },
++    required: ['target', 'id', 'note'],
++    additionalProperties: false,
++  },
++};
++
++/**
++ * Saves a note under the ID the Actual UI reads for the target.
++ *
++ * @param args - `target`, `id` and `note`
++ * @returns A success message, or an error response
++ */
++export async function handler(
++  args: Record<string, unknown>
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    if (!NOTE_TARGETS.includes(args.target as NoteTarget)) {
++      return errorFromCatch(`target must be one of ${NOTE_TARGETS.join(', ')}`);
++    }
++    if (typeof args.id !== 'string' || !args.id) {
++      return errorFromCatch('id is required and must be a string');
++    }
++    if (args.target === 'budget-month' && !/^\d{4}-\d{2}$/.test(args.id)) {
++      return errorFromCatch('For a budget month, id must be YYYY-MM');
++    }
++    if (typeof args.note !== 'string') {
++      return errorFromCatch('note is required and must be a string');
++    }
++
++    await updateNote(noteIdFor(args.target as NoteTarget, args.id), args.note);
++
++    return successWithJson(`Saved the note on ${args.target} ${args.id}`);
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
 diff --git a/src/tools/schedules/create-schedule/index.ts b/src/tools/schedules/create-schedule/index.ts
 new file mode 100644
 index 0000000..811fdb7
