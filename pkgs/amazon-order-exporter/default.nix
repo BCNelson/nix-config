@@ -16,11 +16,11 @@
 }:
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "amazon-order-exporter";
-  version = "1.5.1";
+  version = "1.5.4";
 
   src = fetchurl {
     url = "https://git.bcnelson.dev/bcnelson/AmazonExporter/releases/download/v${finalAttrs.version}/amazon-order-exporter-${finalAttrs.version}.xpi";
-    hash = "sha256-BOuK1y3yyITWSbkRfiNAwVr+DXmzhCPd7Cd8KnvNRg4=";
+    hash = "sha256-TJvle8fj0goHIRXXgk72XlpZCE6MPfZp0b/4LL5s9Kc=";
   };
 
   dontUnpack = true;
