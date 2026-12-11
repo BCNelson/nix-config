@@ -19,6 +19,7 @@
       ../_mixins/roles/nfs.nix
       ../_mixins/roles/workstation.nix
       ../_mixins/roles/forgejo-agent-token.nix
+      ../_mixins/roles/actual-mcp-api-key.nix
       ./ollama.nix
       ./goose-desktop.nix
       ./herdr-web-ui.nix

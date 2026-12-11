@@ -1,0 +1,30 @@
+--- a/src/actual-api.ts	2026-12-10 16:31:27.340584483 -0700
++++ b/src/actual-api.ts	2026-12-10 16:31:27.353454778 -0700
+@@ -127,14 +127,14 @@
+  * Creates a transaction rule and returns the resulting entity.
+  */
+ export function createRule(args: Record<string, unknown>): Promise<RuleEntity> {
+-  return getActualConnection().run(() => api.createRule(args as unknown as Omit<RuleEntity, 'id'>));
++  return getActualConnection().run(() => api.createRule(args as unknown as Parameters<typeof api.createRule>[0]));
+ }
+ 
+ /**
+  * Updates an existing transaction rule.
+  */
+ export function updateRule(args: Record<string, unknown>): Promise<RuleEntity> {
+-  return getActualConnection().run(() => api.updateRule(args as unknown as RuleEntity));
++  return getActualConnection().run(() => api.updateRule(args as unknown as Parameters<typeof api.updateRule>[0]));
+ }
+ 
+ /**
+@@ -224,7 +224,9 @@
+  * Runs bank synchronization for one account or all linked accounts.
+  */
+ export function runBankSync(accountId?: string): Promise<void> {
+-  return getActualConnection().run(() => api.runBankSync(accountId ? { accountId } : undefined));
++  return getActualConnection().run(async () => {
++    await api.runBankSync(accountId ? { accountId } : undefined);
++  });
+ }
+ 
+ /**

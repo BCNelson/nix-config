@@ -1,0 +1,57 @@
+{
+  lib,
+  buildNpmPackage,
+  fetchFromGitHub,
+  fetchpatch,
+  nodejs_24,
+  python3,
+}:
+# MCP server for Actual Budget (s-stefanov/actual-mcp), consumed by
+# home-manager/bcnelson/_mixins/mcp/actual.nix.
+#
+# Built here rather than run with `npx` because the published release pins
+# @actual-app/api to exactly 26.10.0 while romeo runs actual-server 26.12.0
+# (overlays/bumps/actual-server.nix). The API client is a full copy of Actual's
+# core and refuses a budget carrying migrations it doesn't know: 26.12 added
+# dashboard_page_sort_order, and the web app applies it on first open. The
+# patch is upstream's own Renovate PR moving the client to 26.12.0; drop it
+# once a release includes it (https://github.com/s-stefanov/actual-mcp/pull/272).
+buildNpmPackage (finalAttrs: {
+  pname = "actual-mcp";
+  version = "1.15.1";
+
+  src = fetchFromGitHub {
+    owner = "s-stefanov";
+    repo = "actual-mcp";
+    tag = "v${finalAttrs.version}";
+    hash = "sha256-XaeTujmniebaFK0Xm5jnBLSVvBFDBzBYZnJ88KRou1Y=";
+  };
+
+  patches = [
+    (fetchpatch {
+      name = "actual-api-26.12.0.patch";
+      url = "https://github.com/s-stefanov/actual-mcp/commit/1fdbd1ecaaac8878cb00c3c3699465884c4abf81.patch";
+      hash = "sha256-ipFz09r+gMyRjNILXZhPVAPEtcA/7r/E2HYcEKkK5ZI=";
+    })
+    # The bump above doesn't type-check (that PR's CI is red): the source still
+    # types rules with @actual-app/core 26.10's RuleEntity, which no longer
+    # matches the 26.12 client's, and runBankSync now returns a result. Types
+    # only; runtime behaviour is the 26.12 client's either way.
+    ./api-26.12-types.patch
+  ];
+
+  npmDepsHash = "sha256-I6+NsZWcLtpne7WyvbQcxxmR0jh9EV+bZ9v28zItBQE=";
+
+  nodejs = nodejs_24;
+
+  # better-sqlite3 (pulled in by @actual-app/api) compiles a native addon.
+  nativeBuildInputs = [ python3 ];
+
+  meta = {
+    description = "MCP server for Actual Budget";
+    homepage = "https://github.com/s-stefanov/actual-mcp";
+    license = lib.licenses.mit;
+    mainProgram = "actual-mcp";
+    platforms = lib.platforms.linux;
+  };
+})
