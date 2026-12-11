@@ -1,9 +1,9 @@
 diff --git a/src/actual-automation-api.ts b/src/actual-automation-api.ts
 new file mode 100644
-index 0000000..1f704a3
+index 0000000..113dd41
 --- /dev/null
 +++ b/src/actual-automation-api.ts
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,139 @@
 +// ----------------------------
 +// ACTUAL API: SCHEDULES, NOTES, BUDGET TEMPLATES
 +// ----------------------------
@@ -27,6 +27,9 @@ index 0000000..1f704a3
 +  message: unknown;
 +  sticky?: boolean;
 +  count?: number;
++  /** Cleanup only: categories that gave money back / received it. */
++  sourceCount?: number;
++  sinkCount?: number;
 +}
 +
 +/**
@@ -129,18 +132,101 @@ index 0000000..1f704a3
 +  const handler = options.overwrite ? 'budget/overwrite-goal-template' : 'budget/apply-goal-template';
 +  return (await send(handler, { month })) as TemplateNotification;
 +}
++
++/**
++ * Runs the end-of-month cleanup (#cleanup lines in category notes) for a month.
++ *
++ * (nix-config addition; not in upstream PR #281.)
++ *
++ * @param month - Month in YYYY-MM format
++ */
++export async function applyBudgetCleanup(month: string): Promise<TemplateNotification> {
++  return (await send('budget/cleanup-goal-template', { month })) as TemplateNotification;
++}
+diff --git a/src/tools/budget-templates/apply-budget-cleanup/index.ts b/src/tools/budget-templates/apply-budget-cleanup/index.ts
+new file mode 100644
+index 0000000..4c39b52
+--- /dev/null
++++ b/src/tools/budget-templates/apply-budget-cleanup/index.ts
+@@ -0,0 +1,66 @@
++// ----------------------------
++// APPLY BUDGET CLEANUP TOOL
++// ----------------------------
++// (nix-config addition; not in upstream PR #281.)
++
++import { applyBudgetCleanup } from '../../../actual-automation-api.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++import { budgetChanges, budgetedByCategory } from '../budget-diff.js';
++import { toTemplateResult } from '../template-result.js';
++
++export const schema = {
++  name: 'apply-budget-cleanup',
++  description:
++    'Run the end-of-month cleanup for a month from the "#cleanup" lines in category notes, like the UI\'s ' +
++    '"End of month cleanup": it re-reads the notes, returns leftover money from source categories, covers ' +
++    'overspending, and spreads what is left to budget over sink categories by weight. Note syntax, one per line: ' +
++    '"#cleanup source" (give this category\'s leftover back), "#cleanup sink" or "#cleanup sink <weight>" ' +
++    '(take a share of what is left, default weight 1), and with a named cleanup pool (not a category group): ' +
++    '"#cleanup <pool> source", "#cleanup <pool> sink [weight]", and "#cleanup <pool>" (cover this category\'s ' +
++    'overspending from that pool). Lines Actual cannot parse are skipped silently, so check the changes. ' +
++    'Returns {ok, status, errors, warnings, sources, sinks, changes: [{id, name, before, after}]} (amounts in cents).',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      month: { type: 'string', pattern: '^\\d{4}-\\d{2}$', description: 'Month in YYYY-MM format.' },
++    },
++    required: ['month'],
++    additionalProperties: false,
++  },
++};
++
++const CLEANUP_OK = new Set(['cleanup-applied', 'cleanup-up-to-date']);
++
++/**
++ * Runs the end-of-month cleanup for a month.
++ *
++ * @param args - `month`
++ * @returns The outcome and each category whose budgeted amount moved; or an error response
++ */
++export async function handler(
++  args: Record<string, unknown>
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    if (typeof args.month !== 'string' || !/^\d{4}-\d{2}$/.test(args.month)) {
++      return errorFromCatch('month is required in YYYY-MM format');
++    }
++
++    const before = await budgetedByCategory(args.month);
++    const result = await applyBudgetCleanup(args.month);
++    const after = await budgetedByCategory(args.month);
++
++    // Reason: cleanup reports problems in `pre`, as errors (type "error") or as
++    // warnings such as "no funds available" (type "warning"); toTemplateResult
++    // already splits them that way. Its ok flag only knows template statuses.
++    const base = toTemplateResult(result);
++    return successWithJson({
++      ...base,
++      ok: CLEANUP_OK.has(base.status) && base.errors.length === 0,
++      sources: result.sourceCount ?? 0,
++      sinks: result.sinkCount ?? 0,
++      changes: budgetChanges(before, after),
++    });
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
 diff --git a/src/tools/budget-templates/apply-budget-templates/index.ts b/src/tools/budget-templates/apply-budget-templates/index.ts
 new file mode 100644
-index 0000000..3225229
+index 0000000..3193e87
 --- /dev/null
 +++ b/src/tools/budget-templates/apply-budget-templates/index.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,70 @@
 +// ----------------------------
 +// APPLY BUDGET TEMPLATES TOOL
 +// ----------------------------
 +
 +import { applyBudgetTemplates } from '../../../actual-automation-api.js';
-+import { getBudgetMonth } from '../../../actual-api.js';
++import { budgetChanges, budgetedByCategory } from '../budget-diff.js';
 +import { successWithJson, errorFromCatch } from '../../../utils/response.js';
 +import { toTemplateResult } from '../template-result.js';
 +
@@ -166,26 +252,6 @@ index 0000000..3225229
 +    additionalProperties: false,
 +  },
 +};
-+
-+/**
-+ * Reads each category's budgeted amount for a month.
-+ *
-+ * Reason: Actual's apply handlers only return how many categories they touched, so
-+ * the per-category result comes from comparing the month before and after.
-+ * (nix-config addition; not in upstream PR #281.)
-+ */
-+async function budgetedByCategory(month: string): Promise<Map<string, { name: string; budgeted: number }>> {
-+  const data = (await getBudgetMonth(month)) as unknown as {
-+    categoryGroups?: Array<{ categories?: Array<{ id: string; name: string; budgeted?: number }> }>;
-+  };
-+  const amounts = new Map<string, { name: string; budgeted: number }>();
-+  for (const group of data.categoryGroups ?? []) {
-+    for (const category of group.categories ?? []) {
-+      amounts.set(category.id, { name: category.name, budgeted: category.budgeted ?? 0 });
-+    }
-+  }
-+  return amounts;
-+}
 +
 +/**
 + * Applies budget templates for a month.
@@ -220,14 +286,61 @@ index 0000000..3225229
 +    });
 +    const after = await budgetedByCategory(args.month);
 +
-+    const changes = [...after]
-+      .filter(([id, { budgeted }]) => (before.get(id)?.budgeted ?? 0) !== budgeted)
-+      .map(([id, { name, budgeted }]) => ({ id, name, before: before.get(id)?.budgeted ?? 0, after: budgeted }));
-+
-+    return successWithJson({ ...toTemplateResult(result), changes });
++    return successWithJson({ ...toTemplateResult(result), changes: budgetChanges(before, after) });
 +  } catch (err) {
 +    return errorFromCatch(err);
 +  }
++}
+diff --git a/src/tools/budget-templates/budget-diff.ts b/src/tools/budget-templates/budget-diff.ts
+new file mode 100644
+index 0000000..7d199ed
+--- /dev/null
++++ b/src/tools/budget-templates/budget-diff.ts
+@@ -0,0 +1,45 @@
++// ----------------------------
++// BUDGET DIFF: what a template or cleanup run changed, per category
++// ----------------------------
++// (nix-config addition; not in upstream PR #281.)
++
++import { getBudgetMonth } from '../../actual-api.js';
++
++export type BudgetedAmounts = Map<string, { name: string; budgeted: number }>;
++
++export interface BudgetChange {
++  id: string;
++  name: string;
++  /** Budgeted amount before the run, in cents. */
++  before: number;
++  /** Budgeted amount after the run, in cents. */
++  after: number;
++}
++
++/**
++ * Reads each category's budgeted amount for a month.
++ *
++ * Reason: Actual's template and cleanup handlers only return counts, so the
++ * per-category result comes from comparing the month before and after.
++ */
++export async function budgetedByCategory(month: string): Promise<BudgetedAmounts> {
++  const data = (await getBudgetMonth(month)) as unknown as {
++    categoryGroups?: Array<{ categories?: Array<{ id: string; name: string; budgeted?: number }> }>;
++  };
++  const amounts: BudgetedAmounts = new Map();
++  for (const group of data.categoryGroups ?? []) {
++    for (const category of group.categories ?? []) {
++      amounts.set(category.id, { name: category.name, budgeted: category.budgeted ?? 0 });
++    }
++  }
++  return amounts;
++}
++
++/**
++ * Lists the categories whose budgeted amount differs between two readings.
++ */
++export function budgetChanges(before: BudgetedAmounts, after: BudgetedAmounts): BudgetChange[] {
++  return [...after]
++    .filter(([id, { budgeted }]) => (before.get(id)?.budgeted ?? 0) !== budgeted)
++    .map(([id, { name, budgeted }]) => ({ id, name, before: before.get(id)?.budgeted ?? 0, after: budgeted }));
 +}
 diff --git a/src/tools/budget-templates/check-budget-templates/index.ts b/src/tools/budget-templates/check-budget-templates/index.ts
 new file mode 100644
@@ -270,7 +383,7 @@ index 0000000..9c7e8e5
 +}
 diff --git a/src/tools/budget-templates/template-result.ts b/src/tools/budget-templates/template-result.ts
 new file mode 100644
-index 0000000..69600b7
+index 0000000..82741f6
 --- /dev/null
 +++ b/src/tools/budget-templates/template-result.ts
 @@ -0,0 +1,42 @@
@@ -307,7 +420,7 @@ index 0000000..69600b7
 +  // Reason: Actual reports warnings (e.g. insufficient funds) in `pre` too, on a
 +  // successful apply with type "warning"; only a template-errors result means failure.
 +  // (nix-config: upstream PR #281 counted those warnings as errors.)
-+  const isWarning = notification.type === 'warning' && status !== 'template-errors';
++  const isWarning = notification.type === 'warning' && status !== 'template-errors' && status !== 'cleanup-applied-with-errors';
 +  const errors = isWarning ? [] : lines;
 +  const warnings = isWarning ? lines : [];
 +  const result: TemplateResult = { ok: OK_STATUSES.has(status) && errors.length === 0, status, errors, warnings };
@@ -317,10 +430,10 @@ index 0000000..69600b7
 +  return result;
 +}
 diff --git a/src/tools/index.ts b/src/tools/index.ts
-index d0295df..0fc5459 100644
+index d0295df..5acb340 100644
 --- a/src/tools/index.ts
 +++ b/src/tools/index.ts
-@@ -55,6 +55,14 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
+@@ -55,6 +55,15 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
  import * as createTransaction from './create-transaction/index.js';
  import * as importTransactions from './import-transactions/index.js';
  import * as runBankSync from './run-bank-sync/index.js';
@@ -332,10 +445,11 @@ index d0295df..0fc5459 100644
 +import * as updateNote from './notes/update-note/index.js';
 +import * as checkBudgetTemplates from './budget-templates/check-budget-templates/index.js';
 +import * as applyBudgetTemplates from './budget-templates/apply-budget-templates/index.js';
++import * as applyBudgetCleanup from './budget-templates/apply-budget-cleanup/index.js';
  
  const readTools = [
    getTransactions,
-@@ -74,6 +82,9 @@ const readTools = [
+@@ -74,6 +83,9 @@ const readTools = [
    getDashboards,
    getBudgetMonths,
    getBudgetMonth,
@@ -345,7 +459,7 @@ index d0295df..0fc5459 100644
  ];
  
  const writeTools = [
-@@ -109,6 +120,11 @@ const writeTools = [
+@@ -109,6 +121,12 @@ const writeTools = [
    setBudgetCarryover,
    holdBudgetForNextMonth,
    resetBudgetHold,
@@ -354,6 +468,7 @@ index d0295df..0fc5459 100644
 +  deleteSchedule,
 +  updateNote,
 +  applyBudgetTemplates,
++  applyBudgetCleanup,
  ];
  
  export const setupTools = (server: Server, enableWrite: boolean): void => {

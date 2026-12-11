@@ -45,7 +45,9 @@ buildNpmPackage (finalAttrs: {
     #    month), which that PR's schedule schema leaves out;
     #  - template warnings (e.g. insufficient funds) reported as `warnings`
     #    rather than as errors on a successful apply;
-    #  - apply-budget-templates reports per-category before/after amounts.
+    #  - apply-budget-templates reports per-category before/after amounts;
+    #  - apply-budget-cleanup, the UI's end-of-month cleanup (#cleanup lines),
+    #    which the PR doesn't have at all.
     # Drop it once a release ships these tools.
     ./automation-tools.patch
   ];
