@@ -45,7 +45,6 @@ let
   # and the hosted providers, or a bare name could route to the wrong one.
   gptModels = "regex:^(gpt-|codex-|o[0-9]).*";
   claudeModels = "regex:^claude-.*";
-  geminiModels = "regex:^gemini-.*";
 
   # Provider configs a VK can be granted, by capability.
   grants = {
@@ -157,9 +156,25 @@ in
       # gemini-api-key.rekeyFile = ./secrets/gemini_api_key.age;
     };
 
+  # Bifrost only accepts VK values that start with "sk-bf-": anything else in
+  # config.json is silently replaced by a random key at startup, and the
+  # consumer's copy stops working. The agenix secrets are bare hex, so the
+  # prefix is added here: llm-vk-<name> is the key a consumer presents (read by
+  # systemd LoadCredential as root, hence root 0400), and bifrost-env below
+  # gets the same prefix. Consumers that build their own env template prefix
+  # it themselves (goose.nix, openclaw.nix).
+  age-template.files =
+    lib.mapAttrs'
+      (name: _: lib.nameValuePair "llm-vk-${name}" {
+        vars.KEY = config.age.secrets."llm-key-${name}".path;
+        mode = "0400";
+        content = "sk-bf-$KEY";
+      })
+      consumers
+    // {
   # Read by systemd (as root) before the DynamicUser starts, so root-owned
   # 0400 is enough.
-  age-template.files.bifrost-env = {
+  bifrost-env = {
     vars =
       {
         ADMIN_PASSWORD = config.age.secrets.bifrost-admin-password.path;
@@ -181,8 +196,9 @@ in
     #   ANTHROPIC_API_KEY=$ANTHROPIC_KEY
     #   GEMINI_API_KEY=$GEMINI_KEY
     # ''
-    + lib.concatMapStrings (name: "${envName name}=\$${envName name}\n") (lib.attrNames consumers);
+    + lib.concatMapStrings (name: "${envName name}=sk-bf-\$${envName name}\n") (lib.attrNames consumers);
   };
+    };
 
   services.bifrost = {
     enable = true;

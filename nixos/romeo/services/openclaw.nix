@@ -901,7 +901,7 @@ in {
     mode = "0400";
     content = ''
       OPENCLAW_GATEWAY_TOKEN=$GATEWAY_TOKEN
-      LLM_GATEWAY_KEY=$GATEWAY_KEY
+      LLM_GATEWAY_KEY=sk-bf-$GATEWAY_KEY
       MATRIX_PASSWORD=$MATRIX_PW
     '';
   };

@@ -69,7 +69,7 @@ in {
       TENDANT_CREDENTIALS_KEY = config.age.secrets.tendant-credentials-key.path;
       TENDANT_OIDC_CLIENT_SECRET = config.age.secrets.tendant-oauth-client-secret.path;
       # tendant's virtual key for the Bifrost gateway (./bifrost.nix).
-      LLM_GATEWAY_KEY = config.age.secrets.llm-key-tendant.path;
+      LLM_GATEWAY_KEY = config.age-template.files.llm-vk-tendant.path;
     };
 
     settings = {

@@ -75,7 +75,7 @@ in
       # routes to Ollama, the cli-proxy-api subscriptions and the metered API
       # keys. The module exports every credential into the process environment
       # before exec, which is what makes ''${LLM_GATEWAY_KEY} below resolve.
-      LLM_GATEWAY_KEY = config.age.secrets.llm-key-librechat.path;
+      LLM_GATEWAY_KEY = config.age-template.files.llm-vk-librechat.path;
     };
 
     # Becomes librechat.yaml.

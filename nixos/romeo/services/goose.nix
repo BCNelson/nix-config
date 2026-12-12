@@ -210,7 +210,7 @@ in
     group = "goose";
     mode = "0400";
     content = ''
-      OPENAI_API_KEY=$PROXY_KEY
+      OPENAI_API_KEY=sk-bf-$PROXY_KEY
       GOOSE_SERVER__SECRET_KEY=$SERVER_SECRET
     '';
   };
