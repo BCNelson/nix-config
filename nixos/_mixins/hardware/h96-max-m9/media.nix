@@ -129,7 +129,7 @@ let
   build = cross.buildPackages;
   qtWrapHook = build.makeSetupHook {
     name = "wrap-qt6-apps-hook";
-    propagatedBuildInputs = [ (build.makeBinaryWrapper.override { cc = crossStdenv.cc; }) ];
+    propagatedBuildInputs = [ (build.makeBinaryWrapper.override { inherit (crossStdenv) cc; }) ];
   } "${pkgs.path}/pkgs/development/libraries/qt-6/hooks/wrap-qt-apps-hook.sh";
   mpvqt = pkgs.kdePackages.mpvqt.override { inherit mpv-unwrapped; };
   jellyfin-desktop = (cross.jellyfin-desktop.override {
