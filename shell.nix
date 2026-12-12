@@ -1,10 +1,15 @@
 # Shell for bootstrapping flake-enabled nix and home-manager
 # You can enter it through 'nix develop' or (legacy) 'nix-shell'
 
-{ pkgs ? (import ./nixpkgs.nix) { }, system, lib, outputs, ... }:
+{ pkgs ? (import ./nixpkgs.nix) { }, system, lib, outputs, inputs ? { }, ... }:
 let
-  rustpkg = pkgs.rust-bin.stable.latest.default.override {
-    extensions = [ "rust-src" ];
+  # `minimal` (rustc, cargo, rust-std) rather than `default`: the default
+  # profile also pulls in rust-docs, tens of thousands of HTML files that
+  # rust-overlay unpacks and symlink-joins locally (nothing caches them) on
+  # every rust-overlay bump, which made entering the shell slow. rust-analyzer
+  # comes from nixpkgs below.
+  rustpkg = pkgs.rust-bin.stable.latest.minimal.override {
+    extensions = [ "rust-src" "clippy" "rustfmt" ];
   };
   rustPackages = with pkgs; [
     rustpkg
@@ -53,7 +58,7 @@ in
       outputs.packages.${system}.ssh-mcp
       # Agent tooling (`nixcfg`, and `nixcfg-mcp serve` for .mcp.json); see AGENTS.md
       outputs.packages.${system}.nixcfg-mcp
-    ] ++ lib.optionals (lib.hasInfix "linux" system) [
+    ] ++ lib.optionals (lib.hasInfix "linux" system) ([
       pkgs.quickemu
       pkgs.qemu
       (pkgs.writeShellScriptBin "qemu-system-x86_64-uefi" ''
@@ -61,6 +66,12 @@ in
           -bios ${pkgs.OVMF.fd}/FV/OVMF.fd \
           "$@"
       '')
-    ] ++ rustPackages;
+    ]
+    # Applies phones/*.nix (androidConfigurations): `oscar-rebuild switch
+    # --flake .#caiman`. From the same oscar-os input that builds the bundle,
+    # so the CLI and the bundle format move together on every lock bump. USB
+    # access comes from the package's udev rules (nixos/sierra/default.nix).
+    ++ lib.optional (inputs ? oscar-os) inputs.oscar-os.packages.${system}.oscar-rebuild)
+    ++ rustPackages;
   };
 }
