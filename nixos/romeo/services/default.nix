@@ -30,6 +30,7 @@ in {
     ./searxng.nix
     ./librechat.nix
     ./cli-proxy-api.nix
+    ./age-template-restarts.nix
     ./bifrost.nix
     ./goose.nix
     ./openclaw.nix
