@@ -39,10 +39,10 @@ let
   # overrides it with GOOSE_PROVIDER/GOOSE_MODEL.
   #
   # Model names must exist in cli-proxy-api's catalog -- it serves
-  # gpt-5.4{,-mini}, gpt-5.5, gpt-5.6-{luna,sol,terra} and the codex models.
+  # gpt-5.6-{sol,luna,terra}, gpt-6-{sol,luna,astra}, gpt-6.{1,2,3}-* and codex models.
   # There is no plain "gpt-5". Same list librechat.nix documents.
   defaultProvider = "openai";
-  defaultModel = "gpt-5.5";
+  defaultModel = "gpt-6-sol";
 
   configYaml = (pkgs.formats.yaml { }).generate "goose-config.yaml" {
     GOOSE_PROVIDER = defaultProvider;
@@ -154,7 +154,7 @@ let
       # is a fine thing to reach for by hand -- but none of the ones loaded here
       # are strong enough to be trusted with an unattended agent loop.
       provider = "openai";
-      model = "gpt-5.5";
+      model = "gpt-6-sol";
       recipe = {
         version = "1.0.0";
         title = "romeo health digest";
@@ -177,7 +177,7 @@ let
         '';
         settings = {
           goose_provider = "openai";
-          goose_model = "gpt-5.5";
+          goose_model = "gpt-6-sol";
           temperature = 0.1;
           # Tight bound: this job should need a handful of tool calls. Anything
           # much past that means the agent has lost the plot.

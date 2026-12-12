@@ -190,8 +190,10 @@
       # future port change does not silently start failing the guard.
       request.allowPrivateNetwork = true;
       # Catalog must match what cli-proxy-api actually serves. Verified against
-      # its /v1/models on romeo: gpt-5.4, gpt-5.4-mini, gpt-5.5, gpt-5.6-{sol,
-      # luna,terra}, plus image/codex entries. There is no plain "gpt-5".
+      # its /v1/models on romeo (2026-12): gpt-5.6-{sol,luna,terra},
+      # gpt-6-{sol,luna,astra}, gpt-6.{1,2,3}-*, plus image/codex entries.
+      # Requests go through Bifrost, which would bill a model missing from the
+      # subscription to the OpenAI API key instead of failing.
       #
       # Every field below is REQUIRED by openclaw's schema for a custom
       # provider. Omitting them fails startup with
@@ -221,16 +223,16 @@
           maxTokens = 128000;
         }) [
           {
-            id = "gpt-5.5";
-            name = "GPT-5.5";
+            id = "gpt-6-sol";
+            name = "GPT-6 Sol";
           }
           {
-            id = "gpt-5.4";
-            name = "GPT-5.4";
+            id = "gpt-6-luna";
+            name = "GPT-6 Luna";
           }
           {
-            id = "gpt-5.4-mini";
-            name = "GPT-5.4 mini";
+            id = "gpt-5.6-sol";
+            name = "GPT-5.6 Sol";
           }
         ];
     };
@@ -359,7 +361,7 @@
     agents.defaults = {
       inherit workspace;
       model = {
-        primary = "cliproxy/gpt-5.5";
+        primary = "cliproxy/gpt-6-sol";
 
         # Gemma is the local default everywhere a model gets picked on this
         # host: here, the active-memory recall sub-agent, and memory-core's
@@ -372,7 +374,7 @@
         # those turns simply died; now they land locally instead.
         #
         # Worth being clear about the trade, because it is a silent one: a
-        # fallback turn is answered by a 12B on a consumer GPU, not gpt-5.5, and
+        # fallback turn is answered by a 12B on a consumer GPU, not gpt-6-sol, and
         # openclaw does not announce the swap in the reply. Answer quality drops
         # noticeably while it is in effect. Drop this list if a failed turn is
         # preferable to a quietly weaker one.
@@ -715,7 +717,7 @@
         allowedChatTypes = ["direct"];
 
         # Local, and for the same reason dreaming.model is. Left unset this
-        # inherits agents.defaults.model.primary -- cliproxy/gpt-5.5 -- which
+        # inherits agents.defaults.model.primary -- cliproxy/gpt-6-sol -- which
         # would ship recalled memory fragments off-box on *every DM turn*,
         # a far heavier leak than dreaming's once-nightly diary. Pinning it
         # keeps the whole recall path on romeo's GPU.
@@ -793,7 +795,7 @@
     # native hosted search. Upstream enables it only for Responses-API models on
     # the built-in `openai` provider at an official OpenAI base URL, and
     # explicitly not for "OpenAI-compatible proxy base URLs" -- which is exactly
-    # what models.providers.cliproxy above is. So gpt-5.5 turns through
+    # what models.providers.cliproxy above is. So gpt-6-sol turns through
     # cli-proxy-api get no search at all until a managed provider is named here.
     #
     # ../searxng.nix is that provider: self-hosted metasearch on loopback, no API

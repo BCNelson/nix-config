@@ -82,12 +82,12 @@ in {
       llm_connections = [
         # GPT models through the Bifrost gateway (./bifrost.nix): the
         # cli-proxy-api ChatGPT subscription, falling back to the metered
-        # OpenAI key. gpt-5.5, gpt-5.4-mini, gpt-5.6-{sol,luna,terra}, ...
+        # OpenAI key. gpt-6-sol, gpt-6-luna, gpt-5.6-{sol,luna,terra}, ...
         {
           name = "proxy";
           provider = "openai";
           base_url = "http://127.0.0.1:8098"; # tendant appends /v1/...
-          model = "gpt-5.5";
+          model = "gpt-6-sol";
           api_key = "\${env:LLM_GATEWAY_KEY}";
           timeout = "180s";
         }

@@ -13,7 +13,7 @@ let
   #             logins behind an OpenAI-compatible surface, loopback
   #   openai, anthropic, gemini   metered API keys
   #
-  # Callers send BARE model names ("gpt-5.5", "gemma4:12b", "claude-...").
+  # Callers send BARE model names ("gpt-6-sol", "gemma4:12b", "claude-...").
   # With a VK that lists several providers for a model, Bifrost picks the
   # highest-weight one as primary and appends the rest as fallbacks. The
   # subscription routes carry weight 1 and the metered API routes weight 0, so

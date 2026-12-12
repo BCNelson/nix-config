@@ -90,7 +90,7 @@ in
       };
       # One endpoint for everything: Bifrost lists every model this key may
       # use (Ollama's, GPT and Claude via the subscriptions with API-key
-      # fallback, Gemini). Model names are bare -- "gpt-5.5", "qwen3.5:9b" --
+      # fallback, Gemini). Model names are bare -- "gpt-6-sol", "qwen3.5:9b" --
       # and Bifrost picks the provider; see the header of ./bifrost.nix.
       endpoints.custom = [
         {
@@ -105,9 +105,14 @@ in
             # names ride the subscription with the API key as fallback.
             default =
               [
-                "gpt-5.5"
-                "gpt-5.4"
-                "gpt-5.4-mini"
+                # What the ChatGPT subscription serves (cli-proxy-api
+                # /v1/models, 2026-12); first entry is the default.
+                "gpt-6-sol"
+                "gpt-6-luna"
+                "gpt-6-astra"
+                "gpt-6.1-sol"
+                "gpt-6.2-sol"
+                "gpt-6.3-astra"
                 "gpt-5.6-sol"
                 "gpt-5.6-luna"
                 "gpt-5.6-terra"
