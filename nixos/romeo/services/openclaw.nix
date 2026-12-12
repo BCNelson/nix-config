@@ -173,15 +173,17 @@
     };
 
     models.providers.cliproxy = {
-      # Same cli-proxy-api that librechat.nix and goose.nix already talk to: it
-      # holds the ChatGPT OAuth credential and presents an OpenAI-compatible
-      # surface. Note this is a *custom* provider id rather than the built-in
+      # The Bifrost gateway (./bifrost.nix), which every romeo service talks
+      # to. Bare "gpt-*" names ride the cli-proxy-api ChatGPT subscription and
+      # fall back to the metered OpenAI key. The id stays "cliproxy" so model
+      # refs and stored sessions keep working; it is no longer cli-proxy-api
+      # directly. Note this is a *custom* provider id rather than the built-in
       # `openai` one -- upstream routes `openai/*` agent turns through the
       # native Codex app-server runtime, which wants real Codex auth and would
       # ignore baseUrl entirely. A custom `openai-completions` provider is the
       # documented way to point at a local OpenAI-compatible endpoint.
-      baseUrl = "http://127.0.0.1:8317/v1";
-      apiKey = "\${CLI_PROXY_API_KEY}";
+      baseUrl = "http://127.0.0.1:8098/v1";
+      apiKey = "\${LLM_GATEWAY_KEY}";
       api = "openai-completions";
       # Requests to private addresses are guarded by default. A custom provider
       # implicitly trusts its own baseUrl origin, but state this explicitly so a
@@ -884,13 +886,12 @@ in {
     };
   };
 
-  # CLI_PROXY_API_KEY is the *proxy's* key, not a real OpenAI key -- it only
-  # authenticates a localhost client to cli-proxy-api, which holds the actual
-  # ChatGPT OAuth credential. Same secret librechat.nix and goose.nix present.
+  # LLM_GATEWAY_KEY is openclaw's Bifrost virtual key, not a real OpenAI key;
+  # the upstream credentials live behind the gateway (./bifrost.nix).
   age-template.files.openclaw-env = {
     vars = {
       GATEWAY_TOKEN = config.age.secrets.openclaw-gateway-token.path;
-      PROXY_KEY = config.age.secrets.cli-proxy-api-key.path;
+      GATEWAY_KEY = config.age.secrets.llm-key-openclaw.path;
       # Declared by ./matrix.nix, not here: it is the same secret the
       # homeserver created the @openclaw account with.
       MATRIX_PW = config.age.secrets.matrix-password-openclaw.path;
@@ -900,7 +901,7 @@ in {
     mode = "0400";
     content = ''
       OPENCLAW_GATEWAY_TOKEN=$GATEWAY_TOKEN
-      CLI_PROXY_API_KEY=$PROXY_KEY
+      LLM_GATEWAY_KEY=$GATEWAY_KEY
       MATRIX_PASSWORD=$MATRIX_PW
     '';
   };
@@ -972,8 +973,8 @@ in {
     # web_search provider is resolved per tool call, not at startup, so a gateway
     # that comes up first simply fails the first search and works on the next
     # one. Listed so a clean boot does not have that window.
-    wants = ["network-online.target" "cli-proxy-api.service" "ollama.service" "continuwuity.service" "searx.service"];
-    after = ["network-online.target" "cli-proxy-api.service" "ollama.service" "continuwuity.service" "searx.service"];
+    wants = ["network-online.target" "bifrost.service" "ollama.service" "continuwuity.service" "searx.service"];
+    after = ["network-online.target" "bifrost.service" "ollama.service" "continuwuity.service" "searx.service"];
 
     environment = {
       OPENCLAW_NIX_MODE = "1";

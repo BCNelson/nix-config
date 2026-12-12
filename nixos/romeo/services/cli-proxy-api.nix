@@ -4,9 +4,10 @@ let
   stateDir = "/var/lib/cli-proxy-api";
 in
 {
-  # Shared between the proxy (which accepts it) and LibreChat (which presents
-  # it). Not a real OpenAI key -- it only authenticates localhost clients to the
-  # proxy; the upstream credential is the OAuth token in stateDir.
+  # Shared between the proxy (which accepts it) and its loopback clients: the
+  # Bifrost gateway (./bifrost.nix), through which every romeo service now
+  # reaches it, and foreman until that moves too. Not a real OpenAI key; the
+  # upstream credentials are the OAuth tokens in stateDir.
   age.secrets.cli-proxy-api-key = {
     rekeyFile = ./secrets/cli_proxy_api_key.age;
     generator.script = { pkgs, ... }: "${pkgs.openssl}/bin/openssl rand -hex 32";
@@ -47,10 +48,18 @@ in
     '';
   };
 
-  # The OAuth bootstrap is a manual, non-declarative step: run the device-code
-  # login once as the service user so the token lands in stateDir. It refreshes
-  # itself from then on.
+  # The OAuth bootstrap is a manual, non-declarative step: run each login once
+  # as the service user so the token lands in stateDir. They refresh
+  # themselves from then on.
   #   sudo -u cli-proxy-api cli-proxy-api -config /run/agenix-template/cli-proxy-api-config -codex-device-login
+  #
+  # Claude (Pro/Max subscription). Its OAuth callback is fixed at
+  # http://localhost:54545/callback, so the browser has to reach romeo's
+  # loopback: from the workstation, `ssh -L 54545:127.0.0.1:54545 romeo.b.nel.family`,
+  # then in that shell run the line below and open the URL it prints locally.
+  #   sudo -u cli-proxy-api cli-proxy-api -config /run/agenix-template/cli-proxy-api-config -claude-login -no-browser
+  # Serving one Claude login to other tools breaks Anthropic's consumer terms;
+  # see the header of ./bifrost.nix for how its use is fenced in.
   environment.systemPackages = [ pkgs.cli-proxy-api ];
 
   users.users.cli-proxy-api = {

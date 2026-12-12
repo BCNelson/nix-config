@@ -68,8 +68,8 @@ in {
       TENDANT_PASSWORD = config.age.secrets.tendant-password.path;
       TENDANT_CREDENTIALS_KEY = config.age.secrets.tendant-credentials-key.path;
       TENDANT_OIDC_CLIENT_SECRET = config.age.secrets.tendant-oauth-client-secret.path;
-      # Same localhost-only key LibreChat/openclaw present to cli-proxy-api.
-      CLI_PROXY_API_KEY = config.age.secrets.cli-proxy-api-key.path;
+      # tendant's virtual key for the Bifrost gateway (./bifrost.nix).
+      LLM_GATEWAY_KEY = config.age.secrets.llm-key-tendant.path;
     };
 
     settings = {
@@ -80,14 +80,15 @@ in {
       # to override that connection's default model. Agents that name none use
       # agent.connection.
       llm_connections = [
-        # ChatGPT subscription models via cli-proxy-api (./cli-proxy-api.nix):
-        # gpt-5.5, gpt-5.4-mini, gpt-5.6-{sol,luna,terra}, ... by `model`.
+        # GPT models through the Bifrost gateway (./bifrost.nix): the
+        # cli-proxy-api ChatGPT subscription, falling back to the metered
+        # OpenAI key. gpt-5.5, gpt-5.4-mini, gpt-5.6-{sol,luna,terra}, ...
         {
           name = "proxy";
           provider = "openai";
-          base_url = "http://127.0.0.1:8317"; # tendant appends /v1/...
+          base_url = "http://127.0.0.1:8098"; # tendant appends /v1/...
           model = "gpt-5.5";
-          api_key = "\${env:CLI_PROXY_API_KEY}";
+          api_key = "\${env:LLM_GATEWAY_KEY}";
           timeout = "180s";
         }
         # Local Ollama on the B580 (./ollama.nix). gemma4 thinks by default;
@@ -201,8 +202,8 @@ in {
   systemd.services.laya.serviceConfig.ProcSubset = lib.mkForce "all";
 
   systemd.services.tendant = {
-    after = ["cli-proxy-api.service" "ollama.service"];
-    wants = ["cli-proxy-api.service" "ollama.service"];
+    after = ["bifrost.service" "ollama.service"];
+    wants = ["bifrost.service" "ollama.service"];
   };
 
   # The dump directory is on the vault pool; don't write into an empty

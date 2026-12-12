@@ -1,4 +1,4 @@
-{ config, ... }:
+{ config, lib, ... }:
 let
   dataDirs = config.data.dirs;
   port = 3080;
@@ -71,11 +71,11 @@ in
       CREDS_IV = config.age.secrets.librechat-creds-iv.path;
       JWT_SECRET = config.age.secrets.librechat-jwt-secret.path;
       JWT_REFRESH_SECRET = config.age.secrets.librechat-jwt-refresh-secret.path;
-      # Authenticates LibreChat to the local cli-proxy-api, which holds the
-      # actual ChatGPT/Codex OAuth credential. See ./cli-proxy-api.nix.
-      # The module exports every credential into the process environment before
-      # exec, which is what makes ''${PROXY_API_KEY} below resolve.
-      PROXY_API_KEY = config.age.secrets.cli-proxy-api-key.path;
+      # LibreChat's virtual key for the Bifrost gateway (./bifrost.nix), which
+      # routes to Ollama, the cli-proxy-api subscriptions and the metered API
+      # keys. The module exports every credential into the process environment
+      # before exec, which is what makes ''${LLM_GATEWAY_KEY} below resolve.
+      LLM_GATEWAY_KEY = config.age.secrets.llm-key-librechat.path;
     };
 
     # Becomes librechat.yaml.
@@ -88,45 +88,53 @@ in
         parameters = true;
         presets = true;
       };
+      # One endpoint for everything: Bifrost lists every model this key may
+      # use (Ollama's, GPT and Claude via the subscriptions with API-key
+      # fallback, Gemini). Model names are bare -- "gpt-5.5", "qwen3.5:9b" --
+      # and Bifrost picks the provider; see the header of ./bifrost.nix.
       endpoints.custom = [
         {
-          name = "ChatGPT";
-          apiKey = "\${PROXY_API_KEY}";
-          baseURL = "http://127.0.0.1:8317/v1";
+          name = "Gateway";
+          apiKey = "\${LLM_GATEWAY_KEY}";
+          baseURL = "http://127.0.0.1:8098/v1";
           models = {
-            # fetch = true populates the picker from cli-proxy-api's /v1/models,
-            # so this list only supplies the fallback/preselected model. It has
-            # to name something the proxy actually serves -- the catalog is
-            # gpt-5.4{,-mini}, gpt-5.5, gpt-5.6-{luna,sol,terra}, plus the codex
-            # and image models. There is no plain "gpt-5".
-            default = [ "gpt-5.5" ];
-            fetch = true;
+            # Fixed list of BARE names rather than fetch = true: Bifrost's
+            # /v1/models lists every route provider-prefixed
+            # ("anthropic/claude-...", "openai/gpt-..."), and picking one of
+            # those pins the metered API key and skips the subscription. Bare
+            # names ride the subscription with the API key as fallback.
+            default =
+              [
+                "gpt-5.5"
+                "gpt-5.4"
+                "gpt-5.4-mini"
+                "gpt-5.6-sol"
+                "gpt-5.6-luna"
+                "gpt-5.6-terra"
+                # Claude: once the Claude login is in cli-proxy-api (or the
+                # anthropic API key is enabled in ./bifrost.nix).
+                # "claude-opus-5-5"
+                # "claude-sonnet-5-5"
+                # "claude-haiku-5-5"
+                # Gemini: once the gemini API key is enabled in ./bifrost.nix.
+                # "gemini-3.1-pro-preview"
+                # "gemini-3.5-flash"
+              ]
+              ++ lib.filter (m: m != "nomic-embed-text") config.services.ollama.loadModels;
+            fetch = false;
           };
           titleConvo = true;
           titleModel = "current_model";
-          modelDisplayLabel = "ChatGPT";
-        }
-        {
-          name = "Ollama";
-          # Ollama ignores the value but LibreChat requires a non-empty key.
-          apiKey = "ollama";
-          baseURL = "http://127.0.0.1:11434/v1";
-          models = {
-            default = [ "qwen3.5:9b" ];
-            fetch = true;
-          };
-          titleConvo = true;
-          titleModel = "current_model";
-          modelDisplayLabel = "Ollama";
+          modelDisplayLabel = "Gateway";
         }
       ];
     };
   };
 
   systemd.services.librechat = {
-    after = [ "zfs-import.target" "mongodb.service" "cli-proxy-api.service" "ollama.service" ];
+    after = [ "zfs-import.target" "mongodb.service" "bifrost.service" ];
     requires = [ "zfs-import.target" "mongodb.service" ];
-    wants = [ "cli-proxy-api.service" "ollama.service" ];
+    wants = [ "bifrost.service" ];
   };
 
   # Keep the database on the vault next to the app data rather than the module

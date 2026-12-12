@@ -77,9 +77,11 @@ let
     # a D-Bus secret service and fails to resolve provider credentials.
     GOOSE_DISABLE_KEYRING = "1";
 
-    # goose's "openai" provider pointed at cli-proxy-api. OPENAI_HOST is the
-    # origin only; OPENAI_BASE_PATH is appended to it.
-    OPENAI_HOST = "http://127.0.0.1:8317";
+    # goose's "openai" provider pointed at the Bifrost gateway (./bifrost.nix),
+    # which routes bare "gpt-*" names to the cli-proxy-api subscription with the
+    # metered OpenAI key as fallback. OPENAI_HOST is the origin only;
+    # OPENAI_BASE_PATH is appended to it.
+    OPENAI_HOST = "http://127.0.0.1:8098";
     OPENAI_BASE_PATH = "v1/chat/completions";
 
     OLLAMA_HOST = "http://127.0.0.1:11434";
@@ -197,12 +199,11 @@ in
     generator.script = { pkgs, ... }: "${pkgs.openssl}/bin/openssl rand -hex 32";
   };
 
-  # OPENAI_API_KEY is the *proxy's* key, not a real OpenAI key -- it only
-  # authenticates a localhost client to cli-proxy-api, which holds the actual
-  # ChatGPT OAuth credential. Same secret librechat.nix presents.
+  # OPENAI_API_KEY is goose's Bifrost virtual key, not a real OpenAI key; the
+  # upstream credentials live behind the gateway (./bifrost.nix).
   age-template.files.goose-env = {
     vars = {
-      PROXY_KEY = config.age.secrets.cli-proxy-api-key.path;
+      PROXY_KEY = config.age.secrets.llm-key-goose.path;
       SERVER_SECRET = config.age.secrets.goose-server-secret-key.path;
     };
     owner = "goose";
@@ -245,8 +246,8 @@ in
     goose = mkGooseUnit {
     description = "goose ACP agent server";
     wantedBy = [ "multi-user.target" ];
-    wants = [ "network-online.target" "cli-proxy-api.service" "ollama.service" ];
-    after = [ "network-online.target" "cli-proxy-api.service" "ollama.service" ];
+    wants = [ "network-online.target" "bifrost.service" "ollama.service" ];
+    after = [ "network-online.target" "bifrost.service" "ollama.service" ];
 
     serviceConfig = {
       ExecStart = lib.concatStringsSep " " [
@@ -295,7 +296,7 @@ in
       description = "goose scheduled agent: ${name}";
       # Not wantedBy multi-user.target -- the timer is the only trigger.
       wants = [ "network-online.target" ];
-      after = [ "network-online.target" "cli-proxy-api.service" "ollama.service" ];
+      after = [ "network-online.target" "bifrost.service" "ollama.service" ];
 
       environment = commonEnv // {
         GOOSE_PROVIDER = agent.provider;
