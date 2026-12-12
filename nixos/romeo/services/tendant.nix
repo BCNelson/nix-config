@@ -147,6 +147,41 @@ in {
             llm_judge_per_poll = 5;
           };
         }
+        # Gmail through the Google account connected in Settings → Connected
+        # accounts (read-only scopes; Home First's Google registration, so no
+        # client id/secret here). With homefirst.cloud linked this is
+        # push-first: the cloud watches the mailbox and pings tendant, which
+        # fetches what changed from a saved history cursor; `schedule` is only
+        # the fallback (and while push is live it polls every
+        # push_poll_interval, default 1h). Each message is surfaced once.
+        #
+        # The first sync lists up to 100 of the newest matching messages, so
+        # the query is kept to recent unread inbox mail, and the disposition is
+        # llm_judge rather than the default forced_task: Laya decides whether a
+        # message is actually something to do instead of every email becoming
+        # a task. Items over the llm_judge budget are held PROPOSED, not lost.
+        # Changing query/label_ids later forces a full resync (the cursor is
+        # fingerprinted on them).
+        {
+          id = "663ccdb7-4bd6-47a0-8a4e-343c3c7996ae";
+          type = "gmail";
+          name = "gmail";
+          description = "Personal Gmail inbox: new mail that may need a reply or action";
+          account = "google";
+          schedule = "0 */15 * * * *";
+          enabled = true;
+          filter = {
+            query = "in:inbox is:unread newer_than:2d";
+            disposition = "llm_judge";
+            label_ids = "INBOX";
+            label_filter_behavior = "include";
+          };
+          disposition_rules = {
+            confidence_floor = 0.85;
+            stakes_ceiling = 0.30;
+            llm_judge_per_poll = 10;
+          };
+        }
       ];
 
       # Already pulled on romeo's Ollama for openclaw (see ./ollama.nix): small
