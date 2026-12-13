@@ -333,8 +333,10 @@ impl PaperlessStore {
         key.parse().map_err(|_| anyhow!("a paperless key is a document id, got `{key}`"))
     }
 
+    /// No pinned API version: Paperless drops old ones (romeo's refuses 5 and
+    /// 7 with 406), and the fields read here are the same in all of them.
     async fn get_json(&self, path: &str) -> Result<Value> {
-        let r = self.http.get(format!("{}{path}", self.url)).header("Authorization", format!("Token {}", self.token)).header("Accept", "application/json; version=5").send().await.context("paperless unreachable")?;
+        let r = self.http.get(format!("{}{path}", self.url)).header("Authorization", format!("Token {}", self.token)).header("Accept", "application/json").send().await.context("paperless unreachable")?;
         let status = r.status();
         if !status.is_success() {
             bail!("paperless {status} for {path}");
