@@ -174,6 +174,10 @@ testers.runNixOSTest {
         edges = {(e["type"], e["node"]["name"]): e for e in mcp("get", {"id": "disk one"})["edges"]}
         assert edges[("installed_in", "box")]["valid_to"] == "2026-06-01", edges
         assert edges[("member_of", "tank")]["props"] == {"role": "data", "vdev": "mirror-0"}, edges
+        assert edges[("installed_in", "box")]["valid_from"] == "2024-01-01" and edges[("installed_in", "Kitchen fridge")]["valid_from"] == "2026-06-01", edges
+        # Recorded without a date: the start is unknown, not "today".
+        mcp("apply_changes", {"ops": [{"op": "upsert_node", "type": "gpu", "name": "old card", "props": {"installed_in": "box"}}]})
+        assert [e["valid_from"] for e in mcp("get", {"id": "old card"})["edges"]] == [None]
         summary = mcp("run_view", {"name": "storage_poolSummary", "args": {"id": "tank"}})["result"]
         assert summary["raw_tb"] == 12 and "mirror-0" in summary["members"][0], summary
         assert mcp("run_view", {"name": "computerSummary", "args": {"id": "box"}})["result"]["drives"] == [], "the drive moved out"

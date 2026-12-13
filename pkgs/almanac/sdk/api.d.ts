@@ -114,7 +114,7 @@ export interface UpsertNode {
   props?: Record<string, unknown>;
   /** Extra traits beyond the type's. */
   traits?: string[];
-  /** When the change happened (YYYY-MM-DD, default today): dates edges of history-keeping ref fields (installed_in, member_of). */
+  /** When the change happened (YYYY-MM-DD): dates edges of history-keeping ref fields (installed_in, member_of). Without it, a replaced link ends today and a first link has an unknown start. */
   as_of?: DateStr;
 }
 

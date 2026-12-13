@@ -272,11 +272,8 @@ fn node_snapshot(type_: &str, name: &str, extra: &[String], aliases: &[String], 
     json!({"type": type_, "name": name, "extra_traits": extra, "aliases": aliases, "props": props})
 }
 
-fn as_of_date(s: Option<&str>) -> Result<chrono::NaiveDate, OpErr> {
-    match s {
-        Some(s) => parse_date("as_of", s),
-        None => Ok(chrono::Utc::now().date_naive()),
-    }
+fn as_of_date(s: Option<&str>) -> Result<Option<chrono::NaiveDate>, OpErr> {
+    s.map(|s| parse_date("as_of", s)).transpose()
 }
 
 fn parse_date(field: &str, s: &str) -> Result<chrono::NaiveDate, OpErr> {
@@ -560,7 +557,13 @@ async fn apply_op(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, op: &Op
 /// with `history` end them instead (valid_to = as_of) and date new ones
 /// (valid_from = as_of), so "what was installed in romeo last year" stays
 /// answerable. Edge props given with a target are validated and updated.
-async fn set_refs(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, id: Uuid, refs: &[RefSet], as_of: chrono::NaiveDate) -> Result<(), OpErr> {
+///
+/// `as_of` is when the change happened. Ending an old link without one uses
+/// today (the change is happening now); a new link without one has an
+/// unknown start, which is right for recording something that has long been
+/// so ("the GPU in romeo"), rather than claiming it started today.
+async fn set_refs(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, id: Uuid, refs: &[RefSet], as_of: Option<chrono::NaiveDate>) -> Result<(), OpErr> {
+    let end_on = as_of.unwrap_or_else(|| chrono::Utc::now().date_naive());
     if refs.is_empty() {
         return Ok(());
     }
@@ -590,13 +593,13 @@ async fn set_refs(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, id: Uui
             let oname: String = o.get("name");
             if info.history {
                 if let Some(from) = o.get::<Option<chrono::NaiveDate>, _>("valid_from")
-                    && from > as_of
+                    && from > end_on
                 {
-                    return invalid(format!("`{field}`: {oname:?} was set on {from}, after as_of {as_of}"));
+                    return invalid(format!("`{field}`: {oname:?} was set on {from}, after {end_on}"));
                 }
-                sqlx::query("UPDATE edges SET valid_to = $2 WHERE id = $1").bind(eid).bind(as_of).execute(&mut **tx).await?;
-                revision(tx, ctx, "edge", eid, "end", None, Some(json!({"valid_to": as_of, "via": field}))).await?;
-                ctx.out.changes.push(format!("  {field}: no longer {oname:?} (from {as_of})"));
+                sqlx::query("UPDATE edges SET valid_to = $2 WHERE id = $1").bind(eid).bind(end_on).execute(&mut **tx).await?;
+                revision(tx, ctx, "edge", eid, "end", None, Some(json!({"valid_to": end_on, "via": field}))).await?;
+                ctx.out.changes.push(format!("  {field}: no longer {oname:?} (from {end_on})"));
             } else {
                 sqlx::query("UPDATE edges SET deleted_at = now() WHERE id = $1").bind(eid).execute(&mut **tx).await?;
                 revision(tx, ctx, "edge", eid, "delete", Some(json!({"src": id, "type": info.edge, "dst": dst, "via": field})), None).await?;
@@ -626,7 +629,10 @@ async fn set_refs(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, id: Uui
                     }
                 }
                 None => {
-                    let from = info.history.then(|| as_of.to_string());
+                    // A replacement starts when the old link ended; a first
+                    // link starts at as_of, or at an unknown date.
+                    let replaced = info.history && !old.is_empty();
+                    let from = if !info.history { None } else { as_of.or(replaced.then_some(end_on)).map(|d| d.to_string()) };
                     relate(tx, ctx, &src, &info.edge, t, props.clone(), from.as_deref(), None).await?;
                 }
             }

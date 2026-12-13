@@ -10,7 +10,7 @@ SDK (all async):
 - kb.path(fromId, toId) -> {nodes, edges} | null
 - kb.events({node?, kind?, ref?, since?, until?, limit?}) -> [{id, node_id, node_name, kind, at, props, note, refs}]
 - kb.search(text, {mode?, type?, trait?, limit?}) -> [{kind, id, node_id, node_name, node_type, text, score}]  fuzzy, by meaning
-- kb.propose.upsertNode({id?, tmp?, type?, name?, aliases?, props?, traits?, as_of?})  create (no id) or update (id); returns {ref: "tmp:<label>"} for new nodes. Fields marked "dated" (installed_in, location, pool) keep history: setting a new value ends the old link on as_of (default today). Fields marked "unique" (serial) identify a thing: resolve by them before creating.
+- kb.propose.upsertNode({id?, tmp?, type?, name?, aliases?, props?, traits?, as_of?})  create (no id) or update (id); returns {ref: "tmp:<label>"} for new nodes. Fields marked "dated" (installed_in, location, pool) keep history: setting a new value ends the old link on as_of (default today); pass as_of when you know when it happened. Fields marked "unique" (serial) identify a thing: resolve by them before creating.
 - kb.views.<name>(args): saved views for derived facts: computerSummary({id}), storage_poolSummary({id}), maintenanceDue({within_days}), warrantiesExpiring({within_days})
 - kb.propose.relate({src, type, dst, valid_from?, valid_to?})   kb.propose.endRelation(edgeId, valid_to?)
 - kb.propose.logEvent({node, kind, at?, props?, note?, refs?: {role: id}})
