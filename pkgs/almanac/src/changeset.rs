@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::catalog::{self, Catalog};
+use crate::catalog::{self, Catalog, RefSet};
 use crate::docs;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -35,6 +35,10 @@ pub enum Op {
         /// Extra traits beyond the type's (replaces the node's extra traits).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         traits: Option<Vec<String>>,
+        /// When the change happened (YYYY-MM-DD, default today); dates the
+        /// edges of history-keeping ref fields.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_of: Option<String>,
     },
     DeleteNode { id: String },
     Relate {
@@ -268,6 +272,13 @@ fn node_snapshot(type_: &str, name: &str, extra: &[String], aliases: &[String], 
     json!({"type": type_, "name": name, "extra_traits": extra, "aliases": aliases, "props": props})
 }
 
+fn as_of_date(s: Option<&str>) -> Result<chrono::NaiveDate, OpErr> {
+    match s {
+        Some(s) => parse_date("as_of", s),
+        None => Ok(chrono::Utc::now().date_naive()),
+    }
+}
+
 fn parse_date(field: &str, s: &str) -> Result<chrono::NaiveDate, OpErr> {
     chrono::NaiveDate::parse_from_str(s.get(..10).unwrap_or(s), "%Y-%m-%d").map_err(|_| OpErr::Invalid(format!("{field}: expected YYYY-MM-DD")))
 }
@@ -282,7 +293,8 @@ fn short(v: &Value) -> String {
 
 async fn apply_op(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, op: &Op) -> Result<(), OpErr> {
     match op {
-        Op::UpsertNode { id: None, tmp, type_, name, aliases, props, traits } => {
+        Op::UpsertNode { id: None, tmp, type_, name, aliases, props, traits, as_of } => {
+            let as_of = as_of_date(as_of.as_deref())?;
             let Some(type_) = type_ else { return invalid("a new node needs a type") };
             let name = name.as_deref().map(str::trim).unwrap_or_default();
             if name.is_empty() {
@@ -306,6 +318,7 @@ async fn apply_op(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, op: &Op
             }
             let mut stored = checked.props;
             stored.retain(|_, v| !v.is_null());
+            check_unique(tx, &composed, type_, None, &stored).await?;
             let aliases = aliases.clone().unwrap_or_default();
             let id = Uuid::now_v7();
             sqlx::query("INSERT INTO nodes (id, type, extra_traits, labels, name, aliases, props) VALUES ($1,$2,$3,$4,$5,$6,$7)")
@@ -332,10 +345,11 @@ async fn apply_op(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, op: &Op
                 let _ = field;
                 ctx.out.changes.push(format!("  {k} = {}", short(v)));
             }
-            set_refs(tx, ctx, id, name, &checked.refs).await?;
+            set_refs(tx, ctx, id, &checked.refs, as_of).await?;
             Ok(())
         }
-        Op::UpsertNode { id: Some(idref), tmp: _, type_, name, aliases, props, traits } => {
+        Op::UpsertNode { id: Some(idref), tmp: _, type_, name, aliases, props, traits, as_of } => {
+            let as_of = as_of_date(as_of.as_deref())?;
             let target = lookup(tx, ctx, idref).await?;
             let existing = load_node(tx, target.id, true).await?.ok_or_else(|| OpErr::Invalid("node vanished".into()))?;
             let new_type = type_.clone().unwrap_or_else(|| existing.type_.clone());
@@ -378,6 +392,7 @@ async fn apply_op(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, op: &Op
             if extra != existing.extra {
                 diffs.push(format!("  extra traits: {:?} → {extra:?}", existing.extra));
             }
+            check_unique(tx, &composed, &new_type, Some(existing.id), &merged).await?;
             ctx.out.warnings.extend(checked.warnings);
             if diffs.is_empty() && checked.refs.is_empty() {
                 ctx.out.warnings.push(format!("update of {:?} changes nothing", existing.name));
@@ -408,7 +423,7 @@ async fn apply_op(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, op: &Op
                 ctx.out.changes.extend(diffs);
             }
             ctx.nodes.insert(existing.id);
-            set_refs(tx, ctx, existing.id, &new_name, &checked.refs).await?;
+            set_refs(tx, ctx, existing.id, &checked.refs, as_of).await?;
             Ok(())
         }
         Op::DeleteNode { id } => {
@@ -539,45 +554,108 @@ async fn apply_op(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, op: &Op
     }
 }
 
-/// Ref fields: replace the node's edges of that type with the given targets.
-async fn set_refs(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, id: Uuid, name: &str, refs: &[(String, String, Option<String>, Vec<String>)]) -> Result<(), OpErr> {
+/// Ref fields: point the node's edges of that type at the given targets.
+///
+/// Plain ref fields replace: edges to dropped targets are deleted. Ref fields
+/// with `history` end them instead (valid_to = as_of) and date new ones
+/// (valid_from = as_of), so "what was installed in romeo last year" stays
+/// answerable. Edge props given with a target are validated and updated.
+async fn set_refs(tx: &mut Transaction<'_, Postgres>, ctx: &mut Ctx<'_>, id: Uuid, refs: &[RefSet], as_of: chrono::NaiveDate) -> Result<(), OpErr> {
     if refs.is_empty() {
         return Ok(());
     }
     let src = load_node(tx, id, false).await?.ok_or_else(|| OpErr::Invalid("node vanished".into()))?;
-    for (field, edge, target, ids) in refs {
+    for r in refs {
+        let (field, info) = (&r.field, &r.info);
         let mut targets = Vec::new();
-        for s in ids {
+        for (s, props) in &r.targets {
             let d = lookup(tx, ctx, s).await?;
-            if !Catalog::satisfies(&d.type_, &d.labels, target.as_deref()) {
-                return invalid(format!("`{field}`: {:?} is a {}, but {field} expects {}", d.name, d.type_, target.as_deref().unwrap_or("any")));
+            if !Catalog::satisfies(&d.type_, &d.labels, info.target.as_deref()) {
+                return invalid(format!("`{field}`: {:?} is a {}, but {field} expects {}", d.name, d.type_, info.target.as_deref().unwrap_or("any")));
             }
-            targets.push(d);
+            targets.push((d, props.clone()));
         }
-        let old = sqlx::query("SELECT e.id, e.dst, n.name FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.src = $1 AND e.type = $2 AND e.deleted_at IS NULL AND e.valid_to IS NULL")
+        let old = sqlx::query("SELECT e.id, e.dst, e.props, e.valid_from, n.name FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.src = $1 AND e.type = $2 AND e.deleted_at IS NULL AND e.valid_to IS NULL")
             .bind(id)
-            .bind(edge)
+            .bind(&info.edge)
             .fetch_all(&mut **tx)
             .await?;
-        let old_dsts: HashSet<Uuid> = old.iter().map(|r| r.get("dst")).collect();
-        let new_dsts: HashSet<Uuid> = targets.iter().map(|t| t.id).collect();
-        for r in &old {
-            let dst: Uuid = r.get("dst");
-            if !new_dsts.contains(&dst) {
-                let eid: Uuid = r.get("id");
-                sqlx::query("UPDATE edges SET deleted_at = now() WHERE id = $1").bind(eid).execute(&mut **tx).await?;
-                revision(tx, ctx, "edge", eid, "delete", Some(json!({"src": id, "type": edge, "dst": dst, "via": field})), None).await?;
-                ctx.nodes.insert(dst);
-                ctx.out.changes.push(format!("  {field}: no longer {:?}", r.get::<String, _>("name")));
-            }
-        }
-        for t in &targets {
-            if old_dsts.contains(&t.id) {
+        let new_dsts: HashSet<Uuid> = targets.iter().map(|(t, _)| t.id).collect();
+        for o in &old {
+            let dst: Uuid = o.get("dst");
+            if new_dsts.contains(&dst) {
                 continue;
             }
-            relate(tx, ctx, &src, edge, t, Map::new(), None, None).await?;
+            let eid: Uuid = o.get("id");
+            let oname: String = o.get("name");
+            if info.history {
+                if let Some(from) = o.get::<Option<chrono::NaiveDate>, _>("valid_from")
+                    && from > as_of
+                {
+                    return invalid(format!("`{field}`: {oname:?} was set on {from}, after as_of {as_of}"));
+                }
+                sqlx::query("UPDATE edges SET valid_to = $2 WHERE id = $1").bind(eid).bind(as_of).execute(&mut **tx).await?;
+                revision(tx, ctx, "edge", eid, "end", None, Some(json!({"valid_to": as_of, "via": field}))).await?;
+                ctx.out.changes.push(format!("  {field}: no longer {oname:?} (from {as_of})"));
+            } else {
+                sqlx::query("UPDATE edges SET deleted_at = now() WHERE id = $1").bind(eid).execute(&mut **tx).await?;
+                revision(tx, ctx, "edge", eid, "delete", Some(json!({"src": id, "type": info.edge, "dst": dst, "via": field})), None).await?;
+                ctx.out.changes.push(format!("  {field}: no longer {oname:?}"));
+            }
+            ctx.nodes.insert(dst);
         }
-        let _ = name;
+        for (t, props) in &targets {
+            match old.iter().find(|o| o.get::<Uuid, _>("dst") == t.id) {
+                // Still linked: only the edge props may change.
+                Some(o) => {
+                    let mut cur = o.get::<Value, _>("props").as_object().cloned().unwrap_or_default();
+                    let before = cur.clone();
+                    for (k, v) in props {
+                        if v.is_null() {
+                            cur.remove(k);
+                        } else {
+                            cur.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if cur != before {
+                        let eid: Uuid = o.get("id");
+                        sqlx::query("UPDATE edges SET props = $2 WHERE id = $1").bind(eid).bind(Value::Object(cur.clone())).execute(&mut **tx).await?;
+                        revision(tx, ctx, "edge", eid, "update", Some(json!({"props": before})), Some(json!({"props": cur}))).await?;
+                        ctx.out.changes.push(format!("  {field} {:?}: {}", t.name, Value::Object(cur)));
+                        ctx.nodes.insert(src.id);
+                    }
+                }
+                None => {
+                    let from = info.history.then(|| as_of.to_string());
+                    relate(tx, ctx, &src, &info.edge, t, props.clone(), from.as_deref(), None).await?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Identity keys: a `unique` field's value may appear on one live node of the type.
+async fn check_unique(tx: &mut Transaction<'_, Postgres>, composed: &crate::catalog::Composed, type_: &str, id: Option<Uuid>, props: &Map<String, Value>) -> Result<(), OpErr> {
+    for (f, (spec, _)) in &composed.fields {
+        if !spec.unique {
+            continue;
+        }
+        let Some(v) = props.get(f).filter(|v| !v.is_null()) else { continue };
+        let text = match v {
+            Value::String(s) => s.trim().to_owned(),
+            other => other.to_string(),
+        };
+        if let Some(r) = sqlx::query("SELECT id, name FROM nodes WHERE type = $1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR id <> $2) AND lower(trim(props->>$3)) = lower($4) LIMIT 1")
+            .bind(type_)
+            .bind(id)
+            .bind(f)
+            .bind(&text)
+            .fetch_optional(&mut **tx)
+            .await?
+        {
+            return invalid(format!("{type_} {:?} ({}) already has {f} {text:?}: it is the same thing, so update that node", r.get::<String, _>("name"), r.get::<Uuid, _>("id")));
+        }
     }
     Ok(())
 }
@@ -607,16 +685,25 @@ async fn relate(
         return invalid("valid_from is after valid_to");
     }
     // Is the edge declared, by an edge spec or a ref field of the source?
+    // Declared edges also type their props.
+    let mut props = props;
     if let Ok(c) = ctx.cat.compose(&s.type_, &s.extra) {
-        let declared = c.edges.get(type_).map(|(e, _)| e.target.clone()).or_else(|| {
-            c.fields.iter().find_map(|(f, (spec, _))| spec.ref_info(f).filter(|(e, _, _)| e == type_).map(|(_, t, _)| t))
+        let declared = c.edges.get(type_).map(|(e, _)| (e.target.clone(), e.fields.clone())).or_else(|| {
+            c.fields.iter().find_map(|(f, (spec, _))| spec.ref_info(f).filter(|r| r.edge == type_).map(|r| (r.target, r.edge_fields)))
         });
         match declared {
             None => ctx.out.warnings.push(format!("edge `{type_}` is not declared for {} (kept)", s.type_)),
-            Some(t) if !Catalog::satisfies(&d.type_, &d.labels, t.as_deref()) => {
-                ctx.out.warnings.push(format!("`{type_}` expects {} but {:?} is a {}", t.unwrap_or_default(), d.name, d.type_))
+            Some((t, fields)) => {
+                if !Catalog::satisfies(&d.type_, &d.labels, t.as_deref()) {
+                    ctx.out.warnings.push(format!("`{type_}` expects {} but {:?} is a {}", t.unwrap_or_default(), d.name, d.type_));
+                }
+                let (checked, errors, warnings) = catalog::check_fields(&fields, &props, &format!("edge `{type_}`"));
+                if !errors.is_empty() {
+                    return invalid(format!("edge `{type_}`: {}", errors.join("; ")));
+                }
+                ctx.out.warnings.extend(warnings);
+                props = checked;
             }
-            Some(_) => {}
         }
     }
     let dup = sqlx::query("SELECT id FROM edges WHERE src = $1 AND type = $2 AND dst = $3 AND deleted_at IS NULL AND valid_to IS NULL LIMIT 1")

@@ -199,11 +199,12 @@ impl Sandbox {
         let (cat_version, dts) = app.dts().await;
         if s.dts_version != cat_version {
             std::fs::write(s.dir.join("kb.d.ts"), dts.as_bytes())?;
+            std::fs::write(s.dir.join("views.ts"), views_module(&app.views))?;
             s.dts_version = cat_version;
         }
         let file = s.dir.join(format!("run_{n}.ts"));
         let src = format!(
-            "import type {{ Kb, Session }} from \"./kb.d.ts\";\nexport default async function main(kb: Kb, session: Session): Promise<unknown> {{\n{code}\n}}\n"
+            "import type {{ Kb, Session }} from \"./kb.d.ts\"; import {{ makeViews }} from \"./views.ts\";\nexport default async function main(kb: Kb, session: Session): Promise<unknown> {{ kb.views = makeViews(kb);\n{code}\n}}\n"
         );
         std::fs::write(&file, src)?;
         let mut out = RunOutput { session: s.id.clone(), ..Default::default() };
@@ -294,6 +295,18 @@ impl Sandbox {
     }
 }
 
+/// The saved views as a module the run files import. Not type-checked (a
+/// broken view must not fail every run's check); each view is a function body
+/// with `kb` and `args` in scope.
+fn views_module(views: &std::collections::BTreeMap<String, crate::catalog::ViewSpec>) -> String {
+    let mut out = String::from("// @ts-nocheck\n// Generated from the catalog's views.\nexport function makeViews(kb: any): any {\n  const views: any = {};\n");
+    for (name, v) in views {
+        out.push_str(&format!("  views[{name:?}] = async (args = {{}}) => {{\n{}\n  }};\n", v.code));
+    }
+    out.push_str("  return views;\n}\n");
+    out
+}
+
 fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max { s.to_owned() } else { format!("{}… ({} more bytes)", &s[..s.floor_char_boundary(max)], s.len() - max) }
 }
@@ -335,7 +348,7 @@ async fn dispatch(app: &App, s: &mut Session, method: &str, p: Value, actor: &st
             graph::get(pool, id).await
         }
         "find" => Ok(Value::Array(graph::find(pool, &serde_json::from_value(p)?).await?)),
-        "resolve" => Ok(Value::Array(search::resolve(pool, &app.embedder, &serde_json::from_value(p)?).await?)),
+        "resolve" => Ok(Value::Array(search::resolve(pool, &app.embedder, &serde_json::from_value(p)?, &app.catalog().await.unique_fields()).await?)),
         "neighbors" => graph::neighbors(pool, &serde_json::from_value(p)?).await,
         "path" => graph::path(pool, str_param(&p, "from")?, str_param(&p, "to")?, p.get("max_depth").and_then(Value::as_u64).map(|d| d as u32)).await,
         "events" => Ok(Value::Array(graph::events(pool, &serde_json::from_value(p)?).await?)),
@@ -366,7 +379,7 @@ async fn dispatch(app: &App, s: &mut Session, method: &str, p: Value, actor: &st
                 Op::UpsertNode { id: None, tmp, .. } => {
                     let label = tmp.clone().unwrap_or_else(|| format!("n{}", s.changeset.len()));
                     let op = match op {
-                        Op::UpsertNode { id, type_, name, aliases, props, traits, .. } => Op::UpsertNode { id, tmp: Some(label.clone()), type_, name, aliases, props, traits },
+                        Op::UpsertNode { id, type_, name, aliases, props, traits, as_of, .. } => Op::UpsertNode { id, tmp: Some(label.clone()), type_, name, aliases, props, traits, as_of },
                         o => o,
                     };
                     s.changeset.push(op);

@@ -10,7 +10,9 @@
 # through apply_changes (with duplicate refusal), the embedding worker,
 # hybrid search, the sandbox (a query, a type error, denied file access), the
 # librarian loop, documents in both stores (upload, attach, extraction,
-# capability warnings, reading, search), the web UI and its API auth, the readiness check and the
+# capability warnings, reading, search), schema features (identity keys,
+# dated links, edge props, views, composed sensor kinds, catalog migrations),
+# the web UI and its API auth, the readiness check and the
 # backup.
 #
 # Run with: nix build .#almanac-test -L   (needs KVM)
@@ -94,7 +96,7 @@ testers.runNixOSTest {
         machine.wait_until_succeeds("test \"$(sudo -u postgres psql -tAd almanac -c 'SELECT count(*) FROM docs WHERE embedding IS NULL')\" = 0", timeout=60)
         r = mcp("search", {"text": "water filter"})
         assert r["hits"][0]["kind"] == "event", r
-        r = mcp("find", {"trait": "purchasable", "where": {"warranty_until": {"lt": "2027-01-01"}}})
+        r = mcp("find", {"trait": "warrantied", "where": {"warranty_until": {"lt": "2027-01-01"}}})
         assert [n["name"] for n in r["nodes"]] == ["Kitchen fridge"], r
 
     with subtest("sandbox"):
@@ -156,6 +158,31 @@ testers.runNixOSTest {
         machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' http://127.0.0.1:8099/api/documents/{manual}/file | grep -q 'PDF-1.4 fake'")
         machine.succeed(f"curl -fsS -o /tmp/back.pdf -H 'X-Authentik-Username: alice' http://127.0.0.1:8099/api/documents/{warranty}/file && cmp /tmp/warranty.pdf /tmp/back.pdf")
         machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' http://127.0.0.1:8099/api/documents/{warranty}/thumb | grep -q '<svg'")
+
+    with subtest("schema: identity keys, dated links, edge props, views, sensors, migrations"):
+        r = mcp("apply_changes", {"ops": [
+            {"op": "upsert_node", "tmp": "pc", "type": "computer", "name": "box", "props": {"cpu_model": "Ryzen", "ram_gb": 32}},
+            {"op": "upsert_node", "tmp": "pool", "type": "storage_pool", "name": "tank", "props": {"kind": "zfs", "layout": "mirror", "hosted_on": "tmp:pc"}},
+            {"op": "upsert_node", "type": "drive", "name": "disk one", "as_of": "2024-01-01",
+             "props": {"serial": "SN-1", "capacity_tb": 12, "installed_in": "tmp:pc", "pool": {"id": "tmp:pool", "props": {"vdev": "mirror-0", "role": "data"}}}},
+        ]})
+        assert r["committed"], r
+        dup = mcp("apply_changes", {"ops": [{"op": "upsert_node", "type": "drive", "name": "other", "props": {"serial": "sn-1"}}]})
+        assert not dup["ok"] and "serial" in dup["errors"][0], dup
+        assert mcp("resolve", {"name": "SN-1"})["candidates"][0]["name"] == "disk one"
+        mcp("apply_changes", {"ops": [{"op": "upsert_node", "id": "disk one", "as_of": "2026-06-01", "props": {"installed_in": "Kitchen fridge"}}]})
+        edges = {(e["type"], e["node"]["name"]): e for e in mcp("get", {"id": "disk one"})["edges"]}
+        assert edges[("installed_in", "box")]["valid_to"] == "2026-06-01", edges
+        assert edges[("member_of", "tank")]["props"] == {"role": "data", "vdev": "mirror-0"}, edges
+        summary = mcp("run_view", {"name": "storage_poolSummary", "args": {"id": "tank"}})["result"]
+        assert summary["raw_tb"] == 12 and "mirror-0" in summary["members"][0], summary
+        assert mcp("run_view", {"name": "computerSummary", "args": {"id": "box"}})["result"]["drives"] == [], "the drive moved out"
+        r = mcp("apply_changes", {"ops": [
+            {"op": "upsert_node", "tmp": "s", "type": "sensor", "name": "attic", "traits": ["temperature_sensor"], "props": {"ha_entity_id": "sensor.attic"}},
+            {"op": "log_event", "node": "tmp:s", "kind": "temperature_reading", "props": {"value_c": 41.5}},
+        ]})
+        assert r["committed"] and not r["warnings"], r
+        machine.succeed("test \"$(sudo -u postgres psql -tAd almanac -c \"SELECT count(*) FROM catalog_migrations WHERE name = '0001-computer-cpu-fields'\")\" = 1")
 
     with subtest("check and backup"):
         machine.succeed("systemctl start check-almanac.service")

@@ -1,7 +1,8 @@
 {
+  "version": 2,
   "traits": {
-    "purchasable": {
-      "description": "Something bought: make, model, serial, when, where and for how much.",
+    "product": {
+      "description": "A manufactured item: what it is.",
       "fields": {
         "make": {
           "type": "string",
@@ -11,9 +12,20 @@
           "type": "string",
           "description": "Model name or number"
         },
-        "serial": {
-          "type": "string"
+        "sku": {
+          "type": "string",
+          "description": "Part or catalog number"
         },
+        "serial": {
+          "type": "string",
+          "description": "Serial number",
+          "unique": true
+        }
+      }
+    },
+    "acquired": {
+      "description": "Bought or received: how it was acquired.",
+      "fields": {
         "purchased_on": {
           "type": "date"
         },
@@ -24,29 +36,85 @@
           "type": "string",
           "description": "ISO 4217, default USD"
         },
+        "vendor": {
+          "type": "ref",
+          "edge": "purchased_from",
+          "target": "organization",
+          "description": "Where it was bought"
+        },
+        "order_number": {
+          "type": "string"
+        },
+        "condition": {
+          "type": "enum",
+          "values": [
+            "new",
+            "used",
+            "refurbished",
+            "gift"
+          ]
+        }
+      }
+    },
+    "warrantied": {
+      "description": "Covered by a warranty. Link the warranty document with a document about this node.",
+      "fields": {
         "warranty_until": {
           "type": "date"
         },
-        "vendor": {
+        "warranty_provider": {
           "type": "ref",
-          "target": "organization",
-          "edge": "purchased_from",
-          "description": "Where it was bought"
+          "edge": "warranty_by",
+          "target": "organization"
+        },
+        "warranty_terms": {
+          "type": "string"
         }
       }
     },
     "located": {
-      "description": "Has a physical location (a room, a home, a city).",
+      "description": "Has a physical place (a room, a home, a city). Moves are dated.",
       "fields": {
         "location": {
           "type": "ref",
+          "edge": "located_in",
           "target": "place",
-          "edge": "located_in"
+          "history": true
+        },
+        "location_detail": {
+          "type": "string",
+          "description": "Where exactly: 'top shelf, left', 'behind the access panel'"
+        }
+      }
+    },
+    "installed": {
+      "description": "Was installed, by someone, on a date.",
+      "fields": {
+        "installed_on": {
+          "type": "date"
+        },
+        "installed_by": {
+          "type": "ref",
+          "edge": "installed_by",
+          "description": "The contractor or person who installed it"
+        }
+      }
+    },
+    "installable": {
+      "description": "A part that sits inside something else (a drive in a computer). Installs and removals are dated, so the history of what was where is kept.",
+      "traits": [
+        "installed"
+      ],
+      "fields": {
+        "installed_in": {
+          "type": "ref",
+          "edge": "installed_in",
+          "history": true
         }
       }
     },
     "maintainable": {
-      "description": "Needs maintenance; log it as `maintenance` or `repair` events.",
+      "description": "Needs upkeep; log it as events.",
       "fields": {
         "maintenance_interval_days": {
           "type": "integer",
@@ -55,7 +123,7 @@
       },
       "events": {
         "maintenance": {
-          "description": "Routine maintenance (filter change, oil change, cleaning).",
+          "description": "Routine upkeep (filter change, oil change, cleaning).",
           "fields": {
             "task": {
               "type": "string"
@@ -77,28 +145,8 @@
             }
           },
           "refs": {
-            "vendor": "organization"
-          }
-        },
-        "upgrade": {
-          "description": "A part was replaced or added to improve it (new GPU, more RAM). Also update the props it changes.",
-          "fields": {
-            "change": {
-              "type": "string"
-            },
-            "from": {
-              "type": "string"
-            },
-            "to": {
-              "type": "string"
-            },
-            "cost": {
-              "type": "number"
-            }
-          },
-          "refs": {
             "vendor": "organization",
-            "part": ""
+            "part": "part_model"
           }
         },
         "repair": {
@@ -118,7 +166,72 @@
             }
           },
           "refs": {
+            "vendor": "organization",
+            "part": ""
+          }
+        },
+        "upgrade": {
+          "description": "Improved by replacing or adding something. Also update the props it changes.",
+          "fields": {
+            "change": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "cost": {
+              "type": "number"
+            }
+          },
+          "refs": {
+            "vendor": "organization",
+            "part": ""
+          }
+        },
+        "inspection": {
+          "description": "Checked, with a result.",
+          "fields": {
+            "result": {
+              "type": "string"
+            },
+            "notes": {
+              "type": "string"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "performed_by": {
+              "type": "string"
+            }
+          },
+          "refs": {
             "vendor": "organization"
+          }
+        }
+      }
+    },
+    "uses_parts": {
+      "description": "Takes consumables (filters, bulbs, batteries).",
+      "fields": {
+        "uses": {
+          "type": "list",
+          "items": {
+            "type": "ref",
+            "edge": "uses",
+            "target": "part_model"
+          },
+          "description": "Part models it takes",
+          "edge_fields": {
+            "quantity": {
+              "type": "integer"
+            },
+            "slot": {
+              "type": "string",
+              "description": "Which one, where it goes"
+            }
           }
         }
       }
@@ -154,15 +267,6 @@
         },
         "website": {
           "type": "string"
-        }
-      }
-    },
-    "component": {
-      "description": "Part of something larger (a GPU in a computer, a room in a home).",
-      "fields": {
-        "part_of": {
-          "type": "ref",
-          "edge": "part_of"
         }
       }
     },
@@ -206,19 +310,102 @@
           "description": "Where to open it (e.g. in Paperless)"
         }
       }
+    },
+    "temperature_sensor": {
+      "description": "Measures temperature.",
+      "events": {
+        "temperature_reading": {
+          "description": "A temperature worth keeping.",
+          "fields": {
+            "value_c": {
+              "type": "number",
+              "description": "Degrees Celsius"
+            }
+          }
+        }
+      }
+    },
+    "humidity_sensor": {
+      "description": "Measures relative humidity.",
+      "events": {
+        "humidity_reading": {
+          "description": "A humidity reading worth keeping.",
+          "fields": {
+            "value_pct": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    "power_meter": {
+      "description": "Measures electrical power and energy.",
+      "fields": {
+        "max_load_w": {
+          "type": "integer"
+        }
+      },
+      "events": {
+        "power_reading": {
+          "description": "A power/energy reading worth keeping.",
+          "fields": {
+            "watts": {
+              "type": "number"
+            },
+            "kwh_total": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    "leak_sensor": {
+      "description": "Detects water.",
+      "events": {
+        "leak_alarm": {
+          "description": "The sensor detected water (or cleared).",
+          "fields": {
+            "wet": {
+              "type": "boolean"
+            },
+            "notes": {
+              "type": "string"
+            }
+          }
+        }
+      }
     }
   },
   "types": {
     "place": {
-      "description": "A location: a home, a room, a city, a country, a venue. Rooms are located_in their home.",
+      "description": "A location: a home, a room, an area, a city, a venue. Rooms are located_in their home; areas in their room.",
       "traits": [
         "located",
+        "maintainable",
         "tagged"
       ],
       "fields": {
         "kind": {
+          "type": "enum",
+          "values": [
+            "home",
+            "room",
+            "area",
+            "outbuilding",
+            "yard",
+            "city",
+            "country",
+            "venue"
+          ]
+        },
+        "floor": {
           "type": "string",
-          "description": "home, room, city, country, venue, ..."
+          "suggestions": [
+            "basement",
+            "1",
+            "2",
+            "attic"
+          ]
         },
         "address": {
           "type": "string"
@@ -232,7 +419,7 @@
       }
     },
     "organization": {
-      "description": "A company, store, service provider, school, club.",
+      "description": "A company, store, contractor, service provider, school, club.",
       "traits": [
         "contactable",
         "located",
@@ -241,7 +428,14 @@
       "fields": {
         "kind": {
           "type": "string",
-          "description": "store, contractor, employer, ..."
+          "suggestions": [
+            "store",
+            "contractor",
+            "manufacturer",
+            "utility",
+            "employer",
+            "service"
+          ]
         }
       }
     },
@@ -264,13 +458,13 @@
         },
         "lives_in": {
           "type": "ref",
-          "target": "place",
-          "edge": "lives_in"
+          "edge": "lives_in",
+          "target": "place"
         },
         "works_at": {
           "type": "ref",
-          "target": "organization",
-          "edge": "works_at"
+          "edge": "works_at",
+          "target": "organization"
         }
       },
       "edges": {
@@ -279,30 +473,23 @@
           "target": "person"
         },
         "related_to": {
-          "description": "Family; put the relation in props.relation",
-          "target": "person"
-        }
-      }
-    },
-    "appliance": {
-      "description": "A household appliance (fridge, dishwasher, furnace, water heater).",
-      "traits": [
-        "purchasable",
-        "located",
-        "maintainable",
-        "tagged"
-      ],
-      "fields": {
-        "category": {
-          "type": "string",
-          "description": "refrigerator, dishwasher, hvac, ..."
+          "description": "Family",
+          "target": "person",
+          "fields": {
+            "relation": {
+              "type": "string",
+              "description": "mother, cousin, ..."
+            }
+          }
         }
       }
     },
     "computer": {
-      "description": "A computer, server or similar device.",
+      "description": "A computer: workstation, server, laptop, phone, single-board computer. Drives and GPUs are their own nodes, installed_in it; CPU, RAM, motherboard and network are fields.",
       "traits": [
-        "purchasable",
+        "product",
+        "acquired",
+        "warrantied",
         "located",
         "maintainable",
         "tagged"
@@ -311,51 +498,440 @@
         "hostname": {
           "type": "string"
         },
+        "flake_host": {
+          "type": "string",
+          "description": "Host name in nix-config (romeo-2)"
+        },
+        "fqdn": {
+          "type": "string"
+        },
+        "role": {
+          "type": "enum",
+          "values": [
+            "workstation",
+            "server",
+            "laptop",
+            "phone",
+            "tablet",
+            "sbc",
+            "vm",
+            "appliance"
+          ]
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "form_factor": {
+          "type": "enum",
+          "values": [
+            "tower",
+            "mini",
+            "rack",
+            "laptop",
+            "sbc",
+            "handheld"
+          ]
+        },
         "os": {
           "type": "string"
         },
-        "cpu": {
+        "motherboard": {
           "type": "string"
         },
-        "gpu": {
+        "bios_version": {
           "type": "string"
         },
-        "ram_gb": {
+        "cpu_model": {
+          "type": "string"
+        },
+        "cpu_cores": {
+          "type": "integer"
+        },
+        "cpu_threads": {
+          "type": "integer"
+        },
+        "cpu_boost_ghz": {
           "type": "number"
         },
-        "storage": {
+        "ram_gb": {
+          "type": "integer",
+          "description": "Installed (not what the OS reports)"
+        },
+        "ram_type": {
+          "type": "enum",
+          "values": [
+            "DDR3",
+            "DDR4",
+            "DDR5",
+            "LPDDR4",
+            "LPDDR5"
+          ]
+        },
+        "ram_speed_mts": {
+          "type": "integer"
+        },
+        "network": {
           "type": "list",
           "items": {
             "type": "string"
           }
         },
-        "role": {
-          "type": "string",
-          "description": "workstation, server, laptop, ..."
+        "psu": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
         }
       }
     },
-    "component": {
-      "description": "A part inside something else (a GPU, a drive, a filter).",
+    "gpu": {
+      "description": "A graphics card or accelerator, installed_in a computer.",
       "traits": [
-        "purchasable",
-        "component",
+        "product",
+        "acquired",
+        "warrantied",
+        "installable",
+        "tagged"
+      ],
+      "fields": {
+        "chip": {
+          "type": "string",
+          "description": "Navi 23, Battlemage G21, ..."
+        },
+        "vram_gb": {
+          "type": "integer"
+        },
+        "pci_id": {
+          "type": "string",
+          "description": "vendor:device, e.g. 1002:73ef"
+        },
+        "purpose": {
+          "type": "list",
+          "items": {
+            "type": "enum",
+            "values": [
+              "display",
+              "llm",
+              "encode",
+              "gaming",
+              "compute"
+            ]
+          }
+        },
+        "slot": {
+          "type": "string"
+        }
+      }
+    },
+    "drive": {
+      "description": "A storage drive, installed_in a computer and optionally a member_of a storage pool (with its vdev and role).",
+      "traits": [
+        "product",
+        "acquired",
+        "warrantied",
+        "installable",
+        "tagged"
+      ],
+      "fields": {
+        "media": {
+          "type": "enum",
+          "values": [
+            "hdd",
+            "ssd"
+          ]
+        },
+        "interface": {
+          "type": "enum",
+          "values": [
+            "sata",
+            "sas",
+            "nvme",
+            "usb"
+          ]
+        },
+        "capacity_tb": {
+          "type": "number",
+          "description": "As marketed (decimal TB)"
+        },
+        "form_factor": {
+          "type": "enum",
+          "values": [
+            "3.5in",
+            "2.5in",
+            "m.2-2280",
+            "m.2-2242",
+            "u.2",
+            "external"
+          ]
+        },
+        "rpm": {
+          "type": "integer"
+        },
+        "firmware": {
+          "type": "string"
+        },
+        "status": {
+          "type": "enum",
+          "values": [
+            "in_use",
+            "spare",
+            "failed",
+            "retired"
+          ]
+        },
+        "bay": {
+          "type": "string",
+          "description": "Physical slot or label"
+        },
+        "pool": {
+          "type": "ref",
+          "edge": "member_of",
+          "target": "storage_pool",
+          "history": true,
+          "edge_fields": {
+            "vdev": {
+              "type": "string",
+              "description": "raidz2-0, mirror-1, ..."
+            },
+            "role": {
+              "type": "enum",
+              "values": [
+                "data",
+                "spare",
+                "cache",
+                "log",
+                "special"
+              ]
+            }
+          }
+        }
+      },
+      "events": {
+        "smart_check": {
+          "description": "A SMART self-report worth keeping.",
+          "fields": {
+            "power_on_hours": {
+              "type": "integer"
+            },
+            "reallocated_sectors": {
+              "type": "integer"
+            },
+            "pending_sectors": {
+              "type": "integer"
+            },
+            "temperature_c": {
+              "type": "number"
+            },
+            "result": {
+              "type": "string"
+            }
+          }
+        },
+        "failure": {
+          "description": "The drive failed or was faulted.",
+          "fields": {
+            "symptom": {
+              "type": "string"
+            },
+            "detected_by": {
+              "type": "string"
+            }
+          }
+        },
+        "resilver": {
+          "description": "A pool rebuilt onto this drive.",
+          "fields": {
+            "duration_h": {
+              "type": "number"
+            },
+            "result": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "storage_pool": {
+      "description": "A pool built from drives (ZFS, bcachefs, ...), hosted_on a computer.",
+      "traits": [
+        "tagged"
+      ],
+      "fields": {
+        "kind": {
+          "type": "enum",
+          "values": [
+            "zfs",
+            "bcachefs",
+            "btrfs",
+            "mdraid",
+            "lvm"
+          ]
+        },
+        "layout": {
+          "type": "string",
+          "suggestions": [
+            "mirror",
+            "raidz1",
+            "raidz2",
+            "raidz3",
+            "tiered"
+          ]
+        },
+        "usable_tb": {
+          "type": "number"
+        },
+        "encrypted": {
+          "type": "boolean"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "hosted_on": {
+          "type": "ref",
+          "edge": "hosted_on",
+          "target": "computer"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "appliance": {
+      "description": "A household appliance or system: fridge, dishwasher, furnace, water heater.",
+      "traits": [
+        "product",
+        "acquired",
+        "warrantied",
+        "located",
+        "installed",
+        "maintainable",
+        "uses_parts",
         "tagged"
       ],
       "fields": {
         "category": {
+          "type": "string",
+          "suggestions": [
+            "refrigerator",
+            "freezer",
+            "dishwasher",
+            "washer",
+            "dryer",
+            "range",
+            "oven",
+            "microwave",
+            "furnace",
+            "air_conditioner",
+            "heat_pump",
+            "water_heater",
+            "water_softener",
+            "garage_door_opener",
+            "sump_pump"
+          ]
+        },
+        "fuel": {
+          "type": "enum",
+          "values": [
+            "electric",
+            "gas",
+            "propane",
+            "none"
+          ]
+        },
+        "power_w": {
+          "type": "integer"
+        },
+        "capacity": {
+          "type": "string",
+          "description": "50 gal, 4.5 cu ft, ..."
+        },
+        "manufactured_on": {
+          "type": "date",
+          "description": "From the label; differs from purchase"
+        }
+      }
+    },
+    "part_model": {
+      "description": "A kind of consumable or replacement part (not one physical item): a filter size, a bulb type, a battery.",
+      "traits": [
+        "product",
+        "tagged"
+      ],
+      "fields": {
+        "category": {
+          "type": "string",
+          "suggestions": [
+            "filter",
+            "bulb",
+            "battery",
+            "belt",
+            "cartridge",
+            "blade"
+          ]
+        },
+        "spec": {
+          "type": "string",
+          "description": "16x25x1 MERV 11, A19 E26 2700K, CR2032, ..."
+        },
+        "typical_price": {
+          "type": "number"
+        },
+        "where_to_buy": {
+          "type": "ref",
+          "edge": "sold_by",
+          "target": "organization"
+        }
+      }
+    },
+    "sensor": {
+      "description": "A sensor device. Add its kind as extra traits (temperature_sensor, humidity_sensor, power_meter, leak_sensor), which declare its readings. High-frequency data stays in Home Assistant/Prometheus; record readings worth keeping as events.",
+      "traits": [
+        "product",
+        "acquired",
+        "located",
+        "tagged"
+      ],
+      "fields": {
+        "kind": {
+          "type": "string",
+          "suggestions": [
+            "temperature",
+            "humidity",
+            "power",
+            "leak",
+            "door",
+            "motion",
+            "air_quality"
+          ]
+        },
+        "ha_entity_id": {
+          "type": "string",
+          "description": "Home Assistant entity (sensor.attic_temperature)",
+          "unique": true
+        },
+        "prometheus_query": {
           "type": "string"
         },
-        "specs": {
-          "type": "string"
+        "battery": {
+          "type": "string",
+          "description": "CR2032, AA x2, mains"
+        },
+        "measures": {
+          "type": "ref",
+          "edge": "measures",
+          "history": true,
+          "description": "What it watches (a room, an appliance)"
         }
       }
     },
     "vehicle": {
       "description": "A car, bike or other vehicle.",
       "traits": [
-        "purchasable",
+        "product",
+        "acquired",
+        "warrantied",
         "maintainable",
+        "uses_parts",
         "tagged"
       ],
       "fields": {
@@ -363,7 +939,8 @@
           "type": "integer"
         },
         "vin": {
-          "type": "string"
+          "type": "string",
+          "unique": true
         },
         "plate": {
           "type": "string"
@@ -390,16 +967,16 @@
           "type": "list",
           "items": {
             "type": "ref",
-            "target": "place",
-            "edge": "visited"
+            "edge": "visited",
+            "target": "place"
           }
         },
         "companions": {
           "type": "list",
           "items": {
             "type": "ref",
-            "target": "person",
-            "edge": "with"
+            "edge": "with",
+            "target": "person"
           }
         }
       }
@@ -407,7 +984,7 @@
     "account": {
       "description": "An online account or subscription. Never store passwords or secrets here.",
       "traits": [
-        "purchasable",
+        "acquired",
         "tagged"
       ],
       "fields": {
@@ -452,7 +1029,15 @@
       "fields": {
         "kind": {
           "type": "string",
-          "description": "manual, contract, receipt, warranty, policy, ..."
+          "suggestions": [
+            "manual",
+            "contract",
+            "receipt",
+            "warranty",
+            "policy",
+            "invoice",
+            "spec_sheet"
+          ]
         },
         "issued_on": {
           "type": "date"
@@ -469,6 +1054,28 @@
           "description": "What the document is about"
         }
       }
+    }
+  },
+  "views": {
+    "computerSummary": {
+      "description": "A computer's parts: GPUs, drives, pools and raw storage (from its installed parts).",
+      "args": "{ id: string }",
+      "code": "const c = await kb.get(args.id);\nconst inside = c.edges.filter((e) => e.direction === \"in\" && !e.valid_to && (e.type === \"installed_in\" || e.type === \"hosted_on\"));\nconst parts = await Promise.all(inside.map((e) => kb.get(e.node.id)));\nconst gpus = parts.filter((p) => p.type === \"gpu\");\nconst drives = parts.filter((p) => p.type === \"drive\");\nconst pools = parts.filter((p) => p.type === \"storage_pool\");\nreturn {\n  cpu: [c.props.cpu_model, c.props.cpu_cores && `${c.props.cpu_cores} cores / ${c.props.cpu_threads} threads`, c.props.cpu_boost_ghz && `${c.props.cpu_boost_ghz} GHz`].filter(Boolean).join(\", \"),\n  ram: c.props.ram_gb ? `${c.props.ram_gb} GB ${c.props.ram_type ?? \"\"}`.trim() : null,\n  gpus: gpus.map((g) => `${g.name}${g.props.vram_gb ? ` (${g.props.vram_gb} GB)` : \"\"}`),\n  drives: drives.map((d) => `${d.name}: ${d.props.capacity_tb ?? \"?\"} TB ${d.props.media ?? \"\"} ${d.props.interface ?? \"\"}`.trim()),\n  raw_storage_tb: Math.round(sum(drives, (d) => Number(d.props.capacity_tb ?? 0)) * 100) / 100,\n  pools: pools.map((p) => `${p.name}: ${p.props.kind ?? \"\"} ${p.props.layout ?? \"\"}${p.props.usable_tb ? `, ${p.props.usable_tb} TB usable` : \"\"}`),\n};"
+    },
+    "storage_poolSummary": {
+      "description": "A pool's member drives with vdev and role, and its raw capacity.",
+      "args": "{ id: string }",
+      "code": "const p = await kb.get(args.id);\nconst members = p.edges.filter((e) => e.type === \"member_of\" && e.direction === \"in\" && !e.valid_to);\nconst drives = await Promise.all(members.map((e) => kb.get(e.node.id)));\nreturn {\n  members: members.map((e, i) => `${e.props.vdev ?? \"?\"} \u00b7 ${e.props.role ?? \"data\"} \u00b7 ${drives[i].name} (${drives[i].props.capacity_tb ?? \"?\"} TB)`).sort(),\n  drives: drives.length,\n  raw_tb: Math.round(sum(drives, (d) => Number(d.props.capacity_tb ?? 0)) * 100) / 100,\n  former_members: p.edges.filter((e) => e.type === \"member_of\" && e.direction === \"in\" && e.valid_to).map((e) => `${e.node.name} (until ${e.valid_to})`),\n};"
+    },
+    "maintenanceDue": {
+      "description": "Upkeep that is due or overdue: from each maintainable thing's last maintenance (its next_due, or last date + interval).",
+      "args": "{ within_days?: number }",
+      "code": "const within = Number(args.within_days ?? 30);\nconst horizon = addDays(today(), within);\nconst things = await kb.find({ trait: \"maintainable\", limit: 500 });\nconst out = [];\nfor (const t of things) {\n  const [last] = await kb.events({ node: t.id, kind: \"maintenance\", limit: 1 });\n  const interval = Number(t.props.maintenance_interval_days ?? 0);\n  let due = last?.props?.next_due ?? null;\n  if (!due && last && interval) due = addDays(last.at.slice(0, 10), interval);\n  if (!last && !interval) continue;\n  if (!due) { out.push({ id: t.id, name: t.name, type: t.type, due: null, status: \"never recorded\", interval_days: interval }); continue; }\n  if (due <= horizon) out.push({ id: t.id, name: t.name, type: t.type, due, status: due < today() ? \"overdue\" : \"due\", last: last?.at?.slice(0, 10), task: last?.props?.task });\n}\nreturn sortBy(out, (x) => x.due ?? \"0000\");"
+    },
+    "warrantiesExpiring": {
+      "description": "Things whose warranty has ended or ends soon.",
+      "args": "{ within_days?: number }",
+      "code": "const horizon = addDays(today(), Number(args.within_days ?? 180));\nconst xs = await kb.find({ trait: \"warrantied\", where: { warranty_until: { lte: horizon } }, order_by: \"warranty_until\", limit: 500 });\nreturn xs.map((x) => ({ id: x.id, name: x.name, type: x.type, warranty_until: x.props.warranty_until, status: x.props.warranty_until < today() ? \"expired\" : \"expiring\" }));"
     }
   }
 }

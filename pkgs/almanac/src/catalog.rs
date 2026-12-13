@@ -45,19 +45,55 @@ pub struct FieldSpec {
     /// For `ref`: the edge type the field is stored as (defaults to the field name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<String>,
+    /// Unique within the node's type: an identity key (serial, VIN). A second
+    /// node with the same value is refused, and `resolve` matches on it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unique: bool,
+    /// For `ref`: keep history. Replacing the value ends the old edge
+    /// (valid_to) and dates the new one (valid_from), instead of deleting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub history: bool,
+    /// For `ref`: typed props carried on the edge (a drive's vdev in a pool).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub edge_fields: BTreeMap<String, FieldSpec>,
+    /// Suggested values for an open-ended string (UI choices, prompts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// What a ref field (or a list of refs) stores.
+#[derive(Debug, Clone)]
+pub struct RefInfo {
+    pub edge: String,
+    pub target: Option<String>,
+    pub list: bool,
+    pub history: bool,
+    pub edge_fields: BTreeMap<String, FieldSpec>,
 }
 
 impl FieldSpec {
-    /// For a ref field (or a list of refs): (edge type, target, is_list).
-    pub fn ref_info(&self, field: &str) -> Option<(String, Option<String>, bool)> {
-        match self.kind {
-            FieldKind::Ref => Some((self.edge.clone().unwrap_or_else(|| field.to_owned()), self.target.clone(), false)),
-            FieldKind::List => {
-                let it = self.items.as_ref()?;
-                (it.kind == FieldKind::Ref).then(|| (it.edge.clone().unwrap_or_else(|| field.to_owned()), it.target.clone(), true))
-            }
-            _ => None,
-        }
+    /// For a ref field (or a list of refs): how it is stored.
+    pub fn ref_info(&self, field: &str) -> Option<RefInfo> {
+        let (spec, list) = match self.kind {
+            FieldKind::Ref => (self, false),
+            FieldKind::List => match self.items.as_deref() {
+                Some(it) if it.kind == FieldKind::Ref => (it, true),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(RefInfo {
+            edge: spec.edge.clone().unwrap_or_else(|| field.to_owned()),
+            target: spec.target.clone(),
+            list,
+            // `history`/`edge_fields` may sit on the list or on its items.
+            history: spec.history || self.history,
+            edge_fields: if spec.edge_fields.is_empty() { self.edge_fields.clone() } else { spec.edge_fields.clone() },
+        })
     }
 }
 
@@ -67,6 +103,9 @@ pub struct EdgeSpec {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// Typed props on the edge.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, FieldSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
@@ -99,10 +138,30 @@ pub struct Shape {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CatalogFile {
+    /// Bumped when the catalog changes shape; informational (migrations are
+    /// tracked by name, see src/migrations.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
     #[serde(default)]
     pub traits: BTreeMap<String, Shape>,
     #[serde(default)]
     pub types: BTreeMap<String, Shape>,
+    /// Saved views: named SDK functions (see ViewSpec).
+    #[serde(default)]
+    pub views: BTreeMap<String, ViewSpec>,
+}
+
+/// A saved view: a TypeScript function body with `kb` and `args` in scope,
+/// callable as `kb.views.<name>(args)` in the sandbox, from MCP (run_view) and
+/// from the web UI. A view named `<type>Summary` is shown on that type's pages.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ViewSpec {
+    #[serde(default)]
+    pub description: String,
+    /// The TypeScript type of `args` (default: an open object).
+    #[serde(default)]
+    pub args: Option<String>,
+    pub code: String,
 }
 
 /// A type (or a node's type plus extra traits) with everything merged in.
@@ -236,6 +295,14 @@ impl Catalog {
         })
     }
 
+    /// Names of all identity-key (`unique`) fields, for resolve.
+    pub fn unique_fields(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.composed.values().flat_map(|c| c.fields.iter().filter(|(_, (s, _))| s.unique).map(|(f, _)| f.clone())).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// A compact text outline for prompts.
     pub fn outline(&self) -> String {
         let mut s = String::from("Traits:\n");
@@ -261,10 +328,24 @@ impl Catalog {
 }
 
 fn field_brief(f: &str, spec: &FieldSpec) -> String {
-    match spec.ref_info(f) {
-        Some((edge, target, list)) => format!("{f}: ref{}{} (edge {edge})", if list { "[]" } else { "" }, target.map(|t| format!("<{t}>")).unwrap_or_default()),
+    let mut s = match spec.ref_info(f) {
+        Some(r) => format!(
+            "{f}: ref{}{} (edge {}{}{})",
+            if r.list { "[]" } else { "" },
+            r.target.map(|t| format!("<{t}>")).unwrap_or_default(),
+            r.edge,
+            if r.history { ", dated" } else { "" },
+            if r.edge_fields.is_empty() { String::new() } else { format!(", edge props {}", r.edge_fields.keys().cloned().collect::<Vec<_>>().join("/")) }
+        ),
         None => format!("{f}: {}", kind_name(spec)),
+    };
+    if spec.unique {
+        s.push_str(" unique");
     }
+    if !spec.suggestions.is_empty() {
+        s.push_str(&format!(" e.g. {}", spec.suggestions.iter().take(6).cloned().collect::<Vec<_>>().join("/")));
+    }
+    s
 }
 
 fn kind_name(spec: &FieldSpec) -> String {
@@ -308,15 +389,56 @@ fn merge(out: &mut Composed, from: &str, shape: &Shape, errors: &mut Vec<String>
     }
 }
 
+/// A ref field's new value: the targets (node id, edge props) it should point at.
+#[derive(Debug, Clone)]
+pub struct RefSet {
+    pub field: String,
+    pub info: RefInfo,
+    /// Empty = clear.
+    pub targets: Vec<(String, Map<String, Value>)>,
+}
+
 /// Result of checking props against a composed type.
 #[derive(Debug, Default)]
 pub struct Checked {
     /// Props to store (ref fields removed).
     pub props: Map<String, Value>,
-    /// Ref fields found: (field, edge type, target, values). Null value = clear.
-    pub refs: Vec<(String, String, Option<String>, Vec<String>)>,
+    pub refs: Vec<RefSet>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+/// Check props against a set of field specs (edge or event props). Unknown
+/// props are kept, with a warning when `context` names what they belong to.
+pub fn check_fields(fields: &BTreeMap<String, FieldSpec>, props: &Map<String, Value>, context: &str) -> (Map<String, Value>, Vec<String>, Vec<String>) {
+    let (mut out, mut errors, mut warnings) = (Map::new(), Vec::new(), Vec::new());
+    for (k, v) in props {
+        match fields.get(k) {
+            Some(fs) if !v.is_null() => match check_value(fs, v) {
+                Ok(v) => {
+                    out.insert(k.clone(), v);
+                }
+                Err(e) => errors.push(format!("`{k}`: {e}")),
+            },
+            Some(_) => {}
+            None => {
+                if !fields.is_empty() {
+                    warnings.push(format!("`{k}` is not a field of {context} (kept)"));
+                }
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    (out, errors, warnings)
+}
+
+/// One ref target: "id", or {"id": "...", "props": {...}} for edge props.
+fn ref_target(v: &Value) -> Option<(String, Map<String, Value>)> {
+    match v {
+        Value::String(s) => Some((s.clone(), Map::new())),
+        Value::Object(o) => Some((o.get("id")?.as_str()?.to_owned(), o.get("props").and_then(Value::as_object).cloned().unwrap_or_default())),
+        _ => None,
+    }
 }
 
 pub fn check_props(c: &Composed, props: &Map<String, Value>) -> Checked {
@@ -332,24 +454,33 @@ pub fn check_props(c: &Composed, props: &Map<String, Value>) -> Checked {
                 out.props.insert(k.clone(), v.clone());
             }
             Some((spec, _)) => {
-                if let Some((edge, target, list)) = spec.ref_info(k) {
-                    let ids = match v {
+                if let Some(info) = spec.ref_info(k) {
+                    let raw: Vec<&Value> = match v {
                         Value::Null => vec![],
-                        Value::String(s) if !list => vec![s.clone()],
-                        Value::Array(a) if list => {
-                            let ids: Vec<String> = a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
-                            if ids.len() != a.len() {
-                                out.errors.push(format!("`{k}`: expected a list of node ids"));
-                                continue;
-                            }
-                            ids
+                        Value::Array(a) if info.list => a.iter().collect(),
+                        Value::Array(_) => {
+                            out.errors.push(format!("`{k}`: takes one node, not a list"));
+                            continue;
                         }
+                        one if !info.list => vec![one],
                         _ => {
-                            out.errors.push(format!("`{k}`: expected {}", if list { "a list of node ids" } else { "a node id" }));
+                            out.errors.push(format!("`{k}`: expected a list of node ids"));
                             continue;
                         }
                     };
-                    out.refs.push((k.clone(), edge, target, ids));
+                    let mut targets = Vec::new();
+                    for r in raw {
+                        match ref_target(r) {
+                            Some((id, props)) => {
+                                let (props, errs, warns) = check_fields(&info.edge_fields, &props, &format!("edge `{}`", info.edge));
+                                out.errors.extend(errs.into_iter().map(|e| format!("`{k}` edge {e}")));
+                                out.warnings.extend(warns);
+                                targets.push((id, props));
+                            }
+                            None => out.errors.push(format!("`{k}`: expected a node id or {{\"id\": ..., \"props\": {{...}}}}")),
+                        }
+                    }
+                    out.refs.push(RefSet { field: k.clone(), info, targets });
                     continue;
                 }
                 if v.is_null() {
@@ -479,16 +610,30 @@ fn ts_ident(name: &str) -> String {
 fn ts_props(name: &str, fields: &BTreeMap<String, FieldSpec>, out: &mut String) {
     out.push_str(&format!("export interface {name} {{\n"));
     for (f, spec) in fields {
-        if let Some((edge, target, list)) = spec.ref_info(f) {
+        if let Some(r) = spec.ref_info(f) {
             out.push_str(&format!(
-                "  // {f}: ref{} -> {} (stored as edge `{edge}`; set it via propose.upsertNode props, read it from edges)\n",
-                if list { " list" } else { "" },
-                target.unwrap_or_else(|| "any".into())
+                "  // {f}: ref{} -> {} (edge `{}`{}{}; set it in propose.upsertNode props as an id{}, read it from edges)\n",
+                if r.list { " list" } else { "" },
+                r.target.unwrap_or_else(|| "any".into()),
+                r.edge,
+                if r.history { ", dated: replacing ends the old edge, pass as_of" } else { "" },
+                if r.edge_fields.is_empty() { String::new() } else { format!(", edge props: {}", r.edge_fields.iter().map(|(k, v)| format!("{k}: {}", ts_type(v))).collect::<Vec<_>>().join(", ")) },
+                if r.edge_fields.is_empty() { "" } else { " or {id, props}" },
             ));
             continue;
         }
+        let mut doc: Vec<String> = Vec::new();
         if !spec.description.is_empty() {
-            out.push_str(&format!("  /** {} */\n", spec.description));
+            doc.push(spec.description.clone());
+        }
+        if spec.unique {
+            doc.push("Unique within the type.".into());
+        }
+        if !spec.suggestions.is_empty() {
+            doc.push(format!("e.g. {}", spec.suggestions.join(", ")));
+        }
+        if !doc.is_empty() {
+            out.push_str(&format!("  /** {} */\n", doc.join(" ")));
         }
         let ty = ts_type(spec);
         let ty = match spec.kind {
@@ -500,8 +645,16 @@ fn ts_props(name: &str, fields: &BTreeMap<String, FieldSpec>, out: &mut String) 
     out.push_str("  [extra: string]: unknown;\n}\n");
 }
 
-pub fn typescript(cat: &Catalog) -> String {
+pub fn typescript(cat: &Catalog, views: &BTreeMap<String, ViewSpec>) -> String {
     let mut out = String::from(include_str!("../sdk/api.d.ts"));
+    out.push_str("\n// ---- saved views (generated) ----\n\nexport interface Views {\n");
+    for (n, v) in views {
+        if !v.description.is_empty() {
+            out.push_str(&format!("  /** {} */\n", v.description));
+        }
+        out.push_str(&format!("  {n}(args?: {}): Promise<any>;\n", v.args.as_deref().unwrap_or("Record<string, unknown>")));
+    }
+    out.push_str("}\n");
     out.push_str("\n// ---- catalog (generated) ----\n\n");
     for (n, t) in &cat.traits {
         if !t.description.is_empty() {
@@ -561,7 +714,10 @@ mod tests {
     fn core_catalog_composes() {
         let c = core();
         let a = &c.composed["appliance"];
-        assert_eq!(a.labels, vec!["purchasable", "located", "maintainable", "tagged"]);
+        assert_eq!(a.labels, vec!["product", "acquired", "warrantied", "located", "installed", "maintainable", "uses_parts", "tagged"]);
+        // installable builds on installed.
+        assert!(c.composed["drive"].labels.contains(&"installed".to_owned()));
+        assert!(c.unique_fields().contains(&"serial".to_owned()));
         assert!(a.fields.contains_key("warranty_until"));
         assert!(a.events.contains_key("maintenance"));
     }
@@ -570,7 +726,7 @@ mod tests {
     fn conflicts_are_rejected() {
         let mut f: CatalogFile = serde_json::from_str(include_str!("../catalog/core.json")).unwrap();
         let mut bad = Shape::default();
-        bad.fields.insert("price".into(), FieldSpec { kind: FieldKind::String, description: String::new(), values: vec![], items: None, target: None, edge: None });
+        bad.fields.insert("price".into(), serde_json::from_value::<FieldSpec>(serde_json::json!({"type": "string"})).unwrap());
         f.traits.insert("pricey".into(), bad);
         f.types.get_mut("appliance").unwrap().traits.push("pricey".into());
         let err = Catalog::from_files(&[f]).unwrap_err();
@@ -594,14 +750,38 @@ mod tests {
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.props["price"], serde_json::json!(1299.0));
         assert_eq!(r.props["purchased_on"], "2021-03-04");
-        assert_eq!(r.refs[0].1, "located_in");
+        assert_eq!(r.refs[0].info.edge, "located_in");
+        assert!(r.refs[0].info.history);
         assert_eq!(r.warnings.len(), 1);
     }
 
     #[test]
+    fn ref_targets_carry_edge_props() {
+        let c = core();
+        let d = &c.composed["drive"];
+        let props = serde_json::json!({"pool": {"id": "tmp:vault", "props": {"vdev": "raidz1-0", "role": "data"}}});
+        let r = check_props(d, props.as_object().unwrap());
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(r.refs[0].info.edge, "member_of");
+        assert_eq!(r.refs[0].targets[0].1["vdev"], "raidz1-0");
+        let bad = serde_json::json!({"pool": {"id": "x", "props": {"role": "boot"}}});
+        assert!(!check_props(d, bad.as_object().unwrap()).errors.is_empty());
+        let many = serde_json::json!({"pool": ["a", "b"]});
+        assert!(!check_props(d, many.as_object().unwrap()).errors.is_empty());
+    }
+
+    #[test]
+    fn sensor_kinds_compose_as_extra_traits() {
+        let c = core();
+        let s = c.compose("sensor", &["temperature_sensor".into(), "humidity_sensor".into()]).unwrap();
+        assert!(s.events.contains_key("temperature_reading") && s.events.contains_key("humidity_reading"));
+    }
+
+    #[test]
     fn typescript_mentions_types() {
-        let ts = typescript(&core());
+        let ts = typescript(&core(), &Default::default());
         assert!(ts.contains("export interface ApplianceNode"));
-        assert!(ts.contains("purchasable: PurchasableTrait"));
+        assert!(ts.contains("product: ProductTrait"));
+        assert!(ts.contains("export interface Views"));
     }
 }

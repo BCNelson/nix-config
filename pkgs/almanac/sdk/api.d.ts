@@ -114,6 +114,8 @@ export interface UpsertNode {
   props?: Record<string, unknown>;
   /** Extra traits beyond the type's. */
   traits?: string[];
+  /** When the change happened (YYYY-MM-DD, default today): dates edges of history-keeping ref fields (installed_in, member_of). */
+  as_of?: DateStr;
 }
 
 export interface Relate {
@@ -182,6 +184,8 @@ export interface Kb {
   search(text: string, opts?: { mode?: "hybrid" | "keyword" | "semantic"; type?: string; trait?: string; limit?: number }): Promise<SearchHit[]>;
   history(id: Id, opts?: { limit?: number }): Promise<Revision[]>;
   catalog(): Promise<unknown>;
+  /** Saved views from the catalog (maintenanceDue, computerSummary, ...). */
+  views: Views;
   /** Documents (manuals, contracts, receipts): files in a document store, as `document` nodes linked `about` other nodes. */
   documents: {
     /** attached: hits in attached documents' text (node_id is the document); in_stores: the stores' own search. */

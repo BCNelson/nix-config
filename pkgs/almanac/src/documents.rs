@@ -85,7 +85,7 @@ pub async fn attach(app: &App, a: AttachArgs<'_>) -> Result<(Outcome, Option<Uui
                 name = format!("{title} ({n})");
                 n += 1;
             }
-            ops.push(Op::UpsertNode { id: None, tmp: Some("doc".into()), type_: Some("document".into()), name: Some(name), aliases: None, props: Some(props), traits: None });
+            ops.push(Op::UpsertNode { id: None, tmp: Some("doc".into()), type_: Some("document".into()), name: Some(name), aliases: None, props: Some(props), traits: None, as_of: None });
             "tmp:doc".to_owned()
         }
     };

@@ -117,7 +117,9 @@ pub struct ResolveQuery {
 
 /// Candidates for a name: exact name/alias matches, trigram similarity and
 /// semantic similarity of the node cards, combined.
-pub async fn resolve(pool: &PgPool, emb: &Embedder, q: &ResolveQuery) -> Result<Vec<Value>> {
+/// `unique_fields`: identity-key field names (serial, ...): an exact value
+/// match on one of them counts like an exact name.
+pub async fn resolve(pool: &PgPool, emb: &Embedder, q: &ResolveQuery, unique_fields: &[String]) -> Result<Vec<Value>> {
     let limit = q.limit.unwrap_or(5).clamp(1, 20);
     // Drop leading articles/possessives that people say but names lack.
     let cleaned = {
@@ -134,7 +136,8 @@ pub async fn resolve(pool: &PgPool, emb: &Embedder, q: &ResolveQuery) -> Result<
     let rows = sqlx::query(
         "WITH cand AS (
             SELECT n.id, n.name, n.type, n.aliases,
-                   CASE WHEN lower(n.name) = $1 OR $1 = ANY (SELECT lower(a) FROM unnest(n.aliases) a) THEN 1.0 ELSE 0 END AS exact,
+                   CASE WHEN lower(n.name) = $1 OR $1 = ANY (SELECT lower(a) FROM unnest(n.aliases) a)
+                          OR EXISTS (SELECT 1 FROM unnest($6::text[]) f WHERE lower(trim(n.props->>f)) = $1) THEN 1.0 ELSE 0 END AS exact,
                    greatest(similarity(lower(n.name), $1), similarity(lower(almanac_join(n.aliases)), $1),
                             word_similarity($1, lower(n.name || ' ' || almanac_join(n.aliases)))) AS trgm,
                    CASE WHEN $2::text IS NULL THEN 0
@@ -155,6 +158,7 @@ pub async fn resolve(pool: &PgPool, emb: &Embedder, q: &ResolveQuery) -> Result<
     .bind(&q.type_)
     .bind(&q.trait_)
     .bind(limit)
+    .bind(unique_fields)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -164,7 +168,7 @@ pub async fn resolve(pool: &PgPool, emb: &Embedder, q: &ResolveQuery) -> Result<
             let trgm: f64 = r.get("trgm");
             let sem: f64 = r.get("sem");
             let why = if exact > 0.0 {
-                "exact name or alias".to_owned()
+                "exact name, alias or identity key".to_owned()
             } else {
                 format!("name similarity {trgm:.2}, meaning similarity {sem:.2}")
             };

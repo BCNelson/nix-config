@@ -232,6 +232,15 @@ pub struct UploadDocParam {
     pub kind: Option<String>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct ViewParam {
+    /// View name (see list_views).
+    pub name: String,
+    /// Arguments, as the view describes.
+    #[serde(default)]
+    pub args: Option<Value>,
+}
+
 #[tool_router]
 impl AlmanacMcp {
     pub fn new(app: App) -> Self {
@@ -256,7 +265,7 @@ impl AlmanacMcp {
 
     #[tool(description = "Find the node a name refers to (\"the fridge\", \"Aunt Jane\"): candidates with scores. Use before creating a node, to avoid duplicates.")]
     async fn resolve(&self, Parameters(q): Parameters<ResolveQuery>) -> Result<CallToolResult, ErrorData> {
-        ok(json!({"candidates": search::resolve(&self.app.pool, &self.app.embedder, &q).await.map_err(fail)?}))
+        ok(json!({"candidates": search::resolve(&self.app.pool, &self.app.embedder, &q, &self.app.catalog().await.unique_fields()).await.map_err(fail)?}))
     }
 
     #[tool(description = "A node with its props, edges and recent events.")]
@@ -265,7 +274,7 @@ impl AlmanacMcp {
         ok(graph::get(&self.app.pool, id).await.map_err(fail)?)
     }
 
-    #[tool(description = "Nodes of a type or with a trait, filtered on props, e.g. {\"trait\": \"purchasable\", \"where\": {\"warranty_until\": {\"lt\": \"2027-01-01\"}}}.")]
+    #[tool(description = "Nodes of a type or with a trait, filtered on props, e.g. {\"trait\": \"warrantied\", \"where\": {\"warranty_until\": {\"lt\": \"2027-01-01\"}}}.")]
     async fn find(&self, Parameters(q): Parameters<FindQuery>) -> Result<CallToolResult, ErrorData> {
         ok(json!({"nodes": graph::find(&self.app.pool, &q).await.map_err(bad)?}))
     }
@@ -337,6 +346,17 @@ impl AlmanacMcp {
             .await
             .map_err(fail)?;
         ok(serde_json::to_value(out).map_err(fail)?)
+    }
+
+    #[tool(description = "Saved views: named, reviewed queries for derived facts (maintenance due, a computer's parts and storage, warranties expiring). Also kb.views.<name>(args) in run_code.")]
+    async fn list_views(&self) -> Result<CallToolResult, ErrorData> {
+        ok(json!({"views": crate::views::list(&self.app)}))
+    }
+
+    #[tool(description = "Run a saved view and return its result.")]
+    async fn run_view(&self, Parameters(p): Parameters<ViewParam>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        let who = actor(&ctx);
+        ok(json!({"result": crate::views::run(&self.app, &p.name, p.args.as_ref().unwrap_or(&json!({})), &who).await.map_err(bad)?}))
     }
 
     #[tool(description = "The document stores (paperless-ngx, plain files on romeo, ...) and what each can do: upload, its own search, OCR, which file types it can read text from.")]

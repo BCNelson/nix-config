@@ -20,6 +20,7 @@ mod mcp;
 mod sandbox;
 mod search;
 mod stores;
+mod views;
 mod web;
 
 use std::path::PathBuf;
@@ -177,7 +178,7 @@ async fn main() -> Result<()> {
             };
             let cat = catalog::Catalog::from_files(&app::read_catalog_files(&files)?).map_err(|e| anyhow::anyhow!("catalog does not compose:\n  {}", e.join("\n  ")))?;
             if ts {
-                print!("{}", catalog::typescript(&cat));
+                print!("{}", catalog::typescript(&cat, &app::load_views(&files)?));
             } else {
                 print!("{}", cat.outline());
             }
@@ -222,12 +223,14 @@ async fn serve(db: &str, a: ServeArgs) -> Result<()> {
     if !stores.map.is_empty() {
         tracing::info!("document stores: {}", stores.map.keys().cloned().collect::<Vec<_>>().join(", "));
     }
-    let app = app::Inner::new(pool.clone(), embedder.clone(), sandbox.clone(), llm, stores, a.public_host.clone());
+    let views = app::load_views(&a.catalog)?;
+    let app = app::Inner::new(pool.clone(), embedder.clone(), sandbox.clone(), llm, stores, a.public_host.clone(), views);
     app.reload_catalog().await?;
 
     tokio::spawn(embed::worker(pool.clone(), embedder));
     tokio::spawn(sandbox.reaper());
     tokio::spawn(documents::worker(app.clone()));
+    tokio::spawn(views::migrate(app.clone()));
     // `almanac proposals approve` (another process) NOTIFYs; reload then.
     {
         let app = app.clone();

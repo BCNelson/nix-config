@@ -97,6 +97,9 @@ pub fn router(app: &App, token: Option<Arc<String>>) -> Router {
         .route("/api/runs/{id}/rate", post(rate))
         .route("/api/proposals", get(proposals))
         .route("/api/stores", get(stores_h))
+        .route("/api/views", get(views_list))
+        .route("/api/views/{name}", post(views_run))
+        .route("/api/migrations", get(migrations_h))
         .route("/api/documents/search", get(doc_search))
         .route("/api/documents/upload", post(doc_upload).layer(axum::extract::DefaultBodyLimit::max(crate::documents::MAX_UPLOAD + 1024 * 1024)))
         .route("/api/documents/attach", post(doc_attach))
@@ -170,7 +173,7 @@ async fn search_h(State(st): State<WebState>, Query(q): Query<Q>) -> ApiResult {
 
 async fn resolve_h(State(st): State<WebState>, Query(q): Query<Q>) -> ApiResult {
     let rq = ResolveQuery { name: q.q, type_: q.type_, trait_: None, limit: Some(q.limit.unwrap_or(8)) };
-    Ok(Json(json!({"candidates": search::resolve(&st.app.pool, &st.app.embedder, &rq).await.map_err(internal)?})))
+    Ok(Json(json!({"candidates": search::resolve(&st.app.pool, &st.app.embedder, &rq, &st.app.catalog().await.unique_fields()).await.map_err(internal)?})))
 }
 
 async fn nodes(State(st): State<WebState>, Query(p): Query<HashMap<String, String>>) -> ApiResult {
@@ -427,4 +430,19 @@ async fn doc_reextract(State(st): State<WebState>, Path(id): Path<Uuid>) -> ApiR
     sqlx::query("DELETE FROM doc_text WHERE node_id = $1").bind(id).execute(&st.app.pool).await.map_err(internal)?;
     let _ = sqlx::query("SELECT pg_notify('almanac_docs', '')").execute(&st.app.pool).await;
     Ok(Json(json!({"ok": true})))
+}
+
+// ---------------------------------------------------------------------------
+// Views and migrations
+
+async fn views_list(State(st): State<WebState>) -> ApiResult {
+    Ok(Json(json!({"views": crate::views::list(&st.app)})))
+}
+
+async fn views_run(State(st): State<WebState>, axum::Extension(who): axum::Extension<Who>, Path(name): Path<String>, Json(args): Json<Value>) -> ApiResult {
+    Ok(Json(json!({"result": crate::views::run(&st.app, &name, &args, &who.0).await.map_err(bad)?})))
+}
+
+async fn migrations_h(State(st): State<WebState>) -> ApiResult {
+    Ok(Json(json!({"applied": crate::views::applied(&st.app.pool).await.map_err(internal)?})))
 }

@@ -144,6 +144,13 @@ const nodeLink = (n) => `<a href="#/node/${esc(n.id)}">${esc(n.name)}</a>`;
 const typeChip = (t) => `<a class="chip type" href="#/type/${esc(t)}">${esc(label(t))}</a>`;
 const loading = () => { app.innerHTML = `<p class="muted"><span class="spinner"></span> Loading…</p>`; };
 async function catalog() { if (!CAT) CAT = await api("/api/catalog"); return CAT; }
+let VIEWS = null;
+async function views() { if (!VIEWS) VIEWS = (await api("/api/views")).views.map((v) => v.name); return VIEWS; }
+const runView = (name, args = {}) => api(`/api/views/${encodeURIComponent(name)}`, args).then((r) => r.result);
+function kvTable(obj) {
+  return `<table class="kv small">${Object.entries(obj || {}).filter(([, v]) => v !== null && v !== "" && !(Array.isArray(v) && !v.length)).map(([k, v]) =>
+    `<tr><td>${esc(label(k))}</td><td>${Array.isArray(v) ? v.map((x) => `<div>${esc(fmtVal(x))}</div>`).join("") : esc(fmtVal(v))}</td></tr>`).join("")}</table>`;
+}
 let STORES = null;
 async function stores() { if (!STORES) STORES = await api("/api/stores"); return STORES; }
 const fmtSize = (n) => n == null ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
@@ -243,7 +250,9 @@ function inputFor(name, spec, value) {
     case "enum": return `<select id="${id}"><option value=""></option>${spec.values.map((o) => `<option ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
     case "list": return `<input id="${id}" value="${esc(Array.isArray(v) ? v.join(", ") : v)}" placeholder="comma-separated">`;
     case "object": return `<textarea id="${id}" class="mono">${esc(v === "" ? "" : JSON.stringify(v, null, 2))}</textarea>`;
-    default: return `<input id="${id}" value="${esc(v)}">`;
+    default:
+      if (spec.suggestions?.length) return `<input id="${id}" value="${esc(v)}" list="${id}_s"><datalist id="${id}_s">${spec.suggestions.map((o) => `<option>${esc(o)}</option>`).join("")}</datalist>`;
+      return `<input id="${id}" value="${esc(v)}">`;
   }
 }
 function readField(root, name, spec) {
@@ -306,6 +315,7 @@ async function viewHome() {
     </div>
     <div class="grid cols-2" style="margin-top:4px">
       <div>
+        <div id="duebox"></div>
         <h2>Recent changes</h2>
         <div class="panel list">${recent.revisions.length ? recent.revisions.map(revLine).join("") : `<div class="empty">Nothing recorded yet. Use Ask → Remember, or add something below.</div>`}</div>
       </div>
@@ -315,6 +325,14 @@ async function viewHome() {
         ${stats.pending_proposals ? `<p class="small"><a href="#/catalog">${stats.pending_proposals} catalog proposal(s) waiting for review</a></p>` : ""}
       </div>
     </div>`;
+  // Saved views: what needs attention.
+  Promise.all([runView("maintenanceDue", { within_days: 30 }).catch(() => []), runView("warrantiesExpiring", { within_days: 90 }).catch(() => [])]).then(([due, war]) => {
+    const rows = [
+      ...due.map((d) => `<div class="spread"><span>${nodeLink(d)} <span class="muted small">${esc(d.task || label(d.type))}</span></span><span class="chip ${d.status === "overdue" ? "warn" : ""}">${esc(d.status)}${d.due ? " " + esc(d.due) : ""}</span></div>`),
+      ...war.map((w) => `<div class="spread"><span>${nodeLink(w)} <span class="muted small">warranty</span></span><span class="chip ${w.status === "expired" ? "" : "warn"}">${esc(w.status)} ${esc(w.warranty_until)}</span></div>`),
+    ];
+    if (rows.length && $("#duebox")) $("#duebox").innerHTML = `<h2>Needs attention</h2><div class="panel list">${rows.join("")}</div>`;
+  });
 }
 function revLine(r) {
   const s = r.subject;
@@ -359,7 +377,7 @@ async function viewNode(id) {
   // stored_file fields are set by upload/attach and shown in the File panel.
   const plain = Object.entries(spec.fields).filter(([f, s]) => !refInfo(f, s.spec) && s.from !== "stored_file");
   const extra = Object.keys(n.props).filter((k) => !spec.fields[k]);
-  const edgeLine = (e) => `<div class="spread"><span><span class="muted">${esc(label(e.type))}</span> ${nodeLink(e.node)} <span class="chip">${esc(label(e.node.type))}</span>${e.valid_from || e.valid_to ? ` <span class="muted small">${esc(day(e.valid_from))} – ${esc(day(e.valid_to))}</span>` : ""}</span>
+  const edgeLine = (e) => `<div class="spread" ${e.valid_to ? 'style="opacity:.6"' : ""}><span><span class="muted">${esc(label(e.type))}${e.direction === "in" ? " (from)" : ""}</span> ${nodeLink(e.node)} <span class="chip">${esc(label(e.node.type))}</span>${Object.entries(e.props || {}).map(([k, v]) => ` <span class="chip">${esc(label(k))}: ${esc(fmtVal(v))}</span>`).join("")}${e.valid_from || e.valid_to ? ` <span class="muted small">${esc(day(e.valid_from))} – ${e.valid_to ? esc(day(e.valid_to)) + " (former)" : "now"}</span>` : ""}</span>
     <span>${e.direction === "out" && !e.valid_to ? `<button class="link small" data-end="${esc(e.id)}">end</button>` : ""}<button class="link small danger" data-del-edge="${esc(e.id)}">remove</button></span></div>`;
   app.innerHTML = `
     <div class="spread">
@@ -369,6 +387,7 @@ async function viewNode(id) {
     </div>
     <div class="grid cols-2" style="margin-top:8px">
       <div>
+        <div id="summarybox"></div>
         <h2>Details</h2>
         <div class="panel" id="props">
           <table class="kv">${plain.filter(([f]) => n.props[f] !== undefined).map(([f, s]) => `<tr><td title="${esc(s.spec.description || "")}">${esc(label(f))}</td><td>${esc(fmtVal(n.props[f]))}</td></tr>`).join("")}
@@ -398,6 +417,12 @@ async function viewNode(id) {
       </div>
     </div>`;
 
+  // Saved view "<type>Summary", if there is one: derived facts about this node.
+  views().then((vs) => {
+    if (!vs.includes(`${n.type}Summary`)) return;
+    runView(`${n.type}Summary`, { id: n.id }).then((r) => { if ($("#summarybox")) $("#summarybox").innerHTML = `<h2>Summary</h2><div class="panel">${kvTable(r)}</div>`; }).catch((e) => toast(e.message, true));
+  });
+
   // Edit
   $("#edit").onclick = () => {
     const box = $("#props");
@@ -407,6 +432,8 @@ async function viewNode(id) {
       ${plain.map(([f, s]) => `<label><span><b>${esc(label(f))}</b> ${esc(s.spec.description || "")}</span>${inputFor(f, s.spec, n.props[f])}</label>`).join("")}
       ${refFields.map(([f, s]) => `<div class="lbl"><span><b>${esc(label(f))}</b> → ${esc(label(refInfo(f, s.spec).target || "any"))}</span><div data-ref="${esc(f)}"></div></div>`).join("")}
       ${extra.map((k) => `<label><span><b>${esc(label(k))}</b> (extra)</span><input id="f_${esc(k)}" value="${esc(fmtVal(n.props[k]))}"></label>`).join("")}
+      <label><span><b>Extra traits</b> (comma-separated, e.g. a sensor's kinds)</span><input id="f__traits" list="f__traits_s" value="${esc((n.labels || []).filter((l) => !(cat.types[n.type]?.traits || []).includes(l)).join(", "))}"><datalist id="f__traits_s">${Object.keys(cat.traits).map((t) => `<option>${esc(t)}</option>`).join("")}</datalist></label>
+      <label><span><b>Changes take effect on</b> (dates moves and installs)</span><input id="f__asof" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
       <div class="row"><button class="primary" id="save">Save</button><button id="cancel">Cancel</button></div></div>`;
     const pickers = {};
     refFields.forEach(([f, s]) => {
@@ -437,6 +464,12 @@ async function viewNode(id) {
         if (name && name !== n.name) op.name = name;
         const aliases = $("#f__aliases", box).value.split(",").map((x) => x.trim()).filter(Boolean);
         if (JSON.stringify(aliases) !== JSON.stringify(n.aliases)) op.aliases = aliases;
+        const typeTraits = cat.types[n.type]?.traits || [];
+        const curExtra = (n.labels || []).filter((l) => !typeTraits.includes(l));
+        const newExtra = $("#f__traits", box).value.split(",").map((x) => x.trim()).filter(Boolean);
+        if (JSON.stringify(newExtra) !== JSON.stringify(curExtra)) op.traits = newExtra;
+        const asOf = $("#f__asof", box).value;
+        if (asOf && asOf !== new Date().toISOString().slice(0, 10)) op.as_of = asOf;
         if (await applyOps([op])) viewNode(id);
       } catch (e) { toast(e.message, true); }
       ev.target.disabled = false;
@@ -452,7 +485,12 @@ async function viewNode(id) {
   app.querySelectorAll("[data-del-ev]").forEach((b) => b.onclick = async () => { if (confirm("Remove this event?") && await applyOps([{ op: "delete_event", id: b.dataset.delEv }])) viewNode(id); });
 
   // Event form
-  const evKinds = Object.entries(spec.events || {});
+  // Event kinds from the type and from the node's extra traits (a sensor's kinds).
+  const typeLabels = cat.types[n.type]?.traits || [];
+  const allEvents = { ...(spec.events || {}) };
+  for (const l of n.labels.filter((x) => !typeLabels.includes(x))) for (const [k, ev] of Object.entries(cat.traits[l]?.events || {})) allEvents[k] = { spec: ev, from: l };
+  spec.events = allEvents;
+  const evKinds = Object.entries(allEvents);
   const evBox = $("#evform");
   const drawEv = (kind) => {
     const es = (spec.events?.[kind]?.spec) || { fields: {}, refs: {} };

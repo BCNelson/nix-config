@@ -14,8 +14,8 @@ upgrades, repairs). Served over MCP from romeo
 - **Events** happen to a node at a time and can reference other nodes by role
   (`vendor`, `part`).
 - **Traits** are small reusable shapes (fields, edges, event kinds). A **type**
-  is a list of traits plus its own fields: `appliance = purchasable + located +
-  maintainable + tagged`. Queries work across traits: everything `purchasable`
+  is a list of traits plus its own fields: `appliance = product + acquired +
+  warrantied + located + maintainable + …`. Queries work across traits: everything `warrantied`
   whose warranty ends this year, whatever its type.
 - **Ref fields** (`location: ref<place>`) are stored as edges, so backlinks work.
 - Every change is a row in `revisions` (who, when, before, after, why).
@@ -28,6 +28,23 @@ with `propose_type`; a human approves them on romeo:
 sudo -u almanac almanac proposals list
 sudo -u almanac almanac proposals approve <id>
 ```
+
+Schema design (rules, the computers and home areas, their questions):
+`SCHEMA.md`. Field specs can be `unique` (identity keys such as `serial`: a
+second node with the value is refused, `resolve` matches on it), ref fields
+can keep `history` (replacing ends the old edge and dates the new one, with
+`as_of`) and carry typed `edge_fields` (a drive's vdev in a pool), and strings
+can have `suggestions`. Catalog changes that reshape data ship as migrations
+(`catalog/migrations/*.ts`, SDK code run once at startup and recorded).
+
+## Views
+
+Saved views are named SDK functions in the catalog (`views`): derived facts
+that are computed, never stored, such as `computerSummary`,
+`storage_poolSummary`, `maintenanceDue`, `warrantiesExpiring`. They run as
+`kb.views.<name>(args)` in the sandbox, `run_view` over MCP and in the web UI
+(a view named `<type>Summary` is shown on that type's pages; Home shows what
+needs attention).
 
 ## Search
 
