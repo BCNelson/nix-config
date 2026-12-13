@@ -1,6 +1,12 @@
 # almanac: personal knowledge graph over MCP (see README.md). One binary --
 # `almanac serve | migrate | bridge | proposals | catalog` -- built from this
 # crate. The sandbox needs Deno at runtime; the NixOS module passes its path.
+#
+# CI only deploys commits that touch watched paths (**.nix, ...), and the Rust,
+# TypeScript and HTML sources here are not among them: a change to those alone
+# waits for the next watched change or the daily flake bump. Ship an urgent
+# fix together with a .nix change (`nixcfg explain` says whether a commit
+# will deploy).
 {
   lib,
   rustPlatform,
