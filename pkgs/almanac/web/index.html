@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>almanac</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root {
+  --bg: #f6f3ec; --panel: #fffdf8; --ink: #22261f; --muted: #6d7266; --line: #e3ddcf;
+  --accent: #2f6f5e; --accent-ink: #ffffff; --accent-soft: #e2efe9; --warn: #a2471f; --warn-soft: #f8e6dc;
+  --chip: #efe9dc; --shadow: 0 1px 2px rgba(40,35,20,.06), 0 4px 16px rgba(40,35,20,.05);
+  --radius: 10px; --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
+  --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161917; --panel: #1e2220; --ink: #e7e9e3; --muted: #9aa197; --line: #2f3531;
+    --accent: #6cc3a6; --accent-ink: #0f1a16; --accent-soft: #1f342d; --warn: #f0936a; --warn-soft: #3a261d;
+    --chip: #2a302c; --shadow: 0 1px 2px rgba(0,0,0,.3);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+header { position: sticky; top: 0; z-index: 10; background: var(--bg); border-bottom: 1px solid var(--line); }
+.bar { max-width: 1180px; margin: 0 auto; padding: 10px 16px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.logo { font-weight: 700; letter-spacing: -.02em; font-size: 18px; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+.logo img { width: 22px; height: 22px; }
+nav { display: flex; gap: 2px; flex-wrap: wrap; }
+nav a { color: var(--muted); padding: 6px 10px; border-radius: 8px; font-weight: 500; }
+nav a.on, nav a:hover { color: var(--ink); background: var(--chip); text-decoration: none; }
+.search { flex: 1; min-width: 200px; display: flex; }
+.search input { width: 100%; }
+main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 60px; }
+h1 { font-size: 26px; letter-spacing: -.02em; margin: 0 0 4px; }
+h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 28px 0 10px; font-weight: 600; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; }
+.grid { display: grid; gap: 12px; }
+.cols-4 { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+.cols-2 { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+@media (max-width: 860px) { .cols-2 { grid-template-columns: minmax(0, 1fr); } }
+.stat b { display: block; font-size: 26px; letter-spacing: -.02em; }
+.stat span { color: var(--muted); font-size: 13px; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.chip { display: inline-block; background: var(--chip); border-radius: 999px; padding: 1px 9px; font-size: 12.5px; margin: 0 4px 4px 0; color: var(--ink); }
+.chip.type { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.chip.warn { background: var(--warn-soft); color: var(--warn); }
+input, select, textarea { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+textarea { width: 100%; min-height: 90px; resize: vertical; }
+button { font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 7px 14px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+button.danger { color: var(--warn); }
+button.link { border: 0; background: none; padding: 0 4px; color: var(--accent); font-weight: 500; }
+button.link.danger { color: var(--warn); }
+button:disabled { opacity: .55; cursor: progress; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+.kv td:first-child { color: var(--muted); width: 34%; white-space: nowrap; }
+.kv td { overflow-wrap: anywhere; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.spread { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.list > * { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.list > *:last-child { border-bottom: 0; }
+.timeline { border-left: 2px solid var(--line); margin-left: 6px; padding-left: 16px; }
+.timeline .ev { position: relative; padding: 4px 0 14px; }
+.timeline .ev::before { content: ""; position: absolute; left: -22px; top: 10px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.form { display: grid; gap: 10px; }
+.form label, .form .lbl { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.form label > span b, .form .lbl > span b { color: var(--ink); font-weight: 600; }
+/* Pickers hold buttons, so they are not in a <label>: a label forwards clicks to its first button. */
+.picker { position: relative; }
+.picker .menu { position: absolute; left: 0; right: 0; top: 100%; z-index: 20; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); max-height: 260px; overflow: auto; }
+.picker .menu div { padding: 7px 10px; cursor: pointer; }
+.picker .menu div:hover { background: var(--chip); }
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); z-index: 50; max-width: min(90vw, 640px); }
+.toast.err { background: var(--warn); color: #fff; }
+.changes { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; background: var(--chip); border-radius: 8px; padding: 10px; margin: 8px 0 0; }
+.answer { font-size: 16px; white-space: pre-wrap; }
+.doclist > div { display: flex; gap: 10px; align-items: center; }
+.thumb { width: 42px; height: 54px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); background: var(--chip); flex: none; }
+.preview { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.doctext { white-space: pre-wrap; font-family: var(--mono); font-size: 12.5px; max-height: 60vh; overflow: auto; background: var(--chip); border-radius: 8px; padding: 12px; }
+.caps .chip { font-size: 11.5px; }
+.stars button { border: 0; background: none; font-size: 20px; padding: 0 2px; color: var(--muted); }
+.stars button.on { color: #d49a1f; }
+details summary { cursor: pointer; color: var(--muted); }
+.hit-text { color: var(--muted); font-size: 13.5px; }
+.empty { color: var(--muted); padding: 18px 0; text-align: center; }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <a class="logo" href="#/"><img src="/favicon.svg" alt="">almanac</a>
+    <form class="search" id="searchForm"><input id="q" type="search" placeholder="Search everything…  (/)" autocomplete="off"></form>
+    <nav id="nav">
+      <a href="#/" data-r="">Home</a>
+      <a href="#/ask" data-r="ask">Ask</a>
+      <a href="#/documents" data-r="documents">Documents</a>
+      <a href="#/activity" data-r="activity">Activity</a>
+      <a href="#/runs" data-r="runs">Runs</a>
+      <a href="#/catalog" data-r="catalog">Catalog</a>
+    </nav>
+  </div>
+</header>
+<main id="app"></main>
+<script>
+"use strict";
+// ---------- helpers ----------
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const app = $("#app");
+let CAT = null;
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function toast(msg, err = false) {
+  const t = document.createElement("div");
+  t.className = "toast" + (err ? " err" : "");
+  t.textContent = msg;
+  document.body.append(t);
+  setTimeout(() => t.remove(), err ? 6000 : 2600);
+}
+const day = (s) => (s ? String(s).slice(0, 10) : "");
+const when = (s) => { const d = new Date(s); return isNaN(d) ? "" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); };
+const label = (k) => String(k).replace(/_/g, " ");
+const fmtVal = (v) => Array.isArray(v) ? v.map(fmtVal).join(", ") : (v && typeof v === "object" ? JSON.stringify(v) : String(v ?? ""));
+const nodeLink = (n) => `<a href="#/node/${esc(n.id)}">${esc(n.name)}</a>`;
+const typeChip = (t) => `<a class="chip type" href="#/type/${esc(t)}">${esc(label(t))}</a>`;
+const loading = () => { app.innerHTML = `<p class="muted"><span class="spinner"></span> Loading…</p>`; };
+async function catalog() { if (!CAT) CAT = await api("/api/catalog"); return CAT; }
+let STORES = null;
+async function stores() { if (!STORES) STORES = await api("/api/stores"); return STORES; }
+const fmtSize = (n) => n == null ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+function capChips(c) {
+  return `<span class="caps">${[c.upload && "upload", c.search && "own search", c.ocr && "OCR", c.thumbnails && "thumbnails", c.async_ingest && "processes in background"].filter(Boolean).map((x) => `<span class="chip">${x}</span>`).join("")}</span>`;
+}
+// Mirrors Caps::text_from in src/stores.rs.
+function textFrom(c, mime) {
+  const fam = mime.split("/")[0];
+  return c.extracts.some((m) => m === mime || (m.endsWith("*") && mime.startsWith(m.slice(0, -1)))) || (c.ocr && (fam === "image" || mime === "application/pdf"));
+}
+
+// Upload + link-from-store form for documents about `aboutId` (or none).
+async function docAdder(box, aboutId, onDone) {
+  const st = await stores();
+  if (!st.stores.length) { box.innerHTML = `<p class="muted small">No document stores are configured.</p>`; return; }
+  const up = st.stores.filter((x) => x.caps.upload), searchable = st.stores.filter((x) => x.caps.search);
+  box.innerHTML = `<div class="form">
+    ${up.length ? `<div class="lbl"><span><b>Upload a file</b></span><input type="file" id="docfile"></div>
+    <div class="row"><label><span>Store</span><select id="docstore">${up.map((x) => `<option value="${esc(x.name)}" ${x.name === st.default_upload ? "selected" : ""}>${esc(x.name)} (${esc(x.kind)})</option>`).join("")}</select></label>
+      <label><span>Kind</span><input id="dockind" list="dockinds" placeholder="manual"><datalist id="dockinds"><option>manual</option><option>contract</option><option>receipt</option><option>warranty</option><option>policy</option><option>invoice</option></datalist></label>
+      <label style="flex:1"><span>Title</span><input id="doctitle" placeholder="from the file name"></label></div>
+    <div id="dochint" class="small"></div>
+    <div><button class="primary" id="docup">Upload</button></div>` : ""}
+    ${searchable.length ? `<div class="lbl" style="margin-top:6px"><span><b>…or link one from ${searchable.map((x) => esc(x.name)).join(", ")}</b></span><input id="docq" placeholder="Search ${esc(searchable[0].name)}…"></div><div id="docres" class="list small"></div>` : ""}
+  </div>`;
+  const hint = () => {
+    const f = $("#docfile", box)?.files[0], sel = $("#docstore", box);
+    if (!f || !sel) return;
+    const s = up.find((x) => x.name === sel.value), mime = f.type || "application/octet-stream";
+    const better = up.filter((x) => textFrom(x.caps, mime)).map((x) => x.name);
+    $("#dochint", box).innerHTML = `${capChips(s.caps)} ${fmtSize(f.size)}` + (textFrom(s.caps, mime) ? "" : `<div class="chip warn">${esc(s.name)} can't read text from ${esc(mime)}: it won't be searchable${better.length ? `. ${esc(better.join(", "))} can.` : "."}</div>`);
+  };
+  if ($("#docfile", box)) { $("#docfile", box).onchange = hint; $("#docstore", box).onchange = hint; }
+  $("#docup", box) && ($("#docup", box).onclick = async (ev) => {
+    const f = $("#docfile", box).files[0];
+    if (!f) return toast("Choose a file.", true);
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("store", $("#docstore", box).value);
+    if ($("#dockind", box).value) fd.append("kind", $("#dockind", box).value);
+    if ($("#doctitle", box).value) fd.append("title", $("#doctitle", box).value);
+    if (aboutId) fd.append("about", aboutId);
+    ev.target.disabled = true; ev.target.innerHTML = `<span class="spinner"></span> Uploading…`;
+    try {
+      const r = await fetch("/api/documents/upload", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || (j.errors || []).join("; "));
+      toast(j.warnings?.length ? "Uploaded. " + j.warnings.join("; ") : "Uploaded.");
+      onDone(j.node_id);
+    } catch (e) { toast(e.message, true); }
+    ev.target.disabled = false; ev.target.textContent = "Upload";
+  });
+  let timer;
+  $("#docq", box) && ($("#docq", box).oninput = (e) => {
+    clearTimeout(timer);
+    const q = e.target.value.trim();
+    timer = setTimeout(async () => {
+      if (!q) { $("#docres", box).innerHTML = ""; return; }
+      const r = await api(`/api/documents/search?q=${encodeURIComponent(q)}`);
+      $("#docres", box).innerHTML = r.in_stores.map((d, i) => `<div class="spread"><span><b>${esc(d.title)}</b> <span class="muted">${esc(d.store)} #${esc(d.key)}</span>${d.snippet ? `<div class="muted">${esc(d.snippet)}</div>` : ""}</span>
+        ${d.attached && !aboutId ? `<a href="#/node/${esc(d.attached)}">open</a>` : `<button class="small" data-link="${i}">${d.attached ? "link here" : "attach"}</button>`}</div>`).join("") || `<div class="muted">No matches.</div>`
+        + (r.store_errors?.length ? `<div class="chip warn">${esc(r.store_errors.join("; "))}</div>` : "");
+      $("#docres", box).querySelectorAll("[data-link]").forEach((b) => b.onclick = async () => {
+        const d = r.in_stores[+b.dataset.link];
+        const j = await api("/api/documents/attach", { store: d.store, key: d.key, about: aboutId ? [aboutId] : [], kind: $("#dockind", box)?.value || undefined });
+        if (!j.ok) return toast((j.errors || []).join("; "), true);
+        toast("Attached.");
+        onDone(j.node_id);
+      });
+    }, 300);
+  });
+}
+
+// Run a write; show changes or errors.
+async function applyOps(ops, reason) {
+  const r = await api("/api/apply", { ops, reason });
+  if (!r.ok) { toast(r.errors.join("\n"), true); return null; }
+  if (r.warnings?.length) toast("Saved. " + r.warnings.join("; ")); else toast("Saved.");
+  return r;
+}
+
+// ---------- field inputs from the catalog ----------
+function refInfo(name, spec) {
+  if (spec.type === "ref") return { edge: spec.edge || name, target: spec.target, list: false };
+  if (spec.type === "list" && spec.items?.type === "ref") return { edge: spec.items.edge || name, target: spec.items.target, list: true };
+  return null;
+}
+function inputFor(name, spec, value) {
+  const v = value ?? "";
+  const id = `f_${name}`;
+  switch (spec.type) {
+    case "number": case "integer": return `<input id="${id}" type="number" step="${spec.type === "integer" ? 1 : "any"}" value="${esc(v)}">`;
+    case "boolean": return `<select id="${id}"><option value=""></option><option ${v === true ? "selected" : ""} value="true">yes</option><option ${v === false ? "selected" : ""} value="false">no</option></select>`;
+    case "date": return `<input id="${id}" type="date" value="${esc(day(v))}">`;
+    case "datetime": return `<input id="${id}" type="datetime-local" value="${esc(String(v).slice(0, 16))}">`;
+    case "enum": return `<select id="${id}"><option value=""></option>${spec.values.map((o) => `<option ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+    case "list": return `<input id="${id}" value="${esc(Array.isArray(v) ? v.join(", ") : v)}" placeholder="comma-separated">`;
+    case "object": return `<textarea id="${id}" class="mono">${esc(v === "" ? "" : JSON.stringify(v, null, 2))}</textarea>`;
+    default: return `<input id="${id}" value="${esc(v)}">`;
+  }
+}
+function readField(root, name, spec) {
+  const el = $(`#f_${name}`, root);
+  if (!el) return undefined;
+  const s = el.value.trim();
+  if (s === "") return null;
+  switch (spec.type) {
+    case "number": return parseFloat(s);
+    case "integer": return parseInt(s, 10);
+    case "boolean": return s === "true";
+    case "list": return s.split(",").map((x) => x.trim()).filter(Boolean).map((x) => spec.items?.type === "number" || spec.items?.type === "integer" ? Number(x) : x);
+    case "object": return JSON.parse(s);
+    default: return s;
+  }
+}
+
+// A node picker backed by /api/resolve. Returns {el, value()}.
+function picker(target, initial = [], multi = false) {
+  const wrap = document.createElement("div");
+  wrap.className = "picker";
+  let chosen = [...initial];
+  const draw = () => {
+    wrap.innerHTML = `<div class="row">${chosen.map((c, i) => `<span class="chip">${esc(c.name)} <button type="button" class="link" data-x="${i}">×</button></span>`).join("")}</div>
+      ${multi || chosen.length === 0 ? `<input placeholder="Find ${esc(target ? label(target) : "a node")}…" autocomplete="off">` : ""}
+      <div class="menu" hidden></div>`;
+    wrap.querySelectorAll("[data-x]").forEach((b) => b.onclick = () => { chosen.splice(+b.dataset.x, 1); draw(); });
+    const inp = $("input", wrap), menu = $(".menu", wrap);
+    if (!inp) return;
+    let timer;
+    inp.oninput = () => {
+      clearTimeout(timer);
+      const q = inp.value.trim();
+      if (!q) { menu.hidden = true; return; }
+      timer = setTimeout(async () => {
+        const isType = target && CAT?.types?.[target];
+        const r = await api(`/api/resolve?q=${encodeURIComponent(q)}${isType ? `&type=${encodeURIComponent(target)}` : ""}&limit=8`);
+        menu.innerHTML = r.candidates.length ? r.candidates.map((c, i) => `<div data-i="${i}">${esc(c.name)} <span class="muted small">${esc(label(c.type))}</span></div>`).join("") : `<div class="muted">No match</div>`;
+        menu.hidden = false;
+        menu.querySelectorAll("[data-i]").forEach((d) => d.onclick = () => { chosen.push(r.candidates[+d.dataset.i]); draw(); });
+      }, 180);
+    };
+  };
+  draw();
+  return { el: wrap, value: () => chosen.map((c) => c.id) };
+}
+
+// ---------- views ----------
+async function viewHome() {
+  loading();
+  const [stats, recent] = await Promise.all([api("/api/stats"), api("/api/recent")]);
+  const cat = await catalog();
+  const counts = Object.fromEntries(stats.types.map((t) => [t.type, t.count]));
+  app.innerHTML = `
+    <div class="grid cols-4">
+      <div class="panel stat"><b>${stats.nodes}</b><span>things</span></div>
+      <div class="panel stat"><b>${stats.edges}</b><span>relations</span></div>
+      <div class="panel stat"><b>${stats.events}</b><span>events</span></div>
+      <div class="panel stat"><b>${stats.pending_embeddings}</b><span>waiting for embeddings</span></div>
+    </div>
+    <div class="grid cols-2" style="margin-top:4px">
+      <div>
+        <h2>Recent changes</h2>
+        <div class="panel list">${recent.revisions.length ? recent.revisions.map(revLine).join("") : `<div class="empty">Nothing recorded yet. Use Ask → Remember, or add something below.</div>`}</div>
+      </div>
+      <div>
+        <h2>Browse</h2>
+        <div class="panel list">${Object.keys(cat.types).map((t) => `<div class="spread"><a href="#/type/${esc(t)}">${esc(label(t))}</a><span class="row"><span class="muted small">${counts[t] || 0}</span><a class="small" href="${t === "document" ? "#/documents" : `#/new/${esc(t)}`}">+ new</a></span></div>`).join("")}</div>
+        ${stats.pending_proposals ? `<p class="small"><a href="#/catalog">${stats.pending_proposals} catalog proposal(s) waiting for review</a></p>` : ""}
+      </div>
+    </div>`;
+}
+function revLine(r) {
+  const s = r.subject;
+  const what = !s ? `<span class="muted">${esc(r.entity_kind)} ${esc(r.entity_id.slice(0, 8))}</span>`
+    : r.entity_kind === "event" ? `${esc(label(s.kind))} on ${nodeLink(s)}`
+    : r.entity_kind === "edge" ? `${nodeLink(s)} <span class="muted">${esc(label(s.edge))}</span> ${esc(s.other)}`
+    : `${nodeLink(s)} <span class="chip">${esc(label(s.type))}</span>`;
+  return `<div><div>${esc(r.op)} ${what}</div><div class="muted small">${esc(r.actor)} · ${when(r.at)}${r.reason ? " · " + esc(r.reason) : ""}</div></div>`;
+}
+
+async function viewSearch(q) {
+  $("#q").value = q;
+  loading();
+  const r = await api(`/api/search?q=${encodeURIComponent(q)}`);
+  app.innerHTML = `<h1>“${esc(q)}”</h1>${r.degraded ? `<p class="chip warn">${esc(r.degraded)}</p>` : ""}
+    <div class="panel list">${r.hits.length ? r.hits.map((h) => `
+      <div><div class="row">${nodeLink({ id: h.node_id, name: h.node_name })} <span class="chip">${esc(label(h.node_type))}</span>${h.kind === "event" ? `<span class="chip type">event</span>` : ""}${h.kind === "chunk" ? `<span class="chip type">document text</span>` : ""}</div>
+      <div class="hit-text">${esc(h.text)}</div></div>`).join("") : `<div class="empty">No results.</div>`}</div>`;
+}
+
+async function viewType(t) {
+  loading();
+  const cat = await catalog();
+  const spec = cat.types[t];
+  const r = await api(`/api/nodes?type=${encodeURIComponent(t)}&limit=500`);
+  const fields = spec ? Object.entries(spec.fields).filter(([f, s]) => !refInfo(f, s.spec)).map(([f]) => f) : [];
+  const shown = fields.filter((f) => r.nodes.some((n) => n.props[f] !== undefined)).slice(0, 4);
+  app.innerHTML = `<div class="spread"><div><h1>${esc(label(t))}</h1><p class="muted">${esc(spec?.description || "")}</p></div><a href="${t === "document" ? "#/documents" : `#/new/${esc(t)}`}"><button class="primary">New ${esc(label(t))}</button></a></div>
+    <div class="panel">${r.nodes.length ? `<table><tr><th>Name</th>${shown.map((f) => `<th>${esc(label(f))}</th>`).join("")}</tr>
+      ${r.nodes.map((n) => `<tr><td>${nodeLink(n)}${n.aliases.length ? ` <span class="muted small">${esc(n.aliases.join(", "))}</span>` : ""}</td>${shown.map((f) => `<td>${esc(fmtVal(n.props[f]))}</td>`).join("")}</tr>`).join("")}</table>`
+      : `<div class="empty">No ${esc(label(t))} yet.</div>`}</div>`;
+}
+
+async function viewNode(id) {
+  loading();
+  const [n, cat] = await Promise.all([api(`/api/nodes/${encodeURIComponent(id)}`), catalog()]);
+  const spec = cat.types[n.type] || { fields: {}, edges: {}, events: {} };
+  const isDocEdge = (e) => e.direction === "in" && e.type === "about" && e.node.type === "document";
+  const docs = n.edges.filter(isDocEdge);
+  const out = n.edges.filter((e) => e.direction === "out"), inn = n.edges.filter((e) => e.direction === "in" && !isDocEdge(e));
+  const refFields = Object.entries(spec.fields).filter(([f, s]) => refInfo(f, s.spec));
+  // stored_file fields are set by upload/attach and shown in the File panel.
+  const plain = Object.entries(spec.fields).filter(([f, s]) => !refInfo(f, s.spec) && s.from !== "stored_file");
+  const extra = Object.keys(n.props).filter((k) => !spec.fields[k]);
+  const edgeLine = (e) => `<div class="spread"><span><span class="muted">${esc(label(e.type))}</span> ${nodeLink(e.node)} <span class="chip">${esc(label(e.node.type))}</span>${e.valid_from || e.valid_to ? ` <span class="muted small">${esc(day(e.valid_from))} – ${esc(day(e.valid_to))}</span>` : ""}</span>
+    <span>${e.direction === "out" && !e.valid_to ? `<button class="link small" data-end="${esc(e.id)}">end</button>` : ""}<button class="link small danger" data-del-edge="${esc(e.id)}">remove</button></span></div>`;
+  app.innerHTML = `
+    <div class="spread">
+      <div><h1>${esc(n.name)}</h1>
+        <div class="row">${typeChip(n.type)}${n.labels.map((l) => `<span class="chip">${esc(label(l))}</span>`).join("")}${n.aliases.length ? `<span class="muted small">also: ${esc(n.aliases.join(", "))}</span>` : ""}</div></div>
+      <div class="row"><button id="edit">Edit</button><button class="danger" id="del">Delete</button></div>
+    </div>
+    <div class="grid cols-2" style="margin-top:8px">
+      <div>
+        <h2>Details</h2>
+        <div class="panel" id="props">
+          <table class="kv">${plain.filter(([f]) => n.props[f] !== undefined).map(([f, s]) => `<tr><td title="${esc(s.spec.description || "")}">${esc(label(f))}</td><td>${esc(fmtVal(n.props[f]))}</td></tr>`).join("")}
+          ${refFields.map(([f, s]) => { const ri = refInfo(f, s.spec); const es = out.filter((e) => e.type === ri.edge && !e.valid_to); return es.length ? `<tr><td>${esc(label(f))}</td><td>${es.map((e) => nodeLink(e.node)).join(", ")}</td></tr>` : ""; }).join("")}
+          ${extra.map((k) => `<tr><td>${esc(label(k))} <span class="chip warn" title="Not a field of this type">extra</span></td><td>${esc(fmtVal(n.props[k]))}</td></tr>`).join("")}
+          </table>
+          ${!Object.keys(n.props).length && !out.length ? `<div class="empty">No details yet. Click Edit.</div>` : ""}
+        </div>
+        <h2>Events</h2>
+        <div class="panel">
+          <div class="timeline">${n.recent_events.length ? n.recent_events.map((e) => `<div class="ev"><div><b>${esc(label(e.kind))}</b> <span class="muted small">${esc(day(e.at))}</span> <button class="link small danger" data-del-ev="${esc(e.id)}">remove</button></div>
+            <div class="small">${Object.entries(e.props).map(([k, v]) => `${esc(label(k))}: ${esc(fmtVal(v))}`).join(" · ")}</div>
+            ${e.refs.length ? `<div class="small muted">${e.refs.map((r) => `${esc(r.role)}: <a href="#/node/${esc(r.id)}">${esc(r.name)}</a>`).join(" · ")}</div>` : ""}
+            ${e.note ? `<div class="small">${esc(e.note)}</div>` : ""}</div>`).join("") : `<div class="muted">No events.</div>`}</div>
+          <details style="margin-top:8px"><summary>Log an event</summary><div id="evform" style="margin-top:10px"></div></details>
+        </div>
+      </div>
+      <div>
+        ${n.type === "document" ? `<h2>File</h2><div class="panel" id="docfile"></div>` : `<h2>Documents</h2>
+        <div class="panel"><div class="list doclist">${docs.map((d) => `<div><img class="thumb" loading="lazy" src="/api/documents/${esc(d.node.id)}/thumb" onerror="this.style.visibility='hidden'" alt=""><span>${nodeLink(d.node)}</span></div>`).join("") || `<div class="muted">None yet.</div>`}</div>
+          <details style="margin-top:8px"><summary>Add a document</summary><div id="docadd" style="margin-top:10px"></div></details></div>`}
+        <h2>Relations</h2>
+        <div class="panel list">${out.length || inn.length ? [...out, ...inn].map(edgeLine).join("") : `<div class="empty">No relations.</div>`}</div>
+        <details class="panel" style="margin-top:10px"><summary>Add a relation</summary><div id="relform" style="margin-top:10px"></div></details>
+        <h2>History</h2>
+        <div class="panel"><details><summary>Show changes</summary><div id="hist" class="list small" style="margin-top:8px"></div></details></div>
+      </div>
+    </div>`;
+
+  // Edit
+  $("#edit").onclick = () => {
+    const box = $("#props");
+    box.innerHTML = `<div class="form">
+      <label><span><b>Name</b></span><input id="f__name" value="${esc(n.name)}"></label>
+      <label><span><b>Also called</b> (comma-separated)</span><input id="f__aliases" value="${esc(n.aliases.join(", "))}"></label>
+      ${plain.map(([f, s]) => `<label><span><b>${esc(label(f))}</b> ${esc(s.spec.description || "")}</span>${inputFor(f, s.spec, n.props[f])}</label>`).join("")}
+      ${refFields.map(([f, s]) => `<div class="lbl"><span><b>${esc(label(f))}</b> → ${esc(label(refInfo(f, s.spec).target || "any"))}</span><div data-ref="${esc(f)}"></div></div>`).join("")}
+      ${extra.map((k) => `<label><span><b>${esc(label(k))}</b> (extra)</span><input id="f_${esc(k)}" value="${esc(fmtVal(n.props[k]))}"></label>`).join("")}
+      <div class="row"><button class="primary" id="save">Save</button><button id="cancel">Cancel</button></div></div>`;
+    const pickers = {};
+    refFields.forEach(([f, s]) => {
+      const ri = refInfo(f, s.spec);
+      const cur = out.filter((e) => e.type === ri.edge && !e.valid_to).map((e) => ({ id: e.node.id, name: e.node.name }));
+      pickers[f] = picker(ri.target, cur, ri.list);
+      $(`[data-ref="${f}"]`, box).append(pickers[f].el);
+    });
+    $("#cancel").onclick = () => viewNode(id);
+    $("#save").onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const props = {};
+        for (const [f, s] of plain) {
+          const v = readField(box, f, s.spec);
+          const old = n.props[f] ?? null;
+          if (JSON.stringify(v) !== JSON.stringify(old)) props[f] = v;
+        }
+        for (const k of extra) { const v = $(`#f_${k}`, box).value.trim(); if (v !== fmtVal(n.props[k])) props[k] = v === "" ? null : v; }
+        for (const [f, s] of refFields) {
+          const ri = refInfo(f, s.spec);
+          const ids = pickers[f].value();
+          const cur = out.filter((e) => e.type === ri.edge && !e.valid_to).map((e) => e.node.id);
+          if (JSON.stringify([...ids].sort()) !== JSON.stringify([...cur].sort())) props[f] = ri.list ? ids : (ids[0] ?? null);
+        }
+        const op = { op: "upsert_node", id: n.id, props };
+        const name = $("#f__name", box).value.trim();
+        if (name && name !== n.name) op.name = name;
+        const aliases = $("#f__aliases", box).value.split(",").map((x) => x.trim()).filter(Boolean);
+        if (JSON.stringify(aliases) !== JSON.stringify(n.aliases)) op.aliases = aliases;
+        if (await applyOps([op])) viewNode(id);
+      } catch (e) { toast(e.message, true); }
+      ev.target.disabled = false;
+    };
+  };
+
+  $("#del").onclick = async () => {
+    if (!confirm(`Delete ${n.name}, its relations and its events? (Kept in history.)`)) return;
+    if (await applyOps([{ op: "delete_node", id: n.id }])) location.hash = `#/type/${n.type}`;
+  };
+  app.querySelectorAll("[data-end]").forEach((b) => b.onclick = async () => { if (await applyOps([{ op: "end_relation", edge_id: b.dataset.end }])) viewNode(id); });
+  app.querySelectorAll("[data-del-edge]").forEach((b) => b.onclick = async () => { if (confirm("Remove this relation?") && await applyOps([{ op: "delete_edge", edge_id: b.dataset.delEdge }])) viewNode(id); });
+  app.querySelectorAll("[data-del-ev]").forEach((b) => b.onclick = async () => { if (confirm("Remove this event?") && await applyOps([{ op: "delete_event", id: b.dataset.delEv }])) viewNode(id); });
+
+  // Event form
+  const evKinds = Object.entries(spec.events || {});
+  const evBox = $("#evform");
+  const drawEv = (kind) => {
+    const es = (spec.events?.[kind]?.spec) || { fields: {}, refs: {} };
+    evBox.innerHTML = `<div class="form">
+      <label><span><b>Kind</b></span><select id="evkind">${evKinds.map(([k]) => `<option ${k === kind ? "selected" : ""}>${esc(k)}</option>`).join("")}<option value="__other" ${kind === "__other" ? "selected" : ""}>other…</option></select></label>
+      ${kind === "__other" ? `<label><span><b>Kind name</b> (snake_case)</span><input id="evother"></label>` : ""}
+      <label><span><b>When</b></span><input id="evat" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
+      ${Object.entries(es.fields || {}).map(([f, s]) => `<label><span><b>${esc(label(f))}</b></span>${inputFor(f, s, "")}</label>`).join("")}
+      ${Object.entries(es.refs || {}).map(([role, t]) => `<div class="lbl"><span><b>${esc(label(role))}</b> → ${esc(t || "any")}</span><div data-role="${esc(role)}"></div></div>`).join("")}
+      <label><span><b>Note</b></span><textarea id="evnote" style="min-height:60px"></textarea></label>
+      <div><button class="primary" id="evsave">Log event</button></div></div>`;
+    $("#evkind", evBox).onchange = (e) => drawEv(e.target.value);
+    const rp = {};
+    Object.entries(es.refs || {}).forEach(([role, t]) => { rp[role] = picker(t, [], false); $(`[data-role="${role}"]`, evBox).append(rp[role].el); });
+    $("#evsave", evBox).onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const k = kind === "__other" ? $("#evother", evBox).value.trim() : kind;
+        const props = {};
+        for (const [f, s] of Object.entries(es.fields || {})) { const v = readField(evBox, f, s); if (v !== null && v !== undefined) props[f] = v; }
+        const refs = {};
+        for (const [role, p] of Object.entries(rp)) { const ids = p.value(); if (ids.length) refs[role] = ids[0]; }
+        const note = $("#evnote", evBox).value.trim();
+        if (await applyOps([{ op: "log_event", node: n.id, kind: k, at: $("#evat", evBox).value, props, refs, note: note || undefined }])) viewNode(id);
+      } catch (e) { toast(e.message, true); }
+      ev.target.disabled = false;
+    };
+  };
+  drawEv(evKinds.length ? evKinds[0][0] : "__other");
+
+  // Relation form
+  const relBox = $("#relform");
+  const declared = [...Object.keys(spec.edges || {}), ...refFields.map(([f, s]) => refInfo(f, s.spec).edge)];
+  relBox.innerHTML = `<div class="form">
+    <label><span><b>Relation</b></span><input id="reltype" list="reltypes" placeholder="e.g. knows, part_of"><datalist id="reltypes">${[...new Set(declared)].map((d) => `<option>${esc(d)}</option>`).join("")}</datalist></label>
+    <div class="lbl"><span><b>To</b></span><div id="relto"></div></div>
+    <div class="row"><label><span>From</span><input id="relfrom" type="date"></label><label><span>Until</span><input id="reluntil" type="date"></label></div>
+    <div><button class="primary" id="relsave">Add relation</button></div></div>`;
+  const rp = picker(null, [], false);
+  $("#relto", relBox).append(rp.el);
+  $("#relsave", relBox).onclick = async () => {
+    const dst = rp.value()[0];
+    const type = $("#reltype", relBox).value.trim();
+    if (!dst || !type) return toast("Pick a relation and a node.", true);
+    const op = { op: "relate", src: n.id, type, dst };
+    if ($("#relfrom", relBox).value) op.valid_from = $("#relfrom", relBox).value;
+    if ($("#reluntil", relBox).value) op.valid_to = $("#reluntil", relBox).value;
+    if (await applyOps([op])) viewNode(id);
+  };
+
+  // Documents
+  if (n.type === "document") docFilePanel(n);
+  else docAdder($("#docadd"), n.id, () => viewNode(id));
+
+  // History (lazy)
+  $("#hist").parentElement.addEventListener("toggle", async (e) => {
+    if (!e.target.open || $("#hist").dataset.done) return;
+    $("#hist").dataset.done = "1";
+    const h = await api(`/api/history/${n.id}`);
+    $("#hist").innerHTML = h.revisions.map((r) => `<div><div>${esc(r.op)} <span class="muted">by ${esc(r.actor)} · ${when(r.at)}</span></div>${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ""}${diffProps(r.before, r.after)}</div>`).join("") || `<div class="muted">No history.</div>`;
+  });
+}
+async function docFilePanel(n) {
+  const box = $("#docfile");
+  const p = n.props;
+  const t = await api(`/api/documents/${n.id}/text?length=4000`).catch(() => null);
+  const st = (await stores()).stores.find((x) => x.name === p.store);
+  const viewable = /^(application\/pdf|image\/|text\/plain)/.test(p.mime || "");
+  box.innerHTML = `
+    <div class="row" style="margin-bottom:8px">
+      <a href="/api/documents/${n.id}/file?inline=1" target="_blank"><button class="primary">Open</button></a>
+      <a href="/api/documents/${n.id}/file"><button>Download</button></a>
+      ${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener"><button>Open in ${esc(p.store)}</button></a>` : ""}
+    </div>
+    <table class="kv small">
+      <tr><td>store</td><td>${esc(p.store)} ${st ? capChips(st.caps) : `<span class="chip warn">not configured</span>`}</td></tr>
+      ${p.filename ? `<tr><td>file</td><td>${esc(p.filename)}</td></tr>` : ""}
+      ${p.mime ? `<tr><td>type</td><td>${esc(p.mime)}</td></tr>` : ""}
+      ${p.size ? `<tr><td>size</td><td>${fmtSize(p.size)}</td></tr>` : ""}
+      <tr><td>text</td><td>${!t ? "" : t.status === "ok" ? `${t.total_chars.toLocaleString()} characters, ${t.chunks} search chunks` : t.status === "empty" ? `<span class="chip warn">no text${st && !textFrom(st.caps, p.mime || "") ? ` (${esc(p.store)} can't read ${esc(p.mime)})` : ""}</span>` : t.status === "error" ? `<span class="chip warn">${esc(t.error || "error")}</span>` : `<span class="spinner"></span> extracting…`}
+        <button class="link small" id="reex">re-extract</button></td></tr>
+    </table>
+    ${viewable ? `<details style="margin-top:8px"><summary>Preview</summary><iframe class="preview" src="/api/documents/${n.id}/file?inline=1" loading="lazy"></iframe></details>` : ""}
+    ${t?.text ? `<details style="margin-top:8px"><summary>Text</summary><div class="doctext" id="dtext">${esc(t.text)}</div>${t.more ? `<button class="link small" id="dmore">more…</button>` : ""}</details>` : ""}`;
+  $("#reex", box).onclick = async () => { await api(`/api/documents/${n.id}/reextract`, {}); toast("Queued for extraction."); setTimeout(() => viewNode(n.id), 2500); };
+  let offset = 4000;
+  $("#dmore", box) && ($("#dmore", box).onclick = async (e) => {
+    const more = await api(`/api/documents/${n.id}/text?offset=${offset}&length=8000`);
+    $("#dtext", box).textContent += more.text;
+    offset += 8000;
+    if (!more.more) e.target.remove();
+  });
+}
+
+function diffProps(before, after) {
+  const b = before?.props || {}, a = after?.props || {};
+  const keys = [...new Set([...Object.keys(b), ...Object.keys(a)])].filter((k) => JSON.stringify(b[k]) !== JSON.stringify(a[k]));
+  const lines = keys.map((k) => `${label(k)}: ${b[k] === undefined ? "—" : fmtVal(b[k])} → ${a[k] === undefined ? "—" : fmtVal(a[k])}`);
+  if (before?.name && after?.name && before.name !== after.name) lines.unshift(`name: ${before.name} → ${after.name}`);
+  return lines.length ? `<div class="changes">${esc(lines.join("\n"))}</div>` : "";
+}
+
+async function viewNew(t) {
+  loading();
+  const cat = await catalog();
+  const spec = cat.types[t];
+  if (!spec) { app.innerHTML = `<p>Unknown type.</p>`; return; }
+  const plain = Object.entries(spec.fields).filter(([f, s]) => !refInfo(f, s.spec));
+  const refs = Object.entries(spec.fields).filter(([f, s]) => refInfo(f, s.spec));
+  app.innerHTML = `<h1>New ${esc(label(t))}</h1><p class="muted">${esc(spec.description)}</p>
+    <div class="panel form" id="nf" style="max-width:680px">
+      <label><span><b>Name</b></span><input id="f__name" required></label>
+      <label><span><b>Also called</b> (comma-separated)</span><input id="f__aliases"></label>
+      <div id="dupwarn"></div>
+      ${plain.map(([f, s]) => `<label><span><b>${esc(label(f))}</b> ${esc(s.spec.description || "")}</span>${inputFor(f, s.spec, "")}</label>`).join("")}
+      ${refs.map(([f, s]) => `<div class="lbl"><span><b>${esc(label(f))}</b> → ${esc(label(refInfo(f, s.spec).target || "any"))}</span><div data-ref="${esc(f)}"></div></div>`).join("")}
+      <div><button class="primary" id="create">Create</button></div>
+    </div>`;
+  const box = $("#nf");
+  const pickers = {};
+  refs.forEach(([f, s]) => { const ri = refInfo(f, s.spec); pickers[f] = picker(ri.target, [], ri.list); $(`[data-ref="${f}"]`, box).append(pickers[f].el); });
+  // Warn about likely duplicates while typing the name.
+  let timer;
+  $("#f__name").oninput = (e) => {
+    clearTimeout(timer);
+    const q = e.target.value.trim();
+    timer = setTimeout(async () => {
+      if (!q) { $("#dupwarn").innerHTML = ""; return; }
+      const r = await api(`/api/resolve?q=${encodeURIComponent(q)}&type=${encodeURIComponent(t)}&limit=3`);
+      const close = r.candidates.filter((c) => c.score > 0.5);
+      $("#dupwarn").innerHTML = close.length ? `<div class="chip warn">Already have: ${close.map((c) => `<a href="#/node/${esc(c.id)}">${esc(c.name)}</a>`).join(", ")}</div>` : "";
+    }, 250);
+  };
+  $("#create").onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const name = $("#f__name").value.trim();
+      if (!name) throw new Error("A name is required.");
+      const props = {};
+      for (const [f, s] of plain) { const v = readField(box, f, s.spec); if (v !== null && v !== undefined) props[f] = v; }
+      for (const [f, s] of refs) { const ids = pickers[f].value(); if (ids.length) props[f] = refInfo(f, s.spec).list ? ids : ids[0]; }
+      const aliases = $("#f__aliases").value.split(",").map((x) => x.trim()).filter(Boolean);
+      const r = await applyOps([{ op: "upsert_node", tmp: "new", type: t, name, aliases, props }]);
+      if (r) location.hash = `#/node/${r.created.new}`;
+    } catch (e) { toast(e.message, true); }
+    ev.target.disabled = false;
+  };
+  $("#f__name").focus();
+}
+
+async function viewAsk() {
+  const me = await api("/api/me");
+  app.innerHTML = `<h1>Ask the librarian</h1>
+    <p class="muted">${me.librarian ? `Runs <span class="mono">${esc(me.librarian)}</span> on romeo. It writes queries against the graph, so answers take a few seconds.` : "The librarian is not configured on this server."}</p>
+    <div class="panel form" style="max-width:820px">
+      <textarea id="askq" placeholder="When did I last change the fridge filter?    —or—    I replaced the furnace filter today, $18 from Home Depot."></textarea>
+      <div class="row"><button class="primary" id="askb" ${me.librarian ? "" : "disabled"}>Ask</button><button id="remb" ${me.librarian ? "" : "disabled"}>Remember this</button><span class="muted small">Ask only reads. Remember records what you wrote.</span></div>
+    </div>
+    <div id="askout" style="max-width:820px"></div>`;
+  const go = async (path, btn) => {
+    const text = $("#askq").value.trim();
+    if (!text) return;
+    btn.disabled = true;
+    $("#askout").innerHTML = `<p class="muted"><span class="spinner"></span> Thinking…</p>`;
+    try {
+      const r = await api(path, { text });
+      $("#askout").innerHTML = runCard(r);
+      wireStars($("#askout"));
+    } catch (e) { $("#askout").innerHTML = `<p class="chip warn">${esc(e.message)}</p>`; }
+    btn.disabled = false;
+  };
+  $("#askb").onclick = (e) => go("/api/ask", e.target);
+  $("#remb").onclick = (e) => go("/api/remember", e.target);
+  $("#askq").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#askb").click(); };
+  $("#askq").focus();
+}
+function runCard(r, rating) {
+  const status = { answered: "", committed: "recorded", needs_clarification: "needs more detail", no_changes: "nothing recorded", failed: "failed" }[r.status] ?? r.status;
+  return `<div class="panel" style="margin-top:14px">
+    ${status ? `<span class="chip ${r.status === "failed" || r.status === "needs_clarification" ? "warn" : "type"}">${esc(status)}</span>` : ""}
+    <div class="answer">${esc(r.answer || r.error || "")}</div>
+    ${r.committed?.changes?.length ? `<div class="changes">${esc(r.committed.changes.join("\n"))}</div>` : ""}
+    ${r.consulted?.length ? `<details style="margin-top:8px"><summary>${r.consulted.length} record(s) consulted</summary><div class="small">${r.consulted.map((id) => `<a class="mono" href="#/node/${esc(id)}">${esc(id.slice(0, 8))}</a>`).join(" ")}</div></details>` : ""}
+    ${r.run_id ? `<div class="spread" style="margin-top:8px"><span class="muted small">run ${esc(r.run_id.slice(0, 8))} · ${r.steps ?? 0} step(s)</span>${stars(r.run_id, rating)}</div>` : ""}
+  </div>`;
+}
+const stars = (id, rating) => `<span class="stars" data-run="${esc(id)}" title="Rate this answer">${[1, 2, 3, 4, 5].map((i) => `<button data-v="${i}" class="${rating >= i ? "on" : ""}">★</button>`).join("")}</span>`;
+function wireStars(root) {
+  root.querySelectorAll(".stars").forEach((s) => s.querySelectorAll("button").forEach((b) => b.onclick = async () => {
+    const v = +b.dataset.v;
+    await api(`/api/runs/${s.dataset.run}/rate`, { rating: v });
+    s.querySelectorAll("button").forEach((x) => x.classList.toggle("on", +x.dataset.v <= v));
+    toast("Thanks — rated " + v + "/5.");
+  }));
+}
+
+async function viewDocuments() {
+  loading();
+  const [st, list] = await Promise.all([stores(), api("/api/nodes?type=document&order_by=-updated_at&limit=200")]);
+  app.innerHTML = `<div class="spread"><div><h1>Documents</h1><p class="muted">Manuals, contracts, receipts. Files live in a document store; almanac links them to what they're about and indexes their text.</p></div></div>
+    <div class="grid cols-2">
+      <div>
+        <div class="panel"><input id="dq" placeholder="Search inside documents…" style="width:100%"><div id="dres" class="list" style="margin-top:8px"></div></div>
+        <h2>All documents</h2>
+        <div class="panel list doclist">${list.nodes.map((d) => `<div><img class="thumb" loading="lazy" src="/api/documents/${esc(d.id)}/thumb" onerror="this.style.visibility='hidden'" alt=""><span>${nodeLink(d)}<div class="muted small">${esc(d.props.kind || "")} · ${esc(d.props.store || "")}${d.props.size ? " · " + fmtSize(d.props.size) : ""}</div></span></div>`).join("") || `<div class="empty">No documents yet.</div>`}</div>
+      </div>
+      <div>
+        <h2>Stores</h2>
+        <div class="panel list">${st.stores.map((x) => `<div><b>${esc(x.name)}</b> <span class="muted small">${esc(x.kind)}${x.default_upload ? " · default for uploads" : ""}</span><div>${capChips(x.caps)}</div></div>`).join("") || `<div class="muted">None configured.</div>`}</div>
+        <h2>Add a document</h2>
+        <div class="panel" id="dadd"></div>
+      </div>
+    </div>`;
+  docAdder($("#dadd"), null, (id) => { location.hash = `#/node/${id}`; });
+  let timer;
+  $("#dq").oninput = (e) => {
+    clearTimeout(timer);
+    const q = e.target.value.trim();
+    timer = setTimeout(async () => {
+      if (!q) { $("#dres").innerHTML = ""; return; }
+      const r = await api(`/api/documents/search?q=${encodeURIComponent(q)}`);
+      $("#dres").innerHTML = [
+        ...r.attached.map((h) => `<div>${nodeLink({ id: h.node_id, name: h.node_name })} <span class="chip type">attached</span><div class="hit-text">${esc(h.text.replace(/^[^:]*: /, "").slice(0, 300))}</div></div>`),
+        ...r.in_stores.filter((d) => !d.attached).map((d) => `<div><b>${esc(d.title)}</b> <span class="chip">${esc(d.store)} only</span>${d.url ? ` <a class="small" href="${esc(d.url)}" target="_blank" rel="noopener">open</a>` : ""}<div class="hit-text">${esc(d.snippet || "")}</div></div>`),
+      ].join("") || `<div class="muted">No matches.</div>`;
+    }, 300);
+  };
+}
+
+async function viewActivity() {
+  loading();
+  const r = await api("/api/recent");
+  app.innerHTML = `<h1>Activity</h1><p class="muted">The latest changes, by anyone: you, agents, the librarian.</p>
+    <div class="panel list">${r.revisions.map(revLine).join("") || `<div class="empty">Nothing yet.</div>`}</div>`;
+}
+
+async function viewRuns() {
+  loading();
+  const r = await api("/api/runs");
+  app.innerHTML = `<h1>Librarian runs</h1><p class="muted">Every ask and remember, with its answer. Ratings become the eval set.</p>
+    <div class="panel list">${r.runs.map((x) => `<div><div class="spread"><span><span class="chip">${esc(x.kind)}</span> ${esc(x.input)}</span>${stars(x.id, x.rating || 0)}</div>
+      <div class="muted small">${esc(x.status)} · ${esc(x.actor)} · ${esc(x.model || "")} · ${when(x.started_at)}</div>
+      <details><summary class="small">answer</summary>${x.output ? runCard(x.output, x.rating || 0).replace(/<span class="stars"[\s\S]*?<\/span>/, "") : ""}</details></div>`).join("") || `<div class="empty">No runs yet.</div>`}</div>`;
+  wireStars(app);
+}
+
+async function viewCatalog() {
+  loading();
+  const [cat, p] = await Promise.all([catalog(), api("/api/proposals")]);
+  const fieldRow = (f, s, from) => { const ri = refInfo(f, s); return `<tr><td>${esc(f)}</td><td class="mono">${ri ? `ref${ri.list ? "[]" : ""} → ${esc(ri.target || "any")} <span class="muted">(${esc(ri.edge)})</span>` : esc(s.type === "list" ? `${s.items?.type || "any"}[]` : s.type)}</td><td class="muted small">${esc(s.description || "")}${from ? ` <span class="chip">${esc(from)}</span>` : ""}</td></tr>`; };
+  app.innerHTML = `<h1>Catalog</h1><p class="muted">Traits are reusable shapes; types combine them. Agents can propose additions; you approve them on romeo with <span class="mono">almanac proposals approve &lt;id&gt;</span>.</p>
+    ${p.proposals.length ? `<h2>Proposals</h2><div class="panel list">${p.proposals.map((x) => `<div><div class="row"><span class="chip ${x.status === "pending" ? "warn" : ""}">${esc(x.status)}</span><b>${esc(x.kind)} ${esc(x.name)}</b><span class="muted small">by ${esc(x.proposed_by)} · ${when(x.created_at)}</span></div><div class="small">${esc(x.rationale)}</div><div class="mono muted">${esc(x.id)}</div><details><summary class="small">definition</summary><pre class="changes">${esc(JSON.stringify(x.definition, null, 2))}</pre></details></div>`).join("")}</div>` : ""}
+    <h2>Types</h2>
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr))">${Object.entries(cat.types).map(([n, t]) => `<div class="panel"><div class="spread"><a href="#/type/${esc(n)}"><b>${esc(label(n))}</b></a><span>${t.traits.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</span></div><p class="muted small">${esc(t.description)}</p>
+      <details><summary class="small">${Object.keys(t.fields).length} fields${Object.keys(t.events).length ? `, events: ${esc(Object.keys(t.events).join(", "))}` : ""}</summary><table class="small">${Object.entries(t.fields).map(([f, x]) => fieldRow(f, x.spec, x.from === n ? "" : x.from)).join("")}</table></details></div>`).join("")}</div>
+    <h2>Traits</h2>
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr))">${Object.entries(cat.traits).map(([n, t]) => `<div class="panel"><b>${esc(n)}</b><p class="muted small">${esc(t.description || "")}</p><table class="small">${Object.entries(t.fields || {}).map(([f, s]) => fieldRow(f, s, "")).join("")}</table></div>`).join("")}</div>`;
+}
+
+// ---------- router ----------
+async function route() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [path, qs] = h.split("?");
+  const parts = path.split("/").map(decodeURIComponent);
+  const params = new URLSearchParams(qs || "");
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === parts[0]));
+  window.scrollTo(0, 0);
+  try {
+    switch (parts[0]) {
+      case "": return await viewHome();
+      case "search": return await viewSearch(params.get("q") || "");
+      case "type": return await viewType(parts[1]);
+      case "node": return await viewNode(parts[1]);
+      case "new": return await viewNew(parts[1]);
+      case "ask": return await viewAsk();
+      case "documents": return await viewDocuments();
+      case "activity": return await viewActivity();
+      case "runs": return await viewRuns();
+      case "catalog": return await viewCatalog();
+      default: app.innerHTML = `<p>Not found.</p>`;
+    }
+  } catch (e) {
+    app.innerHTML = `<div class="panel"><b>Something went wrong.</b><p class="muted">${esc(e.message)}</p></div>`;
+  }
+}
+$("#searchForm").onsubmit = (e) => { e.preventDefault(); const q = $("#q").value.trim(); if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`; };
+document.addEventListener("keydown", (e) => { if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $("#q").focus(); } });
+window.addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>

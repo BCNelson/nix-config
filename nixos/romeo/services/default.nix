@@ -40,6 +40,7 @@ in {
     ./openbao.nix
     ./opengym.nix
     ./foreman.nix
+    ./almanac.nix
     ./trilium.nix
     ./peertube.nix
     ./factorio.nix

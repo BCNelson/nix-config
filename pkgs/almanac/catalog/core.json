@@ -1,0 +1,474 @@
+{
+  "traits": {
+    "purchasable": {
+      "description": "Something bought: make, model, serial, when, where and for how much.",
+      "fields": {
+        "make": {
+          "type": "string",
+          "description": "Manufacturer or brand"
+        },
+        "model": {
+          "type": "string",
+          "description": "Model name or number"
+        },
+        "serial": {
+          "type": "string"
+        },
+        "purchased_on": {
+          "type": "date"
+        },
+        "price": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "description": "ISO 4217, default USD"
+        },
+        "warranty_until": {
+          "type": "date"
+        },
+        "vendor": {
+          "type": "ref",
+          "target": "organization",
+          "edge": "purchased_from",
+          "description": "Where it was bought"
+        }
+      }
+    },
+    "located": {
+      "description": "Has a physical location (a room, a home, a city).",
+      "fields": {
+        "location": {
+          "type": "ref",
+          "target": "place",
+          "edge": "located_in"
+        }
+      }
+    },
+    "maintainable": {
+      "description": "Needs maintenance; log it as `maintenance` or `repair` events.",
+      "fields": {
+        "maintenance_interval_days": {
+          "type": "integer",
+          "description": "Typical days between routine maintenance"
+        }
+      },
+      "events": {
+        "maintenance": {
+          "description": "Routine maintenance (filter change, oil change, cleaning).",
+          "fields": {
+            "task": {
+              "type": "string"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "parts": {
+              "type": "list",
+              "items": {
+                "type": "string"
+              }
+            },
+            "next_due": {
+              "type": "date"
+            },
+            "performed_by": {
+              "type": "string"
+            }
+          },
+          "refs": {
+            "vendor": "organization"
+          }
+        },
+        "upgrade": {
+          "description": "A part was replaced or added to improve it (new GPU, more RAM). Also update the props it changes.",
+          "fields": {
+            "change": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "cost": {
+              "type": "number"
+            }
+          },
+          "refs": {
+            "vendor": "organization",
+            "part": ""
+          }
+        },
+        "repair": {
+          "description": "Something broke and was fixed.",
+          "fields": {
+            "problem": {
+              "type": "string"
+            },
+            "fix": {
+              "type": "string"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "performed_by": {
+              "type": "string"
+            }
+          },
+          "refs": {
+            "vendor": "organization"
+          }
+        }
+      }
+    },
+    "dated": {
+      "description": "Spans a period of time.",
+      "fields": {
+        "start": {
+          "type": "date"
+        },
+        "end": {
+          "type": "date"
+        }
+      }
+    },
+    "contactable": {
+      "description": "Can be contacted.",
+      "fields": {
+        "phones": {
+          "type": "list",
+          "items": {
+            "type": "string"
+          }
+        },
+        "emails": {
+          "type": "list",
+          "items": {
+            "type": "string"
+          }
+        },
+        "address": {
+          "type": "string"
+        },
+        "website": {
+          "type": "string"
+        }
+      }
+    },
+    "component": {
+      "description": "Part of something larger (a GPU in a computer, a room in a home).",
+      "fields": {
+        "part_of": {
+          "type": "ref",
+          "edge": "part_of"
+        }
+      }
+    },
+    "tagged": {
+      "description": "Free-form tags.",
+      "fields": {
+        "tags": {
+          "type": "list",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "stored_file": {
+      "description": "Backed by a file in a document store (paperless-ngx or plain files on romeo). Set by upload/attach; do not edit by hand.",
+      "fields": {
+        "store": {
+          "type": "string",
+          "description": "Name of the document store"
+        },
+        "key": {
+          "type": "string",
+          "description": "The file's id within that store"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "description": "Bytes"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "description": "Where to open it (e.g. in Paperless)"
+        }
+      }
+    }
+  },
+  "types": {
+    "place": {
+      "description": "A location: a home, a room, a city, a country, a venue. Rooms are located_in their home.",
+      "traits": [
+        "located",
+        "tagged"
+      ],
+      "fields": {
+        "kind": {
+          "type": "string",
+          "description": "home, room, city, country, venue, ..."
+        },
+        "address": {
+          "type": "string"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lon": {
+          "type": "number"
+        }
+      }
+    },
+    "organization": {
+      "description": "A company, store, service provider, school, club.",
+      "traits": [
+        "contactable",
+        "located",
+        "tagged"
+      ],
+      "fields": {
+        "kind": {
+          "type": "string",
+          "description": "store, contractor, employer, ..."
+        }
+      }
+    },
+    "person": {
+      "description": "Someone you know.",
+      "traits": [
+        "contactable",
+        "tagged"
+      ],
+      "fields": {
+        "birthday": {
+          "type": "date"
+        },
+        "relationship": {
+          "type": "string",
+          "description": "friend, aunt, coworker, ..."
+        },
+        "how_we_met": {
+          "type": "string"
+        },
+        "lives_in": {
+          "type": "ref",
+          "target": "place",
+          "edge": "lives_in"
+        },
+        "works_at": {
+          "type": "ref",
+          "target": "organization",
+          "edge": "works_at"
+        }
+      },
+      "edges": {
+        "knows": {
+          "description": "Knows another person",
+          "target": "person"
+        },
+        "related_to": {
+          "description": "Family; put the relation in props.relation",
+          "target": "person"
+        }
+      }
+    },
+    "appliance": {
+      "description": "A household appliance (fridge, dishwasher, furnace, water heater).",
+      "traits": [
+        "purchasable",
+        "located",
+        "maintainable",
+        "tagged"
+      ],
+      "fields": {
+        "category": {
+          "type": "string",
+          "description": "refrigerator, dishwasher, hvac, ..."
+        }
+      }
+    },
+    "computer": {
+      "description": "A computer, server or similar device.",
+      "traits": [
+        "purchasable",
+        "located",
+        "maintainable",
+        "tagged"
+      ],
+      "fields": {
+        "hostname": {
+          "type": "string"
+        },
+        "os": {
+          "type": "string"
+        },
+        "cpu": {
+          "type": "string"
+        },
+        "gpu": {
+          "type": "string"
+        },
+        "ram_gb": {
+          "type": "number"
+        },
+        "storage": {
+          "type": "list",
+          "items": {
+            "type": "string"
+          }
+        },
+        "role": {
+          "type": "string",
+          "description": "workstation, server, laptop, ..."
+        }
+      }
+    },
+    "component": {
+      "description": "A part inside something else (a GPU, a drive, a filter).",
+      "traits": [
+        "purchasable",
+        "component",
+        "tagged"
+      ],
+      "fields": {
+        "category": {
+          "type": "string"
+        },
+        "specs": {
+          "type": "string"
+        }
+      }
+    },
+    "vehicle": {
+      "description": "A car, bike or other vehicle.",
+      "traits": [
+        "purchasable",
+        "maintainable",
+        "tagged"
+      ],
+      "fields": {
+        "year": {
+          "type": "integer"
+        },
+        "vin": {
+          "type": "string"
+        },
+        "plate": {
+          "type": "string"
+        },
+        "mileage": {
+          "type": "integer"
+        }
+      }
+    },
+    "trip": {
+      "description": "A vacation or journey.",
+      "traits": [
+        "dated",
+        "tagged"
+      ],
+      "fields": {
+        "purpose": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "destinations": {
+          "type": "list",
+          "items": {
+            "type": "ref",
+            "target": "place",
+            "edge": "visited"
+          }
+        },
+        "companions": {
+          "type": "list",
+          "items": {
+            "type": "ref",
+            "target": "person",
+            "edge": "with"
+          }
+        }
+      }
+    },
+    "account": {
+      "description": "An online account or subscription. Never store passwords or secrets here.",
+      "traits": [
+        "purchasable",
+        "tagged"
+      ],
+      "fields": {
+        "service": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "renews_on": {
+          "type": "date"
+        }
+      }
+    },
+    "note": {
+      "description": "Free text that does not fit a structure, linked to what it is about.",
+      "traits": [
+        "tagged"
+      ],
+      "fields": {
+        "body": {
+          "type": "string"
+        },
+        "about": {
+          "type": "list",
+          "items": {
+            "type": "ref",
+            "edge": "about"
+          }
+        }
+      }
+    },
+    "document": {
+      "description": "A file: owner's manual, contract, receipt, warranty, insurance policy. Linked to what it is about; its text is searchable.",
+      "traits": [
+        "stored_file",
+        "tagged"
+      ],
+      "fields": {
+        "kind": {
+          "type": "string",
+          "description": "manual, contract, receipt, warranty, policy, ..."
+        },
+        "issued_on": {
+          "type": "date"
+        },
+        "expires_on": {
+          "type": "date"
+        },
+        "about": {
+          "type": "list",
+          "items": {
+            "type": "ref",
+            "edge": "about"
+          },
+          "description": "What the document is about"
+        }
+      }
+    }
+  }
+}

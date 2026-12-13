@@ -26,6 +26,10 @@ pkgs: rec {
     inherit spool;
   };
   foreman = pkgs.callPackage ./foreman { };
+  almanac = pkgs.callPackage ./almanac { };
+  almanac-test = pkgs.callPackage ./almanac/nixos-test.nix {
+    inherit almanac;
+  };
   foreman-test = pkgs.callPackage ./foreman/nixos-test.nix {
     inherit foreman;
   };

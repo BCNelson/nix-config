@@ -1,0 +1,39 @@
+[package]
+name = "almanac"
+description = "Personal knowledge graph: composable traits, hybrid search, a code sandbox and a librarian agent, over MCP"
+version = "0.1.0"
+edition = "2024"
+# sqlx 0.9 needs 1.94.
+rust-version = "1.94"
+license = "MIT"
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "process", "io-util", "io-std", "time", "sync", "fs"] }
+axum = { version = "0.8", features = ["multipart"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "json", "uuid", "chrono"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+rmcp = { version = "3", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream", "multipart"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+futures = "0.3"
+subtle = "2"
+async-trait = "0.1"
+sha2 = "0.11"
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

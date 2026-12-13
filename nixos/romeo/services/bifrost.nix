@@ -105,6 +105,8 @@ let
     goose.grants = [ "local" "gpt" ];
     openclaw.grants = [ "local" "gpt" ];
     tendant.grants = [ "local" "gpt" ];
+    # Local models only, for now (nixos/romeo/services/almanac.nix).
+    almanac.grants = [ "local" ];
     # Not yet: foreman still talks to cli-proxy-api directly, because its
     # Codex steps use the Responses API and that path through Bifrost is
     # unverified. Add `foreman.grants = [ "local" "gpt" ];` when it moves.
