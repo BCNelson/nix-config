@@ -38,6 +38,7 @@ in
       ./backups.nix
       ./ha-backup.nix
       ./nfs.nix
+      ./nvmet.nix
       ./nixarr.nix
       ./gamestream.nix
       ./services

@@ -25,6 +25,7 @@
       ./herdr-web-ui.nix
       ./remote-desktop.nix
       ./gamestream.nix
+      ./storage.nix
     ];
   networking.firewall = {
     enable = true;
@@ -164,8 +165,12 @@
   #
   # DEVTYPE=="disk": io.cost.qos takes the whole disk, and the KERNEL glob
   # also matches partitions (nvme0n1p2).
+  #
+  # ID_PATH=="pci-*": local PCIe drives only. romeo's NVMe/TCP namespace
+  # (storage.nix) is also an nvmeXnY disk, and these 5/10 ms targets on a
+  # network+HDD device would pace it down to nothing.
   services.udev.extraRules = ''
-    ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ENV{DEVTYPE}=="disk", ATTR{queue/scheduler}="mq-deadline", RUN+="${pkgs.runtimeShell} -c 'echo %M:%m enable=1 ctrl=user rpct=95 rlat=5000 wpct=95 wlat=10000 min=1 max=150 > /sys/fs/cgroup/io.cost.qos'"
+    ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ENV{DEVTYPE}=="disk", ENV{ID_PATH}=="pci-*", ATTR{queue/scheduler}="mq-deadline", RUN+="${pkgs.runtimeShell} -c 'echo %M:%m enable=1 ctrl=user rpct=95 rlat=5000 wpct=95 wlat=10000 min=1 max=150 > /sys/fs/cgroup/io.cost.qos'"
 
     # WCH CH55x/CH32 ISP bootloader (wchisp). bcnelson isn't in plugdev here;
     # TAG+="uaccess" is what grants the logged-in seat user access.
