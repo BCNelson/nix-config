@@ -87,7 +87,11 @@ in {
       # The redirect URI registered in authentik is <public_url>/auth/oidc/callback
       # (nixos/whiskey/services/authentik/blueprints/tendant.yaml). authentik
       # only admits service_admins to the app; tendant then only admits the
-      # people listed in `users`, matched by the verified email claim.
+      # people listed in `users`. They are matched by oidc_subject, not email:
+      # authentik's default email mapping sends email_verified = false, and
+      # tendant only trusts a VERIFIED email (it denied sign-in with "email not
+      # verified"). The subject is the authentik user's UUID (the provider's
+      # sub_mode = user_uuid), stable across renames and email changes.
       auth.oidc = {
         issuer = "https://auth.nel.family/application/o/tendant/";
         client_id = "tendant";
@@ -97,6 +101,7 @@ in {
         {
           display_name = "Bradley";
           email = "bradley@nel.family";
+          oidc_subject = "2c626942-e026-4334-9f6a-082c2819ecbb";
           admin = true;
         }
       ];
