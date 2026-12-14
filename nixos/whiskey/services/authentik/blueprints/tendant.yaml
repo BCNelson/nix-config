@@ -23,8 +23,8 @@ entries:
         !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
       invalidation_flow:
         !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
-      # Stable across renames; tendant admits by group, but if it is ever
-      # switched to allowed_subjects the subject must not change under it.
+      # Stable across renames: if tendant's users are ever matched by
+      # oidc_subject, the subject must not change under it.
       sub_mode: user_uuid
       # RSA self-signed cert => RS256 ID tokens (default cert).
       signing_key:
@@ -34,8 +34,7 @@ entries:
       redirect_uris:
         - matching_mode: strict
           url: https://tendant.nel.family/auth/oidc/callback
-      # groups ride in the default "profile" scope claim, which is what
-      # tendant's auth.oidc.allowed_group = service_admins reads.
+      # tendant matches people by the email claim against its [[users]].
       property_mappings:
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, openid]]
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, email]]
@@ -53,8 +52,8 @@ entries:
       meta_launch_url: https://tendant.nel.family/
       policy_engine_mode: any
 
-  # tendant has one person, the owner: anyone it admits signs in AS the owner.
-  # So only service_admins, both here and in tendant's allowed_group.
+  # Only service_admins may reach tendant at all; tendant itself then admits
+  # only the people listed in its settings.users.
   - model: authentik_policies.policybinding
     identifiers:
       target: !KeyOf app-tendant
