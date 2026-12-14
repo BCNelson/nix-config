@@ -126,8 +126,8 @@ if ! bao secrets list -format=json | jq -e '."apk/"' >/dev/null; then
   bao secrets enable -path=apk transit
 fi
 
-apk_role() { # apk_role ROLE POLICY KEY REF-GLOB
-  local role="$1" policy="$2" key="$3" ref="$4"
+apk_role() { # apk_role ROLE POLICY KEY REF-GLOB [REPO]
+  local role="$1" policy="$2" key="$3" ref="$4" repo="${5:-$APK_REPO}"
   bao policy write "$policy" - <<EOF
 path "apk/sign/$key" { capabilities = ["update"] }
 path "apk/sign/$key/*" { capabilities = ["update"] }
@@ -135,7 +135,7 @@ path "apk/keys/$key" { capabilities = ["read"] }
 EOF
   # glob: only the ref has a wildcard; repository and event_name match exactly.
   jq -n \
-    --arg aud "$AUDIENCE" --arg repo "$APK_REPO" --arg ref "$ref" --arg policy "$policy" \
+    --arg aud "$AUDIENCE" --arg repo "$repo" --arg ref "$ref" --arg policy "$policy" \
     '{
       role_type: "jwt",
       bound_audiences: [$aud],
@@ -155,11 +155,24 @@ for app in "${APK_APPS[@]}"; do
 done
 apk_role apk-dev apk-sign-dev oscar-dev "refs/heads/main"
 
+# ---- APK signing (home-first/homefirst) ----
+# Same mount and role shape, a different repo. The JWT mount itself trusts any
+# repo on git.bcnelson.dev; each role binds its one repository exactly (only
+# forgejo-actions is limited to $OWNERS), so this is no wider than oscar's.
+#   homefirst-tendant  tendant release key, role apk-homefirst-tendant: a push
+#                      of a CalVer tag (refs/tags/YYYY.M.NN[-beta.N|-rc.N]).
+#   homefirst-dev      the dev.homefirst.tendant.dev builds' key, role
+#                      apk-homefirst-dev: a push to main.
+# Keys are imported by homefirst's own scripts/signing-key.sh.
+HOMEFIRST_REPO="home-first/homefirst"
+apk_role apk-homefirst-tendant apk-sign-homefirst-tendant homefirst-tendant "refs/tags/20*" "$HOMEFIRST_REPO"
+apk_role apk-homefirst-dev apk-sign-homefirst-dev homefirst-dev "refs/heads/main" "$HOMEFIRST_REPO"
+
 missing=()
-for app in "${APK_APPS[@]}" dev; do
-  bao read "apk/keys/oscar-$app" >/dev/null 2>&1 || missing+=("oscar-$app")
+for key in "${APK_APPS[@]/#/oscar-}" oscar-dev homefirst-tendant homefirst-dev; do
+  bao read "apk/keys/$key" >/dev/null 2>&1 || missing+=("$key")
 done
 [ ${#missing[@]} = 0 ] ||
-  echo "APK keys not imported yet: ${missing[*]} (oscar-os: scripts/signing-key.sh)."
+  echo "APK keys not imported yet: ${missing[*]} (oscar-os / homefirst: scripts/signing-key.sh)."
 
-echo "OpenBao configured: role forgejo-actions, secrets under ci/<owner>/<repo>/, policy admin, APK signing roles apk-<app> and apk-dev."
+echo "OpenBao configured: role forgejo-actions, secrets under ci/<owner>/<repo>/, policy admin, APK signing roles apk-<app>, apk-dev and apk-homefirst-{tendant,dev}."
