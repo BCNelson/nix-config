@@ -66,11 +66,9 @@ in {
   services.homefirst.tendant = {
     enable = true;
 
-    # checkConfig (`tendant check-config` at build time) is left off: at
-    # homefirst bbe5dfc it panics in the build sandbox ("No CA certificates were
-    # loaded from the system": reqwest's client init, no SSL_CERT_FILE in the
-    # runCommand). Turn it on once the module sets one. Until then, check by
-    # hand: SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt tendant check-config --config <toml>
+    # Run `tendant check-config` on the rendered TOML at build time, so a
+    # schema mistake fails the build rather than crash-looping the service.
+    checkConfig = true;
 
     credentials = {
       # tendant's virtual key for the Bifrost gateway (./bifrost.nix).
