@@ -180,6 +180,11 @@ in
       HOLYARRS_OIDC_CLIENT_ID = "holyarrs";
       HOLYARRS_OIDC_CLIENT_SECRET_FILE = "/run/credentials/holyarrs.service/oidc-client-secret";
       HOLYARRS_OIDC_REDIRECT_URL = "https://holyarrs.arr.b.nel.family/api/v1/auth/oidc/callback";
+      # Off by default: an identity with no HolyArrs account is refused ("OIDC
+      # identity is not allowed to sign in"). authentik's bindings already
+      # decide who gets this far, so let them join; they start with
+      # new-people's perms below.
+      HOLYARRS_OIDC_ALLOW_JOIN = "true";
       HOLYARRS_OIDC_GROUPS_CLAIM = "groups";
       HOLYARRS_OIDC_GROUP_ROLES = "service_admins=admin,household=member,extended_family=member";
     };
