@@ -128,10 +128,13 @@ in
 
     # qui's qBittorrent instances, declared (./qui-provision.py: matched by
     # name, added or changed; instances made in the UI are left alone).
-    # Runs after every qui start and whenever this list changes.
+    # Runs after every qui start and whenever this list changes. Wanted by
+    # multi-user.target as well, or a switch that doesn't restart qui never
+    # starts it (a new or changed unit only starts if an active unit wants
+    # it).
     qui-provision = {
       description = "Declare qui's qBittorrent instances";
-      wantedBy = [ "qui.service" ];
+      wantedBy = [ "qui.service" "multi-user.target" ];
       bindsTo = [ "qui.service" ];
       after = [ "qui.service" ];
       environment = {
