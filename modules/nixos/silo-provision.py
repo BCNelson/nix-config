@@ -25,7 +25,7 @@ PASSWORD_FILE = os.environ["SILO_PROVISION_PASSWORD_FILE"]
 READY_TIMEOUT = 300
 
 
-def call(method, path, body=None, token=None, ok_missing=False):
+def call(method, path, body=None, token=None, if_match=None, etag=None):
     req = urllib.request.Request(
         URL + path,
         data=None if body is None else json.dumps(body).encode(),
@@ -34,9 +34,13 @@ def call(method, path, body=None, token=None, ok_missing=False):
     )
     if token:
         req.add_header("Authorization", f"Bearer {token}")
+    if if_match:
+        req.add_header("If-Match", if_match)
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             raw = resp.read()
+            if etag is not None:
+                etag.append(resp.headers.get("ETag"))
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")[:400]
         raise RuntimeError(f"{method} {path}: {e.code} {detail}") from None
@@ -102,10 +106,18 @@ def sign_in(spec):
 def apply_settings(token, wanted):
     if not wanted:
         return
-    have = call("GET", "/api/v2/admin/settings", token=token) or {}
+    # Settings writes are conditional: If-Match carries the ETag of the read.
+    etag = []
+    have = call("GET", "/api/v2/admin/settings", token=token, etag=etag) or {}
     changed = {k: v for k, v in wanted.items() if have.get(k) != v}
     if changed:
-        call("PUT", "/api/v2/admin/settings", {"values": changed}, token=token)
+        call(
+            "PUT",
+            "/api/v2/admin/settings",
+            {"values": changed},
+            token=token,
+            if_match=etag[0],
+        )
         print("changed settings: " + ", ".join(sorted(changed)))
 
 
