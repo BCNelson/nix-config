@@ -217,7 +217,11 @@ in
           Libraries by name: the LibraryCreate fields (`type`, `paths`, and
           optional ones such as `metadata_language`). Missing ones are added
           and declared fields kept as given; undeclared libraries are left
-          alone.
+          alone. `providers` sets metadata provider chains by content level,
+          as capability ids in order, e.g.
+          `{ audiobook = [ "audiobook-metadata" ]; }`; undeclared levels
+          keep theirs. A plugin's capability needs the plugin installed
+          (`settings.plugins`).
         '';
       };
       settings = lib.mkOption {

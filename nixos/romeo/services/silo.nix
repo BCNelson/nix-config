@@ -83,10 +83,15 @@ in
         TV = {
           type = "series";
           paths = [ "${mediaDir}/tv" ];
+          # Silo's own intro/credits fingerprinting, as a fallback where
+          # TheIntroDB (installed by default) has no markers.
+          intro_detection_enabled = true;
         };
         Audiobooks = {
           type = "audiobooks";
           paths = [ "${mediaDir}/audiobooks" ];
+          # Silo ships no audiobook provider; the plugin is declared below.
+          providers.audiobook = [ "audiobook-metadata" ];
         };
       };
     };
@@ -99,11 +104,16 @@ in
       base_url = "http://${config.services.ollama.host}:${toString config.services.ollama.port}";
     };
 
-    # Applied on every start. Silo downloads the plugin from its signed
-    # catalog at runtime; `version` pins it.
+    # Applied on every start. Silo downloads plugins from its signed catalog
+    # at runtime. No `version`: an unpinned plugin follows Silo's plugin
+    # auto-updates (a `version` would pin it there).
+    #
+    # Audnexus, Apple Books and AudiobookCovers (the plugin's defaults); its
+    # page scrapers (Audible, Storytel, ...) stay off.
+    settings.plugins."silo.audiobook-metadata".catalog = "silo";
+
     settings.plugins."silo.auth.oidc" = {
       catalog = "silo";
-      version = "0.3.0";
       config = {
         display_name.value = "authentik";
         connection = {

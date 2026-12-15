@@ -121,22 +121,99 @@ def apply_settings(token, wanted):
         print("changed settings: " + ", ".join(sorted(changed)))
 
 
+def metadata_installations(token):
+    """Metadata capability id -> the installation serving it.
+
+    Chain entries name installations by an id Silo assigns when it installs
+    a plugin, so declarations name capabilities ("tmdb") and are resolved
+    here. A plugin the deployment document just declared may still be
+    installing, hence the wait.
+    """
+    deadline = time.monotonic() + READY_TIMEOUT
+    while True:
+        found = {}
+        for inst in call("GET", "/api/v2/admin/plugins/installations", token=token)["items"]:
+            for cap in inst.get("capabilities") or []:
+                if cap.get("type") == "metadata_provider.v1":
+                    found[cap["id"]] = inst["id"]
+        yield found
+        if time.monotonic() > deadline:
+            return
+        time.sleep(5)
+
+
+def apply_providers(token, lib_id, wanted):
+    """Set the declared levels' chains ({level: [capability, ...]}, first
+    runs first); levels not declared keep theirs."""
+    have = call("GET", f"/api/v2/libraries/{lib_id}/providers", token=token)["levels"]
+    needed = {cap for caps in wanted.values() for cap in caps}
+    for installs in metadata_installations(token):
+        if needed <= installs.keys():
+            break
+    else:
+        raise RuntimeError(
+            "no installed plugin provides " + ", ".join(sorted(needed - installs.keys()))
+        )
+    levels = {lvl["content_level"]: lvl for lvl in have}
+    changed = False
+    for level, caps in wanted.items():
+        cur = [
+            e["capability_id"]
+            for e in sorted(levels.get(level, {}).get("entries", []), key=lambda e: e["priority"])
+            if e["enabled"]
+        ]
+        if cur == caps and len(levels.get(level, {}).get("entries", [])) == len(caps):
+            continue
+        levels[level] = {
+            "content_level": level,
+            "entries": [
+                {
+                    "plugin_installation_id": installs[cap],
+                    "capability_id": cap,
+                    "priority": i,
+                    "enabled": True,
+                }
+                for i, cap in enumerate(caps)
+            ],
+        }
+        changed = True
+    if not changed:
+        return False
+    body = {
+        "levels": [
+            {
+                "content_level": lvl["content_level"],
+                "entries": [
+                    {k: e[k] for k in ("plugin_installation_id", "capability_id", "priority", "enabled")}
+                    for e in lvl["entries"]
+                ],
+            }
+            for lvl in levels.values()
+        ]
+    }
+    call("PUT", f"/api/v2/libraries/{lib_id}/providers", body, token=token)
+    return True
+
+
 def apply_libraries(token, wanted):
     have = {
         lib["name"]: lib
         for lib in call("GET", "/api/v2/libraries", token=token)["items"]
     }
     failed = []
-    for name, spec in wanted.items():
+    for name, decl in wanted.items():
+        spec = {k: v for k, v in decl.items() if k != "providers"}
         body = {"name": name, **spec}
         cur = have.get(name)
         try:
             if cur is None:
-                call("POST", "/api/v2/libraries", body, token=token)
+                cur = call("POST", "/api/v2/libraries", body, token=token)
                 print(f"added library {name}")
             elif any(cur.get(k) != v for k, v in spec.items()):
                 call("PATCH", f"/api/v2/libraries/{cur['id']}", body, token=token)
                 print(f"changed library {name}")
+            if decl.get("providers") and apply_providers(token, cur["id"], decl["providers"]):
+                print(f"changed metadata providers of {name}")
         except RuntimeError as e:
             print(f"FAILED library {name}: {e}", file=sys.stderr)
             failed.append(name)
