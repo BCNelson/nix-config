@@ -126,6 +126,43 @@ in
       after = [ "network-online.target" ];
     };
 
+    # qui's qBittorrent instances, declared (./qui-provision.py: matched by
+    # name, added or changed; instances made in the UI are left alone).
+    # Runs after every qui start and whenever this list changes.
+    qui-provision = {
+      description = "Declare qui's qBittorrent instances";
+      wantedBy = [ "qui.service" ];
+      bindsTo = [ "qui.service" ];
+      after = [ "qui.service" ];
+      environment = {
+        QUI_BIN = lib.getExe' nixarr.qbittorrent.qui.package "qui";
+        QUI_DIR = config.systemd.services.qui.environment.QUI__DATA_DIR;
+        QUI_URL = "http://127.0.0.1:${toString nixarr.qbittorrent.webuiPort}";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        User = "qbittorrent";
+        Group = "media";
+        UMask = "0077";
+        ExecStart = "${
+          pkgs.writers.writePython3 "qui-provision" {
+            flakeIgnore = [ "E501" ];
+          } (builtins.readFile ./qui-provision.py)
+        } ${
+          pkgs.writeText "qui-instances.json" (builtins.toJSON {
+            # qBittorrent's own WebUI through the namespace bridge; it skips
+            # its password for 192.168.15.0/24, so none is stored here.
+            "qBittorrent (AirVPN)".host = qbitApi;
+          })
+        }";
+        ProtectSystem = "strict";
+        ReadWritePaths = [ config.systemd.services.qui.environment.QUI__DATA_DIR ];
+        ProtectHome = true;
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+      };
+    };
+
     # The VPN namespace (vpn-confinement's wg.service) pings its endpoint 5
     # times, a second apart, and gives up. At boot DNS often isn't ready
     # within that, and the unit stayed failed until someone restarted it:
