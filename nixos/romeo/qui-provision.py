@@ -8,7 +8,6 @@ instances (matched by name; added, or changed where they differ; others are
 left alone), then sets another random password nobody keeps.
 """
 
-import http.cookiejar
 import json
 import os
 import secrets
@@ -58,10 +57,11 @@ def set_password():
 
 
 class Api:
+    # The session cookie by hand: with an https OIDC redirect URL qui marks it
+    # Secure, and a cookie jar then never sends it back over plain http to
+    # 127.0.0.1.
     def __init__(self):
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
-        )
+        self.cookies = {}
 
     def call(self, method, path, body=None):
         req = urllib.request.Request(
@@ -74,9 +74,16 @@ class Api:
                 "X-Requested-With": "XMLHttpRequest",
             },
         )
+        if self.cookies:
+            req.add_header(
+                "Cookie", "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+            )
         try:
             # Adding or changing an instance waits on qui reaching it.
-            with self.opener.open(req, timeout=180) as resp:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                for c in resp.headers.get_all("Set-Cookie") or []:
+                    k, _, v = c.split(";", 1)[0].partition("=")
+                    self.cookies[k.strip()] = v.strip()
                 raw = resp.read()
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
