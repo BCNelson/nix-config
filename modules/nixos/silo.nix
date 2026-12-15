@@ -12,8 +12,12 @@
 #   internal/config/env_settings.go upstream).
 # - `settings`: the deployment document (SILO_CONFIG_FILE) declaring plugins
 #   (e.g. OIDC sign-in) and AI providers, applied on every start.
-# - Everything else -- the owner account, libraries, users -- lives in the
-#   database and is set up in the app. The first visitor of a fresh install
+# - `provision`: libraries and admin settings, which Silo takes only through
+#   its admin API. silo-provision (./silo-provision.py) sets a fresh install
+#   up itself with a local owner whose random password stays in
+#   ${stateDir}/provision, then applies them after every start and switch.
+# - Everything else -- users, profiles -- lives in the database and is set
+#   up in the app. Without `provision`, the first visitor of a fresh install
 #   becomes the owner, so keep it unreachable until that is done.
 {
   config,
@@ -32,6 +36,21 @@ let
   credsDir = "/run/credentials/silo.service";
   generatedKey = "${stateDir}/secret-key";
   redis = config.services.redis.servers.silo;
+
+  provisionDir = "${stateDir}/provision";
+  provisioning = cfg.provision.libraries != { } || cfg.provision.settings != { };
+  provisionFile = json.generate "silo-provision.json" {
+    inherit (cfg.provision) username email libraries;
+    # The setup wizard is the provisioner's job now; marking it done keeps
+    # the web app from offering it.
+    settings = {
+      "setup.completed" = "true";
+    }
+    // cfg.provision.settings;
+  };
+  provisioner = pkgs.writers.writePython3 "silo-provision" {
+    flakeIgnore = [ "E501" ];
+  } (builtins.readFile ./silo-provision.py);
 
   # libass needs real fonts to burn text subtitles into a transcode, and a
   # NixOS server has none unless asked.
@@ -173,6 +192,47 @@ in
       defaultText = lib.literalExpression "[ pkgs.noto-fonts pkgs.noto-fonts-cjk-sans ]";
       description = "Fonts FFmpeg uses to burn text subtitles into transcodes.";
     };
+
+    provision = {
+      username = lib.mkOption {
+        type = lib.types.str;
+        default = "nixos-provision";
+        description = "The local owner silo-provision creates and signs in as.";
+      };
+      email = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "That owner's address (Silo requires one).";
+      };
+      libraries = lib.mkOption {
+        type = lib.types.attrsOf json.type;
+        default = { };
+        example = {
+          Movies = {
+            type = "movies";
+            paths = [ "/srv/media/movies" ];
+          };
+        };
+        description = ''
+          Libraries by name: the LibraryCreate fields (`type`, `paths`, and
+          optional ones such as `metadata_language`). Missing ones are added
+          and declared fields kept as given; undeclared libraries are left
+          alone.
+        '';
+      };
+      settings = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        example = {
+          "recommendations.enabled" = "true";
+        };
+        description = ''
+          Admin settings (string values, as PUT /api/v2/admin/settings takes
+          them) written whenever they differ. Prefer `environment` for the
+          SILO_* settings, which the admin UI then shows read-only.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -185,7 +245,48 @@ in
         assertion = cfg.allowMediaWrites -> cfg.mediaDirs != [ ];
         message = "services.silo.allowMediaWrites needs mediaDirs.";
       }
+      {
+        assertion = provisioning -> cfg.provision.email != "";
+        message = "services.silo.provision needs provision.email for the owner it creates.";
+      }
     ];
+
+    systemd.tmpfiles.rules = lib.optional provisioning "d ${provisionDir} 0700 silo silo -";
+
+    systemd.services.silo-provision = lib.mkIf provisioning {
+      description = "Apply Silo's declared libraries and settings";
+      # multi-user.target too, so a switch that changes only the declaration
+      # (not silo itself) still runs it.
+      wantedBy = [
+        "silo.service"
+        "multi-user.target"
+      ];
+      bindsTo = [ "silo.service" ];
+      after = [ "silo.service" ];
+      unitConfig.RequiresMountsFor = [ provisionDir ];
+      environment = {
+        SILO_URL = "http://127.0.0.1:${toString cfg.port}";
+        SILO_PROVISION_PASSWORD_FILE = "${provisionDir}/owner-password";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        User = "silo";
+        Group = "silo";
+        ExecStart = "${provisioner} ${provisionFile}";
+        UMask = "0077";
+        ReadWritePaths = [ provisionDir ];
+        CapabilityBoundingSet = "";
+        LockPersonality = true;
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
+        ];
+      };
+    };
 
     users.groups.silo = { };
     users.users.silo = {

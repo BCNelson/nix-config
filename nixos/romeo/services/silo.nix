@@ -8,10 +8,11 @@
 # next to Jellyfin (./jellyfin.nix, media.nel.family), at silo.nel.family
 # with authentik sign-in through Silo's OIDC plugin.
 #
-# PUBLIC is false on purpose for the first deploy: the first visitor of a
-# fresh Silo becomes its owner, and there is no way to declare one. Open
-# https://silo.nel.family from home or Tailscale, create the owner, add the
-# libraries (${mediaDir}/movies, /tv, /music), then flip PUBLIC to true.
+# Setup, libraries and settings are declared (`provision`): silo-provision
+# owns the local owner account, and people sign in through authentik --
+# service_admins as Silo admins. Signup is off, so authentik is the only way
+# in for anyone new. PUBLIC stays false until the libraries have been seen
+# to scan.
 let
   public = false;
 
@@ -63,6 +64,39 @@ in
       SILO_HW_DEVICE = "/dev/dri/by-driver/i915-render";
       LIBVA_DRIVER_NAME = "iHD";
       LIBVA_DRIVERS_PATH = "${pkgs.intel-media-driver}/lib/dri";
+      # No invite-code signup: new people arrive through authentik only.
+      SILO_SIGNUP_ENABLED = "false";
+      # Recommendations embed with the local Ollama (./ollama.nix), declared
+      # under settings.ai_providers below.
+      SILO_RECOMMENDATIONS_ENABLED = "true";
+      SILO_RECOMMENDATIONS_PROVIDER = "ollama";
+      SILO_RECOMMENDATIONS_MODEL = "nomic-embed-text";
+    };
+
+    provision = {
+      email = "silo@nel.family";
+      libraries = {
+        Movies = {
+          type = "movies";
+          paths = [ "${mediaDir}/movies" ];
+        };
+        TV = {
+          type = "series";
+          paths = [ "${mediaDir}/tv" ];
+        };
+        Audiobooks = {
+          type = "audiobooks";
+          paths = [ "${mediaDir}/audiobooks" ];
+        };
+      };
+    };
+
+    # A known type's capabilities are fixed (Ollama: chat and embeddings);
+    # only the embedding job is bound to it, above.
+    settings.ai_providers.ollama = {
+      type = "ollama";
+      name = "Ollama (romeo)";
+      base_url = "http://${config.services.ollama.host}:${toString config.services.ollama.port}";
     };
 
     # Applied on every start. Silo downloads the plugin from its signed
