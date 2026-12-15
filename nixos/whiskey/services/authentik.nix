@@ -129,6 +129,12 @@ in {
     rekeyFile = ../../../secrets/store/shared/holyarrs_auth_client_secret.age;
     generator.script = "alnum";
   };
+  # OAuth2 client secret for the qui (qBittorrent UI) provider — same
+  # rekeyFile as nixos/romeo/nixarr.nix.
+  age.secrets.qui-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/qui_auth_client_secret.age;
+    generator.script = "alnum";
+  };
 
   # Single env file assembled from the individual secrets. The names on the
   # right of `vars` are shell variables substituted into `content`.
@@ -152,6 +158,7 @@ in {
       FOREMAN_SECRET = config.age.secrets.foreman-oauth-client-secret.path;
       SILO_SECRET = config.age.secrets.silo-oauth-client-secret.path;
       HOLYARRS_SECRET = config.age.secrets.holyarrs-oauth-client-secret.path;
+      QUI_SECRET = config.age.secrets.qui-oauth-client-secret.path;
     };
     content = ''
       AUTHENTIK_SECRET_KEY=$SECRET_KEY
@@ -173,6 +180,7 @@ in {
       FOREMAN_OAUTH_CLIENT_SECRET=$FOREMAN_SECRET
       SILO_OAUTH_CLIENT_SECRET=$SILO_SECRET
       HOLYARRS_OAUTH_CLIENT_SECRET=$HOLYARRS_SECRET
+      QUI_OAUTH_CLIENT_SECRET=$QUI_SECRET
     '';
   };
 

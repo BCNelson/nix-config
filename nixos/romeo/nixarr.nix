@@ -85,8 +85,8 @@ in
       vpn.enable = true;
       inherit peerPort;
       # qui (nixarr's default UI) runs on the host at webuiPort (5252) and
-      # proxies to qBittorrent's internal port in the namespace. Its own login
-      # is set up on first visit, behind SSO at qbit.arr.b.nel.family.
+      # proxies to qBittorrent's internal port in the namespace. It signs in
+      # through authentik (OIDC, below), behind the arr forward auth too.
       extraConfig = {
         BitTorrent = {
           # What Transmission ran with: a deep queue, and stalled torrents
@@ -107,6 +107,24 @@ in
   # link costs no space.
   systemd.services = {
     qbittorrent.serviceConfig.UMask = lib.mkForce "0002";
+
+    # qui signs in through authentik (the qui blueprint on whiskey, which
+    # lets in only service_admins), with its password form hidden. qui does
+    # not start if it cannot reach the issuer; nixarr's Restart=on-failure
+    # (every 5s, too slow to hit the start limit) brings it back once
+    # authentik answers, and torrents keep running meanwhile.
+    qui = {
+      environment = {
+        QUI__OIDC_ENABLED = "true";
+        QUI__OIDC_ISSUER = "https://auth.nel.family/application/o/qui/";
+        QUI__OIDC_CLIENT_ID = "qui";
+        QUI__OIDC_CLIENT_SECRET_FILE = config.age.secrets.qui-oauth-client-secret.path;
+        QUI__OIDC_REDIRECT_URL = "https://qbit.arr.b.nel.family/api/auth/oidc/callback";
+        QUI__OIDC_DISABLE_BUILT_IN_LOGIN = "true";
+      };
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+    };
 
     # The VPN namespace (vpn-confinement's wg.service) pings its endpoint 5
     # times, a second apart, and gives up. At boot DNS often isn't ready
@@ -133,24 +151,32 @@ in
   # HolyArrs (modules/nixos/holyarrs.nix)
   ##########################################################################
 
-  # Break-glass owner login. Day to day, sign-in goes through authentik
-  # (single sign-on below); link the owner to it once from My account, signed
-  # in with this password, before using it -- otherwise authentik's
-  # bcnelson would arrive as a second, separate person.
-  age.secrets.holyarrs-owner-password = {
-    rekeyFile = ../../secrets/store/romeo/holyarrs_owner_password.age;
-    generator.script = "alnum";
-    bitwarden = {
-      name = "HolyArrs owner (romeo)";
-      username = "bcnelson";
-      uris = [{ uri = "https://holyarrs.arr.b.nel.family"; matchType = "host"; }];
+  age.secrets = {
+    # Break-glass owner login. Day to day, sign-in goes through authentik
+    # (single sign-on below); link the owner to it once from My account,
+    # signed in with this password, before using it -- otherwise authentik's
+    # bcnelson would arrive as a second, separate person.
+    holyarrs-owner-password = {
+      rekeyFile = ../../secrets/store/romeo/holyarrs_owner_password.age;
+      generator.script = "alnum";
+      bitwarden = {
+        name = "HolyArrs owner (romeo)";
+        username = "bcnelson";
+        uris = [{ uri = "https://holyarrs.arr.b.nel.family"; matchType = "host"; }];
+      };
     };
-  };
 
-  # Shared with authentik on whiskey -- same rekeyFile on both sides.
-  age.secrets.holyarrs-oauth-client-secret = {
-    rekeyFile = ../../secrets/store/shared/holyarrs_auth_client_secret.age;
-    generator.script = "alnum";
+    # OIDC client secrets, shared with authentik on whiskey -- same rekeyFile
+    # on both sides.
+    holyarrs-oauth-client-secret = {
+      rekeyFile = ../../secrets/store/shared/holyarrs_auth_client_secret.age;
+      generator.script = "alnum";
+    };
+    qui-oauth-client-secret = {
+      rekeyFile = ../../secrets/store/shared/qui_auth_client_secret.age;
+      generator.script = "alnum";
+      owner = "qbittorrent"; # qui runs as nixarr's qbittorrent user
+    };
   };
 
   services.holyarrs = {
