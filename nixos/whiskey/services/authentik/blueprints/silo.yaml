@@ -28,10 +28,13 @@ entries:
       # RS256 ID tokens; the plugin refuses HS256 by default.
       signing_key:
         !Find [authentik_crypto.certificatekeypair, [name, "authentik Self-signed Certificate"]]
-      # Silo's callback carries the plugin's installation id, which is only
-      # known once Silo has installed it:
-      # https://silo.nel.family/api/v2/auth/oauth/<installation id>/callback
+      # romeo binds the plugin with callback = "stable": the fixed
+      # /api/v2/auth/oauth/callback, which survives a reinstall of the plugin.
+      # The per-installation form, .../oauth/<installation id>/callback, is
+      # kept for a binding without it.
       redirect_uris:
+        - matching_mode: strict
+          url: https://silo.nel.family/api/v2/auth/oauth/callback
         - matching_mode: regex
           url: '^https://silo\.nel\.family/api/v2/auth/oauth/[A-Za-z0-9_-]+/callback$'
       # Groups ride on the profile scope in authentik; the plugin's access
