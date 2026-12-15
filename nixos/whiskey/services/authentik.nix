@@ -117,6 +117,18 @@ in {
     rekeyFile = ../../../secrets/store/shared/paperless_auth_client_secret.age;
     generator.script = "alnum";
   };
+  # OAuth2 client secret for the Silo provider — same rekeyFile as
+  # nixos/romeo/services/silo.nix, so the two sides can never drift.
+  age.secrets.silo-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/silo_auth_client_secret.age;
+    generator.script = "alnum";
+  };
+  # OAuth2 client secret for the HolyArrs provider — same rekeyFile as
+  # nixos/romeo/nixarr.nix, so the two sides can never drift.
+  age.secrets.holyarrs-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/holyarrs_auth_client_secret.age;
+    generator.script = "alnum";
+  };
 
   # Single env file assembled from the individual secrets. The names on the
   # right of `vars` are shell variables substituted into `content`.
@@ -138,6 +150,8 @@ in {
       PAPERLESS_SECRET = config.age.secrets.paperless-oauth-client-secret.path;
       IMMICH_SECRET = config.age.secrets.immich-oauth-client-secret.path;
       FOREMAN_SECRET = config.age.secrets.foreman-oauth-client-secret.path;
+      SILO_SECRET = config.age.secrets.silo-oauth-client-secret.path;
+      HOLYARRS_SECRET = config.age.secrets.holyarrs-oauth-client-secret.path;
     };
     content = ''
       AUTHENTIK_SECRET_KEY=$SECRET_KEY
@@ -157,6 +171,8 @@ in {
       PAPERLESS_OAUTH_CLIENT_SECRET=$PAPERLESS_SECRET
       IMMICH_OAUTH_CLIENT_SECRET=$IMMICH_SECRET
       FOREMAN_OAUTH_CLIENT_SECRET=$FOREMAN_SECRET
+      SILO_OAUTH_CLIENT_SECRET=$SILO_SECRET
+      HOLYARRS_OAUTH_CLIENT_SECRET=$HOLYARRS_SECRET
     '';
   };
 

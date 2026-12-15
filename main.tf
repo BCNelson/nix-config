@@ -588,6 +588,14 @@ resource "porkbun_dns_record" "tendant_nel_family-CNAME" {
   content = "h.b.nel.family"
 }
 
+# silo     CNAME  h.b.nel.family.   (Silo media server on romeo; LAN answered by romeo's unbound)
+resource "porkbun_dns_record" "silo_nel_family-CNAME" {
+  domain  = "nel.family"
+  name    = "silo"
+  type    = "CNAME"
+  content = "h.b.nel.family"
+}
+
 # links    CNAME  h.b.nel.family.   (Linkwarden on romeo; LAN answered by romeo's unbound)
 resource "porkbun_dns_record" "links_nel_family-CNAME" {
   domain  = "nel.family"

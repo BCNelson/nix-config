@@ -1,0 +1,347 @@
+# Silo media server (pkgs/silo), integrated mode: one process serving the web
+# app, the API and the library scanner, with a local PostgreSQL database
+# (peer auth over the socket) and its own Redis on a socket.
+#
+# Modelled on github:zekurio/silo-nix's module, trimmed to the one mode we
+# run; that flake also covers split api/frontend/proxy/transcode-node
+# deployments if we ever need them.
+#
+# What Nix controls vs the app:
+# - `environment`: Silo saves the supported SILO_* settings on every start
+#   and shows them read-only in the admin UI (list:
+#   internal/config/env_settings.go upstream).
+# - `settings`: the deployment document (SILO_CONFIG_FILE) declaring plugins
+#   (e.g. OIDC sign-in) and AI providers, applied on every start.
+# - Everything else -- the owner account, libraries, users -- lives in the
+#   database and is set up in the app. The first visitor of a fresh install
+#   becomes the owner, so keep it unreachable until that is done.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.silo;
+  json = pkgs.formats.json { };
+
+  # Upstream defaults artwork, plugins and user databases under here, so it
+  # is fixed rather than an option.
+  stateDir = "/var/lib/silo";
+  cacheDir = "/var/cache/silo";
+  credsDir = "/run/credentials/silo.service";
+  generatedKey = "${stateDir}/secret-key";
+  redis = config.services.redis.servers.silo;
+
+  # libass needs real fonts to burn text subtitles into a transcode, and a
+  # NixOS server has none unless asked.
+  fontsConf = pkgs.makeFontsConf {
+    fontDirectories = cfg.subtitleFonts;
+    impureFontDirectories = [ ];
+  };
+
+  prepare = pkgs.writeShellScript "silo-prepare" ''
+    set -eu
+    umask 077
+    # Whoever can write the plugin cache can swap a plugin binary and the
+    # trust root its signature is checked against.
+    install -d -m 0700 ${stateDir}/plugins
+    ${lib.optionalString (cfg.secretKeyFile == null) ''
+      if [ ! -s ${generatedKey} ]; then
+        ${lib.getExe pkgs.openssl} rand -base64 48 > ${generatedKey}.tmp
+        mv ${generatedKey}.tmp ${generatedKey}
+      fi
+    ''}
+  '';
+
+  # Silo's migrations want these. vector needs a superuser to create, so do
+  # it as postgres and keep the silo role unprivileged.
+  extensions = pkgs.writeShellApplication {
+    name = "silo-postgresql-extensions";
+    runtimeInputs = [ config.services.postgresql.package ];
+    text = ''
+      psql -d silo -v ON_ERROR_STOP=1 <<'SQL'
+        CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+        CREATE EXTENSION IF NOT EXISTS pg_trgm;
+        CREATE EXTENSION IF NOT EXISTS citext;
+      SQL
+    '';
+  };
+in
+{
+  options.services.silo = {
+    enable = lib.mkEnableOption "the Silo media server";
+
+    package = lib.mkPackageOption pkgs "silo-server" { };
+
+    ffmpegPackage = lib.mkOption {
+      type = lib.types.package;
+      default = cfg.package.ffmpeg or pkgs.silo-ffmpeg;
+      defaultText = lib.literalExpression "package.ffmpeg";
+      description = "ffmpeg/ffprobe for Silo; the default carries Silo's filters.";
+    };
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8080;
+      description = "Web app and API. Silo listens on every address.";
+    };
+    jellyfinPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8096;
+      description = "Jellyfin-compatible API, when enabled in Silo's settings.";
+    };
+    audiobookshelfPort = lib.mkOption {
+      type = lib.types.port;
+      default = 13378;
+      description = "Audiobookshelf-compatible API, when enabled in Silo's settings.";
+    };
+    directUdpPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8094;
+      description = "UDP port for Silo's direct (NAT-traversing) connections.";
+    };
+    openFirewall = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Open all four ports. Leave off behind a local reverse proxy.";
+    };
+
+    secretKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        File holding SECRET_KEY (at least 32 characters), which encrypts
+        stored credentials and backups. Passed as a systemd credential, so
+        only root has to read it. When null, a key is generated on first
+        start at ${generatedKey}; back it up with the database.
+      '';
+    };
+
+    settings = lib.mkOption {
+      inherit (json) type;
+      default = { };
+      description = ''
+        Silo's deployment document (SILO_CONFIG_FILE): plugins and AI
+        providers, applied on every start. `apiVersion = 1` is added. It is
+        in the Nix store: give secrets as `{ fromFile = "${credsDir}/<name>"; }`
+        with the file in `credentials`. Schema:
+        contracts/plugins/provisioning/v1/schema.json upstream.
+      '';
+    };
+
+    environment = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        SILO_PUBLIC_URL = "https://media.example.com";
+        SILO_HW_ACCEL = "auto";
+      };
+      description = "Extra environment (in the Nix store; no secrets).";
+    };
+
+    credentials = lib.mkOption {
+      type = lib.types.attrsOf lib.types.path;
+      default = { };
+      description = ''
+        Secret files handed to the service as systemd credentials, readable
+        by Silo at ${credsDir}/<name> whoever owns the original.
+      '';
+    };
+
+    mediaDirs = lib.mkOption {
+      type = lib.types.listOf lib.types.path;
+      default = [ ];
+      description = ''
+        Library roots. The service waits for their mounts (a scan of an
+        unmounted library marks every file missing) and sees them read-only
+        unless allowMediaWrites is set. The silo user needs read access.
+      '';
+    };
+    allowMediaWrites = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Let Silo write mediaDirs (deleting media, saving sidecar metadata).";
+    };
+
+    subtitleFonts = lib.mkOption {
+      type = lib.types.listOf lib.types.path;
+      default = [
+        pkgs.noto-fonts
+        pkgs.noto-fonts-cjk-sans
+      ];
+      defaultText = lib.literalExpression "[ pkgs.noto-fonts pkgs.noto-fonts-cjk-sans ]";
+      description = "Fonts FFmpeg uses to burn text subtitles into transcodes.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !(cfg.environment ? SECRET_KEY);
+        message = "services.silo: use secretKeyFile, not environment.SECRET_KEY (that lands in the Nix store).";
+      }
+      {
+        assertion = cfg.allowMediaWrites -> cfg.mediaDirs != [ ];
+        message = "services.silo.allowMediaWrites needs mediaDirs.";
+      }
+    ];
+
+    users.groups.silo = { };
+    users.users.silo = {
+      isSystemUser = true;
+      group = "silo";
+      home = stateDir;
+      description = "Silo media server";
+    };
+
+    services.postgresql = {
+      enable = true;
+      extensions = ps: [ ps.pgvector ];
+      ensureDatabases = [ "silo" ];
+      ensureUsers = [
+        {
+          name = "silo";
+          ensureDBOwnership = true;
+        }
+      ];
+    };
+
+    systemd.services.silo-postgresql-extensions = {
+      description = "PostgreSQL extensions for Silo";
+      partOf = [ "postgresql.service" ];
+      requires = [ "postgresql-setup.service" ];
+      after = [ "postgresql-setup.service" ];
+      before = [ "silo.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "postgres";
+        ExecStart = lib.getExe extensions;
+      };
+    };
+
+    services.redis.servers.silo = {
+      enable = true;
+      port = 0; # socket only
+      # Playback sessions revoked before a crash must stay revoked after it.
+      appendOnly = lib.mkDefault true;
+    };
+
+    networking.firewall = lib.mkIf cfg.openFirewall {
+      allowedTCPPorts = [
+        cfg.port
+        cfg.jellyfinPort
+        cfg.audiobookshelfPort
+      ];
+      allowedUDPPorts = [ cfg.directUdpPort ];
+    };
+
+    systemd.services.silo =
+      let
+        backing = [
+          "postgresql.service"
+          "silo-postgresql-extensions.service"
+          "redis-silo.service"
+        ];
+      in
+      {
+        description = "Silo media server";
+        wantedBy = [ "multi-user.target" ];
+        wants = [ "network-online.target" ];
+        requires = backing;
+        after = [ "network-online.target" ] ++ backing;
+        unitConfig.RequiresMountsFor = cfg.mediaDirs;
+
+        # Backups shell out to pg_dump/pg_restore, which must be at least the
+        # server's major version.
+        path = [
+          cfg.ffmpegPackage
+          config.services.postgresql.package
+        ];
+
+        environment = {
+          PORT = toString cfg.port;
+          JF_PORT = toString cfg.jellyfinPort;
+          ABS_PORT = toString cfg.audiobookshelfPort;
+          SILO_NET_DIRECT_UDP_PORT = toString cfg.directUdpPort;
+          HOME = stateDir;
+          FONTCONFIG_FILE = fontsConf;
+          SILO_TRANSCODE_DIR = "${cacheDir}/transcode";
+          SILO_DOWNLOAD_ARTIFACT_DIR = "${cacheDir}/download-artifacts";
+          SILO_PLUGIN_CACHE_DIR = "${stateDir}/plugins";
+          SECRET_KEY_FILE = if cfg.secretKeyFile == null then generatedKey else "${credsDir}/secret-key";
+          DATABASE_URL = "postgres://silo@/silo?host=/run/postgresql&sslmode=disable";
+          REDIS_URL = "unix://${redis.unixSocket}";
+          # Without CAP_NET_ADMIN Silo can't raise socket buffers and warns
+          # about it on every start.
+          SILO_NET_TCP_SEND_BUFFER = "off";
+        }
+        // lib.optionalAttrs (cfg.settings != { }) {
+          SILO_CONFIG_FILE = json.generate "silo-deployment.json" ({ apiVersion = 1; } // cfg.settings);
+        }
+        // cfg.environment;
+
+        serviceConfig = {
+          User = "silo";
+          Group = "silo";
+          # GPU render nodes, and the Redis socket.
+          SupplementaryGroups = [
+            "render"
+            "video"
+            redis.group
+          ];
+          StateDirectory = "silo";
+          StateDirectoryMode = "0750";
+          CacheDirectory = "silo";
+          CacheDirectoryMode = "0750";
+          # Silo reads a .env from its working directory.
+          WorkingDirectory = stateDir;
+          UMask = "0027";
+
+          LoadCredential =
+            lib.optional (cfg.secretKeyFile != null) "secret-key:${cfg.secretKeyFile}"
+            ++ lib.mapAttrsToList (name: path: "${name}:${path}") cfg.credentials;
+
+          ExecStartPre = [ prepare ];
+          ExecStart = lib.getExe cfg.package;
+          # The admin UI's restart button exits cleanly.
+          Restart = "always";
+          RestartSec = 5;
+          # Drains requests and playback for up to ~110s after its delay.
+          TimeoutStopSec = 120;
+
+          # No DeviceAllow: hardware transcoding opens the GPU.
+          CapabilityBoundingSet = "";
+          LockPersonality = true;
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectClock = true;
+          ProtectControlGroups = true;
+          ProtectHome = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelModules = true;
+          ProtectKernelTunables = true;
+          ProtectProc = "invisible";
+          ProtectSystem = "strict";
+          ReadWritePaths = lib.optionals cfg.allowMediaWrites cfg.mediaDirs;
+          RemoveIPC = true;
+          RestrictAddressFamilies = [
+            "AF_INET"
+            "AF_INET6"
+            "AF_NETLINK"
+            "AF_UNIX"
+          ];
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          SystemCallArchitectures = "native";
+          SystemCallFilter = [
+            "@system-service"
+            "~@privileged"
+          ];
+        };
+      };
+  };
+}

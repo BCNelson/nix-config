@@ -47,6 +47,7 @@ in {
     ./tendant.nix
     ./linkwarden.nix
     ./graphene-ota.nix
+    ./silo.nix
   ];
 
   systemd.timers.podman-auto-update = {

@@ -18,4 +18,6 @@
   forgejoProvision = import ./forgejoProvision;
   checks = import ./checks;
   postgresqlLevel = import ./postgresqlLevel;
+  silo = import ./silo.nix;
+  holyarrs = import ./holyarrs.nix;
 }

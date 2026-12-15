@@ -2,11 +2,10 @@ version: 1
 metadata:
   name: arr
 entries:
-  # Domain-level forward auth for the *arr apps on romeo (sonarr, radarr,
-  # lidarr, prowlarr under *.arr.b.nel.family). None of them speak
-  # OIDC, so romeo's nginx asks this provider via auth_request on every request
-  # and the apps run with AuthenticationMethod=External (see
-  # nixos/romeo/nixarr.nix).
+  # Domain-level forward auth for the media automation apps on romeo (qbit
+  # and the dashboard under *.arr.b.nel.family; HolyArrs signs in through
+  # its own provider, holyarrs.yaml). romeo's nginx asks this provider via
+  # auth_request on every request (see nixos/romeo/nixarr.nix).
   #
   # Because it is domain-level, it also gates any other romeo vhost using
   # nixos/romeo/authentik-forward-auth.nix, with this application's policy

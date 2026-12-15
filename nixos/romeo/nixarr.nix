@@ -1,82 +1,57 @@
 { config, pkgs, lib, libx, inputs, ... }:
+# The download/automation stack: HolyArrs (shows, movies, music, requests,
+# subtitles, indexers) driving qBittorrent, which runs inside the AirVPN
+# WireGuard namespace so torrent traffic can only leave through the tunnel.
+#
+# This replaced nixarr's Sonarr/Radarr/Lidarr/Prowlarr and Transmission on
+# 2026-12-14. Their state is still in ${nixarr.stateDir}/{sonarr,radarr,...}
+# (nothing deletes it); HolyArrs' importer takes those apps' backup zips from
+# <app>/Backups/scheduled, so the old apps need not run to move over.
+# Transmission's 3.6T in ${mediaDir}/torrents stays on disk, unseeded.
 let
   dataDirs = config.data.dirs;
+  inherit (config) nixarr;
+  inherit (nixarr) mediaDir;
 
   wgConfig = libx.getSecret ./sensitive.nix "airdnsWGConfig";
   wgConfigText = pkgs.writeTextDir "wg.conf" wgConfig;
+  # The one port AirVPN forwards to this tunnel; qBittorrent listens on it.
   peerPort = libx.getSecretWithDefault ./sensitive.nix "airdnsPeerPort" 0;
-  # nixarr's <arr>-api units wait for their service by curling its *root* with
-  # `curl --fail` (waitForService in nixarr/lib/utils.nix). That assumes the
-  # root answers <400. Sonarr with AuthenticationMethod=Basic answers 401, so
-  # the probe loops forever: sonarr-api sat in start-pre for 2h37m and wedged
-  # switch-to-configuration, blocking every deploy to romeo until auto-update's
-  # 6h TimeoutStartSec killed it. radarr/lidarr/prowlarr only escape it because
-  # forms auth 302s to /login.
-  #
-  # /ping is the *arr health endpoint and is unauthenticated regardless of the
-  # auth method, so probe that instead. Drop this once nixarr stops probing the
-  # root upstream.
-  arrsWithApiUnits = [ "sonarr" "radarr" "lidarr" "prowlarr" ];
-  mkWaitForArrPing = name:
-    let
-      url = "http://127.0.0.1:${toString config.nixarr.${name}.port}/ping";
-    in
-    pkgs.writeShellScript "wait-for-${name}-ping" ''
-      while ! ${lib.getExe pkgs.curl} \
-          --silent \
-          --fail \
-          --max-time 5 \
-          --output /dev/null \
-          '${url}'; do
-        echo "Waiting for ${name} at '${url}'..."
-        sleep 5
-      done
-      echo "${name} is available at '${url}'"
-    '';
+
+  # qBittorrent's own WebUI, reached from the host through the namespace
+  # bridge. nixarr whitelists the bridge subnet (192.168.15.0/24; romeo's
+  # side is 192.168.15.5) for auth bypass, so HolyArrs needs no password.
+  qbitApi = "http://${config.vpnNamespaces.wg.namespaceAddress}:${toString nixarr.qbittorrent.qui.internalPort}";
+
+  holyarrsPort = config.services.holyarrs.port;
+  homepagePort = config.services.homepage-dashboard.listenPort;
 
   # Forward auth against authentik on whiskey (see ./authentik-forward-auth.nix;
   # the provider in nixos/whiskey/services/authentik/blueprints/arr.yaml limits
   # access to service_admins).
-  arrPorts = {
-    prowlarr = 9696;
-    radarr = 7878;
-    sonarr = 8989;
-    lidarr = 8686;
-  };
   withAuthentik = import ./authentik-forward-auth.nix;
-  mkArrVhost = { port, apiBypass ? true }: {
+  # Tailnet only. DNS for *.arr.b.nel.family points at romeo's Tailscale
+  # address (main.tf), and the h.b ingress is a plain port forward that keeps
+  # the client's address, so anything not from Tailscale's ranges -- the
+  # internet, or a LAN client without Tailscale -- is refused before SSO runs.
+  tailnetOnly = ''
+    allow 100.64.0.0/10;
+    allow fd7a:115c:a1e0::/48;
+    deny all;
+  '';
+  vhostBase = {
     forceSSL = true;
     enableACME = true;
     acmeRoot = null;
-    # Tailnet only. DNS for these names points at romeo's Tailscale address
-    # (main.tf), and the h.b ingress is a plain port forward that preserves the
-    # client's address, so anything not from Tailscale's ranges -- the internet,
-    # or a LAN client without Tailscale -- is refused before SSO even runs.
+  };
+  proxyTo = port: extra: {
+    proxyPass = "http://127.0.0.1:${toString port}";
+    proxyWebsockets = true;
     extraConfig = ''
-      client_max_body_size 0;
-
-      allow 100.64.0.0/10;
-      allow fd7a:115c:a1e0::/48;
-      deny all;
+      proxy_buffering off;
+      proxy_read_timeout 1h;
+      ${extra}
     '';
-    locations = withAuthentik (lib.optionalAttrs apiBypass {
-      # API calls skip SSO: the apps still require their API key here, and this
-      # keeps mobile clients and API-key integrations working. The apps' own
-      # traffic to each other goes over localhost and never touches nginx.
-      "~ ^/api(/|$)" = {
-        proxyPass = "http://localhost:${toString port}";
-        extraConfig = ''
-          proxy_max_temp_file_size 2048m;
-        '';
-      };
-    } // {
-      "/" = {
-        proxyPass = "http://localhost:${toString port}";
-        extraConfig = ''
-          proxy_max_temp_file_size 2048m;
-        '';
-      };
-    });
   };
 in
 {
@@ -101,78 +76,45 @@ in
     stateDir = "${dataDirs.level4}/nixarr";
     mediaDir = "${dataDirs.level6}/media";
 
-    transmission = {
+    # HolyArrs supports qBittorrent best: it imports its setup, uses its
+    # categories (and moves them after import), sets per-Source seeding
+    # goals, and reads its public address (5.1+) for the VPN check on the
+    # Status page.
+    qbittorrent = {
       enable = true;
       vpn.enable = true;
       inherit peerPort;
-      flood.enable = true;
-      extraAllowedIps = [ "100.*.*.*" ];
-      extraSettings = {
-        "rpc-host-whitelist" = "romeo.b.nel.family";
-        "rpc-host-whitelist-enabled" = true;
-        "download_queue_enabled" = true;
-        "download_queue_size" = 50;
-        "queue_stalled_enabled" = true;
-        "queue_stalled_minutes" = 5;
+      # qui (nixarr's default UI) runs on the host at webuiPort (5252) and
+      # proxies to qBittorrent's internal port in the namespace. Its own login
+      # is set up on first visit, behind SSO at qbit.arr.b.nel.family.
+      extraConfig = {
+        BitTorrent = {
+          # What Transmission ran with: a deep queue, and stalled torrents
+          # don't hold slots.
+          "Session\\MaxActiveDownloads" = 20;
+          "Session\\MaxActiveTorrents" = 200;
+          "Session\\MaxActiveUploads" = 200;
+          "Session\\IgnoreSlowTorrentsForQueueing" = true;
+        };
       };
     };
-
-    prowlarr.enable = true;
-    radarr.enable = true;
-    sonarr.enable = true;
-    lidarr.enable = true;
   };
 
-  # See mkWaitForArrPing above: replace nixarr's root probe with a /ping probe.
-  systemd.services = lib.genAttrs (map (name: "${name}-api") arrsWithApiUnits) (
-    unit: {
-      serviceConfig.ExecStartPre = lib.mkForce [
-        (mkWaitForArrPing (lib.removeSuffix "-api" unit))
-      ];
-    }
-  ) // {
-    # The widgets need each app's API key, which nixarr's <arr>-api units export
-    # to ${stateDir}/secrets/<arr>.api-key (root:<arr>-api, 0640). homepage runs
-    # with DynamicUser + PrivateUsers, so it cannot read those itself. This
-    # root oneshot gathers them into an env file that systemd (as root) feeds
-    # to homepage as HOMEPAGE_VAR_*.
-    #
-    # Not HOMEPAGE_FILE_*: homepage pastes file contents into the YAML
-    # verbatim, and the exported keys end in a newline, which broke the quoted
-    # `key:` scalar and made homepage print the key into the journal.
-    homepage-arr-keys = {
-      description = "Collect arr API keys for homepage";
-      after = map (name: "${name}-api.service") arrsWithApiUnits;
-      wants = map (name: "${name}-api.service") arrsWithApiUnits;
-      before = [ "homepage-dashboard.service" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        RuntimeDirectory = "homepage-arr-keys";
-        RuntimeDirectoryMode = "0700";
-        UMask = "0077";
-      };
-      script = ''
-        out=/run/homepage-arr-keys/env
-        : > "$out.tmp"
-        ${lib.concatMapStrings (name: ''
-          printf 'HOMEPAGE_VAR_${lib.toUpper name}_KEY=%s\n' \
-            "$(tr -d '[:space:]' < '${config.nixarr.stateDir}/secrets/${name}.api-key')" >> "$out.tmp"
-        '') arrsWithApiUnits}
-        mv "$out.tmp" "$out"
-      '';
-    };
-    homepage-dashboard = {
-      requires = [ "homepage-arr-keys.service" ];
-      after = [ "homepage-arr-keys.service" ];
-    };
+  # qBittorrent writes group-writable files, so HolyArrs (in the media group)
+  # can hardlink them into the library -- fs.protected_hardlinks=1 refuses a
+  # link to a file the linker cannot write -- and remove them after seeding.
+  # Downloads and the library share one dataset (trove/replaceable), so a
+  # link costs no space.
+  systemd.services = {
+    qbittorrent.serviceConfig.UMask = lib.mkForce "0002";
+
     # The VPN namespace (vpn-confinement's wg.service) pings its endpoint 5
     # times, a second apart, and gives up. At boot DNS often isn't ready
     # within that, and the unit stayed failed until someone restarted it:
-    # twice for ~8h in Nov 2026, with transmission (BindsTo=wg) down
-    # throughout. Wait for name resolution, keep retrying, and bring
-    # transmission back up whenever wg is (Upholds; stopping transmission by
-    # hand now needs wg stopped too).
+    # twice for ~8h in Nov 2026, with the torrent client (BindsTo=wg) down
+    # throughout. Wait for name resolution, keep retrying, and bring the
+    # client back up whenever wg is (Upholds; stopping qbittorrent by hand
+    # now needs wg stopped too).
     wg = {
       wants = [ "network-online.target" "nss-lookup.target" ];
       after = [ "network-online.target" "nss-lookup.target" ];
@@ -182,20 +124,114 @@ in
       };
       unitConfig = {
         StartLimitIntervalSec = 0;
-        Upholds = [ "transmission.service" ];
+        Upholds = [ "qbittorrent.service" ];
       };
     };
   };
 
-  # Dashboard for the whole stack at arr.b.nel.family, behind the same
-  # authentik forward auth as the apps. Widgets talk to the apps over localhost;
-  # the links are what the browser opens.
+  ##########################################################################
+  # HolyArrs (modules/nixos/holyarrs.nix)
+  ##########################################################################
+
+  # Break-glass owner login. Day to day, sign-in goes through authentik
+  # (single sign-on below); link the owner to it once from My account, signed
+  # in with this password, before using it -- otherwise authentik's
+  # bcnelson would arrive as a second, separate person.
+  age.secrets.holyarrs-owner-password = {
+    rekeyFile = ../../secrets/store/romeo/holyarrs_owner_password.age;
+    generator.script = "alnum";
+    bitwarden = {
+      name = "HolyArrs owner (romeo)";
+      username = "bcnelson";
+      uris = [{ uri = "https://holyarrs.arr.b.nel.family"; matchType = "host"; }];
+    };
+  };
+
+  # Shared with authentik on whiskey -- same rekeyFile on both sides.
+  age.secrets.holyarrs-oauth-client-secret = {
+    rekeyFile = ../../secrets/store/shared/holyarrs_auth_client_secret.age;
+    generator.script = "alnum";
+  };
+
+  services.holyarrs = {
+    enable = true;
+    # Same level as the old arrs' state (snapshots + syncoid to vor).
+    dataDir = "${dataDirs.level4}/holyarrs";
+    extraGroups = [ "media" ];
+    mediaDirs = [ mediaDir ];
+
+    owner = {
+      name = "bcnelson";
+      passwordFile = config.age.secrets.holyarrs-owner-password.path;
+    };
+
+    credentials.oidc-client-secret = config.age.secrets.holyarrs-oauth-client-secret.path;
+
+    environment = {
+      HOLYARRS_ALLOWED_HOSTS = "holyarrs.arr.b.nel.family";
+      HOLYARRS_TRUSTED_PROXIES = "127.0.0.1/32,::1/128";
+
+      # Single sign-on with authentik (the holyarrs blueprint on whiskey,
+      # which lets in the household, extended family and service_admins).
+      # Set here, it is locked in the app's Settings.
+      HOLYARRS_OIDC_ENABLED = "true";
+      # authentik's issuer ends in a slash, and must match exactly.
+      HOLYARRS_OIDC_ISSUER = "https://auth.nel.family/application/o/holyarrs/";
+      HOLYARRS_OIDC_CLIENT_ID = "holyarrs";
+      HOLYARRS_OIDC_CLIENT_SECRET_FILE = "/run/credentials/holyarrs.service/oidc-client-secret";
+      HOLYARRS_OIDC_REDIRECT_URL = "https://holyarrs.arr.b.nel.family/api/v1/auth/oidc/callback";
+      HOLYARRS_OIDC_GROUPS_CLAIM = "groups";
+      HOLYARRS_OIDC_GROUP_ROLES = "service_admins=admin,household=member,extended_family=member";
+    };
+
+    # Through the API after every start (see the module): what the config
+    # file below can't hold.
+    provision.put = {
+      # Members (household, extended family) can ask; an admin approves.
+      "/api/v1/users/new-people".perms = [ "ask" ];
+      # Nightly backups into dataDir (level4: snapshots + syncoid to vor).
+      "/api/v1/backups/settings".preset = "balanced";
+    };
+
+    # Applied at every start (see the module). Paths are the ones Sonarr,
+    # Radarr and Lidarr used, so the importer's titles land where they are.
+    # Sources (indexers) and the Jellyfin connection hold API keys from
+    # those apps' own config; bring them over with the importer.
+    settings = {
+      library_folders = [
+        { path = "${mediaDir}/movies"; kind = "movie"; label = "Movies"; }
+        { path = "${mediaDir}/tv"; kind = "show"; label = "TV"; }
+        { path = "${mediaDir}/music"; kind = "music"; label = "Music"; }
+      ];
+      downloaders = [
+        {
+          name = "qBittorrent (AirVPN)";
+          kind = "qbittorrent";
+          url = qbitApi;
+          # 192.168.15.1 is private; HolyArrs refuses local addresses unless told.
+          allow_local_network = true;
+        }
+      ];
+    };
+  };
+
+  # Indexer proxies HolyArrs can use as Sources (Jackett) or for
+  # Cloudflare-protected sites (FlareSolverr, http://127.0.0.1:8191).
+  services.flaresolverr.enable = true;
+
+  services.jackett = {
+    enable = true;
+    dataDir = "${dataDirs.level6}/jackett";
+    openFirewall = true;
+  };
+
+  ##########################################################################
+  # Dashboard at arr.b.nel.family
+  ##########################################################################
   services.homepage-dashboard = {
     enable = true;
     # The module default, 8082, is Frigate's internal port on romeo.
     listenPort = 8084;
-    # Written by homepage-arr-keys (above); systemd reads it as root.
-    environmentFiles = [ "/run/homepage-arr-keys/env" ];
     allowedHosts = "arr.b.nel.family";
     settings = {
       title = "Media";
@@ -204,96 +240,84 @@ in
       headerStyle = "clean";
       layout = {
         Watch = { style = "row"; columns = 2; };
-        Automation = { style = "row"; columns = 4; };
-        Downloads = { style = "row"; columns = 2; };
+        Automation = { style = "row"; columns = 2; };
       };
     };
     widgets = [
-      { resources = { cpu = true; memory = true; disk = config.nixarr.mediaDir; }; }
+      { resources = { cpu = true; memory = true; disk = mediaDir; }; }
     ];
-    services =
-      let
-        arrTile = name: description: {
-          ${lib.toSentenceCase name} = {
-            inherit description;
-            href = "https://${name}.arr.b.nel.family/";
-            icon = "${name}.svg";
-            widget = {
-              type = name;
-              url = "http://127.0.0.1:${toString arrPorts.${name}}";
-              key = "{{HOMEPAGE_VAR_${lib.toUpper name}_KEY}}";
+    services = [
+      {
+        Watch = [
+          {
+            Silo = {
+              description = "Stream the library (new)";
+              href = "https://silo.nel.family/";
+              icon = "mdi-filmstrip";
             };
-          };
-        };
-      in
-      [
-        {
-          Watch = [
-            {
-              Jellyfin = {
-                description = "Stream the library";
-                href = "https://media.nel.family/";
-                icon = "jellyfin.svg";
-              };
-            }
-          ];
-        }
-        {
-          Automation = [
-            (arrTile "sonarr" "TV")
-            (arrTile "radarr" "Movies")
-            (arrTile "lidarr" "Music")
-            (arrTile "prowlarr" "Indexers")
-          ];
-        }
-        {
-          Downloads = [
-            {
-              Transmission = {
-                description = "Torrents, over the VPN";
-                href = "http://romeo.b.nel.family:${toString config.nixarr.transmission.uiPort}/";
-                icon = "transmission.svg";
-                # RPC listens inside the VPN namespace; its address is reachable
-                # from the host through the namespace bridge. No RPC auth is set.
-                widget = {
-                  type = "transmission";
-                  url = "http://${config.vpnNamespaces.wg.namespaceAddress}:${toString config.nixarr.transmission.uiPort}";
-                  rpcUrl = "/transmission/";
-                };
-              };
-            }
-          ];
-        }
-      ];
+          }
+          {
+            Jellyfin = {
+              description = "Stream the library";
+              href = "https://media.nel.family/";
+              icon = "jellyfin.svg";
+            };
+          }
+        ];
+      }
+      {
+        Automation = [
+          {
+            HolyArrs = {
+              description = "Shows, movies, music and requests";
+              href = "https://holyarrs.arr.b.nel.family/";
+              icon = "mdi-movie-search";
+            };
+          }
+          {
+            qBittorrent = {
+              description = "Torrents, over the VPN";
+              href = "https://qbit.arr.b.nel.family/";
+              icon = "qbittorrent.svg";
+            };
+          }
+        ];
+      }
+    ];
   };
 
-  services.flaresolverr.enable = true;
-
-  # The apps trust nginx's forward auth (below) instead of running their own
-  # login, so authentik is the only prompt. Their ports are not in the firewall,
-  # so nginx is the only way in from off-host.
-  services.sonarr.settings.auth.method = "External";
-  services.radarr.settings.auth.method = "External";
-  services.lidarr.settings.auth.method = "External";
-  services.prowlarr.settings.auth.method = "External";
-
+  ##########################################################################
+  # nginx
+  ##########################################################################
   services.nginx = {
     enable = true;
-    virtualHosts = lib.mapAttrs' (name: port:
-      lib.nameValuePair "${name}.arr.b.nel.family" (mkArrVhost { inherit port; })
-    ) arrPorts // {
+    virtualHosts = {
+      "holyarrs.arr.b.nel.family" = vhostBase // {
+        extraConfig = ''
+          client_max_body_size 0;
+          ${tailnetOnly}
+        '';
+        # No forward auth: HolyArrs signs people in itself through authentik
+        # (single sign-on), and the arr provider would keep out everyone but
+        # service_admins.
+        locations."/" = proxyTo holyarrsPort "";
+      };
+
+      "qbit.arr.b.nel.family" = vhostBase // {
+        extraConfig = tailnetOnly;
+        locations = withAuthentik {
+          "/" = proxyTo nixarr.qbittorrent.webuiPort "";
+        };
+      };
+
       # No /api bypass here: homepage's /api is the proxy that calls the apps
-      # *with* their API keys, so it has to stay behind SSO.
-      "arr.b.nel.family" = mkArrVhost {
-        port = config.services.homepage-dashboard.listenPort;
-        apiBypass = false;
+      # with their keys, so it has to stay behind SSO.
+      "arr.b.nel.family" = vhostBase // {
+        extraConfig = tailnetOnly;
+        locations = withAuthentik {
+          "/" = proxyTo homepagePort "";
+        };
       };
     };
-  };
-
-  services.jackett = {
-    enable = true;
-    dataDir = "${dataDirs.level6}/jackett";
-    openFirewall = true;
   };
 }

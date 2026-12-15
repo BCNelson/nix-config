@@ -1,0 +1,172 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+# Silo (modules/nixos/silo.nix, pkgs/silo) -- the media server we are trying
+# next to Jellyfin (./jellyfin.nix, media.nel.family), at silo.nel.family
+# with authentik sign-in through Silo's OIDC plugin.
+#
+# PUBLIC is false on purpose for the first deploy: the first visitor of a
+# fresh Silo becomes its owner, and there is no way to declare one. Open
+# https://silo.nel.family from home or Tailscale, create the owner, add the
+# libraries (${mediaDir}/movies, /tv, /music), then flip PUBLIC to true.
+let
+  public = false;
+
+  dataDirs = config.data.dirs;
+  inherit (config.nixarr) mediaDir;
+  host = "silo.nel.family";
+  cfg = config.services.silo;
+  creds = "/run/credentials/silo.service";
+  dumpDir = "${dataDirs.level2}/silo/database";
+in
+{
+  # SECRET_KEY encrypts the credentials Silo stores and its own backups.
+  # Kept in agenix rather than generated in /var/lib/silo (root disk, not
+  # backed up), so a rebuilt romeo can still read the database dumps.
+  age.secrets.silo-secret-key = {
+    rekeyFile = ../../../secrets/store/romeo/silo_secret_key.age;
+    generator.script = "alnum";
+  };
+  # Shared with authentik on whiskey -- same rekeyFile on both sides.
+  age.secrets.silo-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/silo_auth_client_secret.age;
+    generator.script = "alnum";
+  };
+
+  services.silo = {
+    enable = true;
+
+    # 8080 (audiobookshelf), 8096 (Jellyfin) and 13378 (Audiobookshelf's
+    # usual port) are spoken for on romeo.
+    port = 8102;
+    jellyfinPort = 8103;
+    directUdpPort = 8104;
+    audiobookshelfPort = 13380;
+
+    secretKeyFile = config.age.secrets.silo-secret-key.path;
+    credentials.oidc-client-secret = config.age.secrets.silo-oauth-client-secret.path;
+
+    # Read-only: HolyArrs owns the files.
+    mediaDirs = [ mediaDir ];
+
+    environment = {
+      SILO_PUBLIC_URL = "https://${host}";
+      SILO_SERVER_NAME = "Nelson Family";
+      SILO_TRUSTED_PROXIES = "127.0.0.1/32,::1/128";
+      # Transcode on the Arc A380 (iHD), the card Jellyfin uses; the B580 is
+      # for AI (./ollama.nix). The by-driver name is stable across boots,
+      # unlike renderD128/129 (see ./jellyfin.nix for that story).
+      SILO_HW_ACCEL = "auto";
+      SILO_HW_DEVICE = "/dev/dri/by-driver/i915-render";
+      LIBVA_DRIVER_NAME = "iHD";
+      LIBVA_DRIVERS_PATH = "${pkgs.intel-media-driver}/lib/dri";
+    };
+
+    # Applied on every start. Silo downloads the plugin from its signed
+    # catalog at runtime; `version` pins it.
+    settings.plugins."silo.auth.oidc" = {
+      catalog = "silo";
+      version = "0.3.0";
+      config = {
+        display_name.value = "authentik";
+        connection = {
+          # authentik's issuer ends in a slash, and the plugin compares it
+          # exactly.
+          issuer_url = "https://auth.nel.family/application/o/silo/";
+          client_id = "silo";
+          client_secret.fromFile = "${creds}/oidc-client-secret";
+        };
+        # Matches the policy bindings in the silo blueprint on whiskey;
+        # service_admins are Silo admins.
+        access = {
+          allowed_groups = lib.concatStringsSep "\n" [ "household" "extended_family" "service_admins" ];
+          admin_groups = "service_admins";
+        };
+      };
+      auth_binding = {
+        capability_id = "oidc";
+        enabled = true;
+        auto_provision = true;
+        callback = "stable";
+      };
+    };
+  };
+
+  # Library roots are world-readable today; the group keeps it that way if
+  # they are ever tightened.
+  users.users.silo.extraGroups = [ "media" ];
+
+  ##########################################################################
+  # Database dumps (the live cluster is in level2/postgresql; dumps are what
+  # borg keeps, as for the other apps). Not services.postgresqlBackup: its
+  # location is global and peertube.nix has it.
+  ##########################################################################
+  systemd = {
+    tmpfiles.rules = [
+      "d ${dataDirs.level2}/silo 0750 postgres postgres - -"
+      "d ${dumpDir}              0750 postgres postgres - -"
+    ];
+    services.silo-db-backup = {
+      description = "Dump the Silo postgres DB for backup";
+      after = [ "postgresql.target" "silo.service" ];
+      unitConfig.RequiresMountsFor = [ dumpDir ];
+      path = [ config.services.postgresql.package pkgs.coreutils pkgs.findutils ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = "postgres";
+        Group = "postgres";
+        UMask = "0077";
+      };
+      script = ''
+        set -euo pipefail
+        ts="$(date +%Y%m%d-%H%M%S)"
+        pg_dump -Fc -Z 9 -f "${dumpDir}/silo-$ts.dump" silo
+        ls -1t "${dumpDir}"/silo-*.dump | tail -n +15 | xargs -r rm -f
+      '';
+    };
+    timers.silo-db-backup = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "*-*-* 03:45:00";
+        Persistent = true;
+      };
+    };
+  };
+
+  ##########################################################################
+  # nginx (ACME via the host's Porkbun DNS-01 for nel.family)
+  ##########################################################################
+  services.nginx.virtualHosts.${host} = {
+    forceSSL = true;
+    enableACME = true;
+    acmeRoot = null;
+    http2 = true;
+    extraConfig = ''
+      # Uploads (subtitles, artwork, backups to restore).
+      client_max_body_size 0;
+      ${lib.optionalString (!public) ''
+        # Not public yet (see PUBLIC above): LAN and Tailscale only. The h.b
+        # ingress keeps client addresses, so internet clients are refused.
+        # (LAN clients resolve silo.nel.family to 192.168.3.7 via unbound.)
+        allow 192.168.0.0/16;
+        allow 100.64.0.0/10;
+        allow fd7a:115c:a1e0::/48;
+        deny all;
+      ''}
+    '';
+    locations."/" = {
+      proxyPass = "http://127.0.0.1:${toString cfg.port}";
+      proxyWebsockets = true;
+      extraConfig = ''
+        # Streams and long-polls: don't buffer, don't time out mid-movie.
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+      '';
+    };
+  };
+}

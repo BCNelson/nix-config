@@ -1,0 +1,19 @@
+{
+  "version": "0-unstable-2026-12-14",
+  "rev": "c92b7a0487947af9de8f68dcf5a448b795bea0fd",
+  "commitDate": "2026-12-14T19:43:27Z",
+  "hash": "sha256-LsOFcN/CiOgOhXRmO6JPkI5ST0uQqkhiOrERUkVIpgc=",
+  "pnpmDepsHash": "sha256-6ctkydbRH7l8xKym+sf+iWmy2q8DthY8S1G22mJZ4KI=",
+  "vendorHash": "sha256-hK8f7SYLo36HFU95+Mm3fpB2xcFCT1DyyHWmsMZocyE=",
+  "go": {
+    "version": "1.27.5",
+    "hash": "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k="
+  },
+  "jellyfinWeb": {
+    "version": "12.1",
+    "rev": "fae41f33eb7cd636a9ef68984adb82bb247a6e1b",
+    "commitDate": "2026-09-15T00:34:42Z",
+    "hash": "sha256-WR62ZkhLVn0+cbY0FEDvKcmCGb78tIiK2wIc5Y6rUn8=",
+    "npmDepsHash": "sha256-xsDGITy7W/CTER/c3qa3aD0L297s5OflePPgfRIV+Y8="
+  }
+}
