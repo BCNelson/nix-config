@@ -176,6 +176,10 @@ steps:
       && steps.fix.output.output.fix_kind != 'pin_input'
     with: {repo: bcnelson/nix-config, pr: "{{ steps.pr.output.number }}"}
 
+  # Answer it in foreman's UI (ntfy's Review button) or on the PR itself:
+  # bcnelson's Approve on the PR's head commit merges, Request changes
+  # revises with the review as the note, closing the PR closes. The engine
+  # polls the PR every minute (pkgs/foreman/crates/foreman-engine/src/forge_review.rs).
   - id: approve
     kind: wait.approval
     needs: [auto_merge]
@@ -187,6 +191,11 @@ steps:
       form: {action: [merge, revise, close]}
       timeout: 72h
       step_up: true
+      forge:
+        url: https://git.bcnelson.dev
+        repo: bcnelson/nix-config
+        pr: "{{ steps.pr.output.number }}"
+        approvers: [bcnelson]
 
   - id: approved_merge
     kind: forge.merge_pr

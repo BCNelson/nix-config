@@ -149,6 +149,7 @@ pub async fn run_engine(pool: PgPool, cfg: EngineConfig, shutdown: tokio::sync::
     let mut listener = PgListener::connect_with(&pool).await?;
     listener.listen_all(["foreman_runs", "foreman_workflows"]).await?;
     sync_schedules(&pool).await?;
+    let forge = tokio::spawn(crate::forge_review::run(pool.clone(), cfg.forge_poll, shutdown.clone()));
     let mut last_sync = Instant::now();
     let mut last_tick = Utc::now() - chrono::Duration::seconds(5);
     let mut last_janitor = Instant::now() - Duration::from_secs(3600);
@@ -186,6 +187,7 @@ pub async fn run_engine(pool: PgPool, cfg: EngineConfig, shutdown: tokio::sync::
             }
         }
     }
+    let _ = forge.await;
     tracing::info!("engine stopped");
     Ok(())
 }

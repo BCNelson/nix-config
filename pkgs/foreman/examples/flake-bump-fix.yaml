@@ -147,6 +147,12 @@ steps:
       form: {action: [merge, revise, close]}
       timeout: 72h
       step_up: true
+      # Also answerable by reviewing the PR on the forge.
+      forge:
+        url: https://git.bcnelson.dev
+        repo: bcnelson/nix-config
+        pr: "{{ steps.pr.output.number }}"
+        approvers: [bcnelson]
 
   - id: approved_merge
     kind: forge.merge_pr

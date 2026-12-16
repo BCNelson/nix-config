@@ -322,6 +322,11 @@ async fn approval_page(State(app): State<App>, uri: Uri, p: Option<Principal>, P
     if let Some(m) = a.spec.get("message").and_then(Value::as_str) {
         let _ = write!(b, "<div class=\"card\"><pre>{}</pre></div>", esc(m));
     }
+    if let Some(f) = a.spec.get("forge") {
+        let s = |k: &str| f.get(k).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default();
+        let url = format!("{}/{}/pulls/{}", s("url").trim_end_matches('/'), s("repo"), s("pr"));
+        let _ = write!(b, r#"<p>Or review <a href="{u}">the PR</a> on the forge: approve or request changes there.</p>"#, u = esc(&url));
+    }
     if let Some(ctx) = a.spec.get("context").filter(|c| !c.is_null()) {
         let _ = write!(b, "<details open><summary>Context</summary><pre>{}</pre></details>", esc(&serde_json::to_string_pretty(ctx).unwrap_or_default()));
     }

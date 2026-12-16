@@ -76,7 +76,7 @@ impl Harness {
         let shutdown = CancellationToken::new();
         let worker = Worker::new(pool.clone(), cfg, "test-worker".into());
         let (engine_stop, rx) = tokio::sync::watch::channel(false);
-        let ecfg = EngineConfig { base_url: "http://foreman.test".into(), ..Default::default() };
+        let ecfg = EngineConfig { base_url: "http://foreman.test".into(), forge_poll: Duration::from_millis(200), ..Default::default() };
         tokio::spawn(foreman_engine::run_engine(pool.clone(), ecfg, rx));
         Some(Self { pool, dir, bin, shutdown, worker: Some(worker), engine_stop, admin_url, db })
     }

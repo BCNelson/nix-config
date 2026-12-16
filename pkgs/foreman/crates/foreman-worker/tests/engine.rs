@@ -236,6 +236,56 @@ steps:
     h.shutdown().await;
 }
 
+/// A review on the forge answers a `wait.approval` that names the PR: a
+/// stranger's approval and one of an older push don't count, the owner's
+/// approval of the head commit does.
+#[tokio::test(flavor = "multi_thread")]
+async fn forge_review_resolves_approval() {
+    use axum::{Json, Router, extract::State, routing::get};
+    use std::sync::{Arc, Mutex};
+    type Reviews = Arc<Mutex<Vec<serde_json::Value>>>;
+    let reviews: Reviews = Arc::new(Mutex::new(vec![
+        json!({"user": {"login": "rando"}, "state": "APPROVED", "commit_id": "head1", "body": ""}),
+        json!({"user": {"login": "boss"}, "state": "APPROVED", "commit_id": "old0", "body": ""}),
+    ]));
+    let app = Router::new()
+        .route("/api/v1/repos/o/r/pulls/7", get(|| async { Json(json!({"state": "open", "merged": false, "head": {"sha": "head1"}})) }))
+        .route("/api/v1/repos/o/r/pulls/7/reviews", get(|State(r): State<Reviews>| async move { Json(json!(*r.lock().unwrap())) }))
+        .with_state(reviews.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let h = harness!();
+    h.register(&format!(
+        r#"
+name: forge-gated
+steps:
+  - id: ask
+    kind: wait.approval
+    with:
+      form: {{action: [merge, revise, close]}}
+      timeout: 1h
+      forge: {{url: "{url}", repo: o/r, pr: "{{{{ input.pr }}}}", approvers: [boss]}}
+  - {{id: merge, kind: noop, needs: [ask], if: "steps.ask.output.action == 'merge'"}}
+"#
+    ))
+    .await;
+    let run = h.start("forge-gated", json!({"pr": 7})).await;
+    h.wait_status(run, &["running"], 10).await;
+    // Several polls see only reviews that don't count.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(h.step(run, "ask").await["status"], "waiting");
+    reviews.lock().unwrap().push(json!({"user": {"login": "boss"}, "state": "APPROVED", "commit_id": "head1", "body": "ship it"}));
+    assert_eq!(h.finish(run).await, "succeeded", "{}", h.log(run).await);
+    let s = h.steps(run).await;
+    assert_eq!(s["ask"]["output"]["action"], "merge");
+    assert_eq!(s["ask"]["output"]["by"], "forge:boss");
+    assert_eq!(s["ask"]["output"]["note"], "ship it");
+    assert_eq!(s["merge"]["status"], "completed");
+    h.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn approval_timeout_fails() {
     let h = harness!();

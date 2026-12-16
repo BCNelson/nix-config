@@ -13,6 +13,7 @@
 //! `workflow.spawn`, `kv.get`, `kv.set`. Everything else becomes a task.
 
 mod advance;
+mod forge_review;
 mod notify;
 mod tick;
 mod trigger;
@@ -50,6 +51,8 @@ pub struct EngineConfig {
     pub lease: Duration,
     /// How long run logs are kept.
     pub log_retention: Duration,
+    /// How often approvals with a `forge:` block re-read their PR's reviews.
+    pub forge_poll: Duration,
 }
 
 impl Default for EngineConfig {
@@ -59,6 +62,7 @@ impl Default for EngineConfig {
             notifier: Notifier::default(),
             lease: Duration::from_secs(30),
             log_retention: Duration::from_secs(30 * 24 * 3600),
+            forge_poll: Duration::from_secs(60),
         }
     }
 }
