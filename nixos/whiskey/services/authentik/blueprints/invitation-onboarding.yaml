@@ -142,9 +142,11 @@ entries:
       name: nel-family-enrollment-user-login
     id: stage-user-login
     model: authentik_stages_user_login.userloginstage
-    # 30 days, matching 03-session-duration.yaml (default is browser-session).
+    # Same session lifetime and country binding as 03-session-duration.yaml
+    # (the default is a browser-session cookie with no binding).
     attrs:
-      session_duration: days=30
+      session_duration: days=365
+      geoip_binding: bind_continent_country
 
   ##########################################################################
   # Flow stage bindings

@@ -1,4 +1,6 @@
-# Keep people signed in to authentik for 30 days.
+# Keep people signed in to authentik for a long time, and end a session only
+# when there is a reason to: the device went quiet, or it showed up from
+# another country.
 #
 # The user-login stage's session_duration defaults to `seconds=0`, which makes
 # the authentik session a browser-session cookie: closing the browser (or a
@@ -6,12 +8,33 @@
 # password prompt. Upstream's default-authentication-flow.yaml declares the
 # stage with no attrs, so it never clobbers this patch on reapply.
 #
+# Three limits apply to a session:
+#
+# - session_duration (365 days) is an absolute cap counted from sign-in.
+#   authentik stores it as a fixed date; using the session never extends it.
+# - Inactivity: authentik has no idle timeout of its own, so
+#   authentik-idle-sessions (services/authentik.nix) expires any session whose
+#   last_used is older than 30 days. A device in regular use stays signed in
+#   until the cap.
+# - geoip_binding: when a session's IP changes, authentik compares the old
+#   and new IPs' continent and country (DB-IP lite, see
+#   events.context_processors in services/authentik.nix) and signs the
+#   session out if either differs. A stolen cookie replayed from abroad dies on
+#   its first request. City is deliberately not checked: a phone's carrier IP
+#   geolocates to whichever city its gateway is in, which jumps around.
+#   network_binding (ASN) is left off for the same reason: home Wi-Fi to
+#   cellular is a different ASN, so every phone would be signed out daily.
+#   If GeoIP can't place either IP, authentik also signs the session out
+#   ("geoip.missing"), so the databases must stay configured.
+#
 # This is authentik's own session only. Each app (Grafana, Trilium, ...) still
 # keeps its own session, but when that lapses the redirect to authentik now
 # completes silently instead of asking for a password.
 #
-# The recovery and enrollment flows' login stages carry the same value in
+# The recovery and enrollment flows' login stages carry the same values in
 # their own blueprints (recovery-email.yaml, invitation-onboarding.yaml).
+# Changes here only affect sessions started after them: authentik stamps the
+# expiry and binding into a session at sign-in.
 #
 # metadata.name must stay unique across blueprints -- a duplicate aborts the
 # whole discovery run (see 02-branding.yaml).
@@ -23,4 +46,5 @@ entries:
     identifiers:
       name: default-authentication-login
     attrs:
-      session_duration: days=30
+      session_duration: days=365
+      geoip_binding: bind_continent_country

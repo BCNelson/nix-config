@@ -208,6 +208,17 @@ in {
     settings = {
       disable_startup_analytics = true;
       avatars = "initials";
+      # GeoIP/ASN lookups for the login stages' geoip_binding (see
+      # authentik/blueprints/03-session-duration.yaml); they also put a
+      # location on login events. Upstream defaults to MaxMind GeoLite2 files
+      # under /geoip, which don't exist here and need a licence key; DB-IP's
+      # lite databases are free, GeoIP2-compatible, and refreshed monthly by
+      # nixpkgs. Without them a geo-bound session is signed out on its first
+      # IP change ("geoip.missing").
+      events.context_processors = {
+        geoip = "${pkgs.dbip-city-lite}/share/dbip/dbip-city-lite.mmdb";
+        asn = "${pkgs.dbip-asn-lite}/share/dbip/dbip-asn-lite.mmdb";
+      };
       email = {
         host = "smtp.migadu.com";
         port = 465;
@@ -249,6 +260,40 @@ in {
       proxyPass = "https://localhost:9443";
       proxyWebsockets = true;
     };
+  };
+
+  # Idle timeout for authentik sessions, which authentik doesn't have: its
+  # session expiry is a fixed date set at sign-in (365 days, see
+  # authentik/blueprints/03-session-duration.yaml). Expire any session nobody
+  # has used for 30 days, so a lost or abandoned device doesn't stay signed in
+  # for the rest of the year.
+  #
+  # last_used is bumped whenever authentik saves the session, which happens on
+  # every flow it runs (each SSO redirect through auth.nel.family) and on every
+  # IP change of a geo-bound session. A browser that only talks to an app
+  # whose own session is still valid doesn't touch authentik, so "idle" here
+  # means "hasn't needed authentik for 30 days".
+  #
+  # This only moves expires to now(). Session loads already ignore expired
+  # rows, and authentik's own clean_expired_models task then deletes them
+  # through the ORM, along with their authenticatedsession rows (a raw DELETE
+  # would trip that foreign key).
+  systemd.services.authentik-idle-sessions = {
+    description = "Expire authentik sessions idle for 30 days";
+    after = ["postgresql.service"];
+    requires = ["postgresql.service"];
+    startAt = "hourly";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "postgres";
+    };
+    script = ''
+      ${config.services.postgresql.package}/bin/psql -d authentik -v ON_ERROR_STOP=1 -c "
+        UPDATE authentik_core_session
+           SET expires = now(), expiring = true
+         WHERE last_used < now() - interval '30 days'
+           AND (expires IS NULL OR expires > now())"
+    '';
   };
 
   # Through the public name on purpose: this covers the cert and nginx as
