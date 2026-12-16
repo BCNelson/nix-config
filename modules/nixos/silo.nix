@@ -16,9 +16,12 @@
 #   its admin API. silo-provision (./silo-provision.py) sets a fresh install
 #   up itself with a local owner whose random password stays in
 #   ${stateDir}/provision, then applies them after every start and switch.
-# - Everything else -- users, profiles -- lives in the database and is set
-#   up in the app. Without `provision`, the first visitor of a fresh install
-#   becomes the owner, so keep it unreachable until that is done.
+#   It also sets access groups (from the sign-in provider's groups), holds
+#   profiles to per-group limits (`tiers`, on a timer) and adds declared
+#   profiles. It never edits item metadata.
+# - Everything else -- accounts, most profiles -- lives in the database and
+#   is set up in the app. Without `provision`, the first visitor of a fresh
+#   install becomes the owner, so keep it unreachable until that is done.
 {
   config,
   lib,
@@ -38,9 +41,24 @@ let
   redis = config.services.redis.servers.silo;
 
   provisionDir = "${stateDir}/provision";
-  provisioning = cfg.provision.libraries != { } || cfg.provision.settings != { };
+  pcfg = cfg.provision;
+  provisioning = lib.any (x: x != { }) [
+    pcfg.libraries
+    pcfg.settings
+    pcfg.accessGroups
+    pcfg.profiles
+  ];
+  tiered = pcfg.tiers != { };
   provisionFile = json.generate "silo-provision.json" {
-    inherit (cfg.provision) username email libraries;
+    inherit (pcfg)
+      username
+      email
+      libraries
+      profiles
+      tiers
+      ;
+    access_groups = pcfg.accessGroups;
+    group_mapping = pcfg.groupMapping;
     # The setup wizard is the provisioner's job now; marking it done keeps
     # the web app from offering it.
     settings = {
@@ -51,6 +69,36 @@ let
   provisioner = pkgs.writers.writePython3 "silo-provision" {
     flakeIgnore = [ "E501" ];
   } (builtins.readFile ./silo-provision.py);
+
+  provisionUnit = {
+    bindsTo = [ "silo.service" ];
+    after = [ "silo.service" ];
+    unitConfig.RequiresMountsFor = [ provisionDir ];
+    environment = {
+      SILO_URL = "http://127.0.0.1:${toString cfg.port}";
+      SILO_PROVISION_PASSWORD_FILE = "${provisionDir}/owner-password";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = "silo";
+      Group = "silo";
+      ExecStart = "${provisioner} ${provisionFile}";
+      UMask = "0077";
+      ReadWritePaths = [ provisionDir ];
+      CapabilityBoundingSet = "";
+      LockPersonality = true;
+      NoNewPrivileges = true;
+      PrivateTmp = true;
+      ProtectHome = true;
+      ProtectSystem = "strict";
+      RestrictAddressFamilies = [
+        "AF_INET"
+        "AF_INET6"
+        # name resolution (nscd/resolved) for Audnexus
+        "AF_UNIX"
+      ];
+    };
+  };
 
   # libass needs real fonts to burn text subtitles into a transcode, and a
   # NixOS server has none unless asked.
@@ -236,6 +284,102 @@ in
           SILO_* settings, which the admin UI then shows read-only.
         '';
       };
+      accessGroups = lib.mkOption {
+        type = lib.types.attrsOf json.type;
+        default = { };
+        example = {
+          Kids.requests_allowed = false;
+        };
+        description = ''
+          Access groups by name: the AdminAccessGroupBody fields (libraries,
+          streams, requests, ...). Missing ones are added and declared fields
+          kept as given; undeclared groups are left alone. Groups hold no
+          rating limits; see `tiers`.
+        '';
+      };
+      groupMapping = lib.mkOption {
+        type = lib.types.nullOr (
+          lib.types.submodule {
+            options = {
+              plugin = lib.mkOption {
+                type = lib.types.str;
+                default = "silo.auth.oidc";
+                description = "The sign-in plugin whose groups are mapped.";
+              };
+              rules = lib.mkOption {
+                type = lib.types.listOf (
+                  lib.types.submodule {
+                    options = {
+                      group = lib.mkOption {
+                        type = lib.types.str;
+                        description = "The provider's group, as its groups claim names it.";
+                      };
+                      accessGroup = lib.mkOption {
+                        type = lib.types.str;
+                        description = "The access group its members get.";
+                      };
+                    };
+                  }
+                );
+                description = "In order: the first group a person is in decides.";
+              };
+              fallback = lib.mkOption {
+                type = lib.types.str;
+                description = ''
+                  The access group of someone in none of the groups, or whose
+                  groups are unknown. Make it the most restricted one.
+                '';
+              };
+            };
+          }
+        );
+        default = null;
+        description = ''
+          Access groups from the sign-in provider's groups, applied by Silo
+          at every sign-in. Admins are never placed, and an account an
+          administrator moved by hand stays where it was put.
+        '';
+      };
+      tiers = lib.mkOption {
+        type = lib.types.attrsOf json.type;
+        default = { };
+        example = {
+          Kids = {
+            max_content_rating = "PG";
+            max_advisory_age = 8;
+            is_child = true;
+          };
+        };
+        description = ''
+          Profile limits by access group name (`max_content_rating`,
+          `max_advisory_age`, `require_advisory_age`, `is_child`). Every
+          profile of a non-admin account in the group is held to them, every
+          `tierInterval`: looser or missing limits are tightened, stricter
+          ones stay. The account holder manages their own main profile, so
+          this is what keeps it within the tier.
+        '';
+      };
+      tierInterval = lib.mkOption {
+        type = lib.types.str;
+        default = "5min";
+        description = "How often `tiers` (and the rest of `provision`) are re-applied.";
+      };
+      profiles = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.attrsOf json.type);
+        default = { };
+        example = {
+          alice.Kids = {
+            is_child = true;
+            max_content_rating = "PG";
+          };
+        };
+        description = ''
+          Household profiles by account username, then profile name: the
+          ProfileCreate fields. Added once the account exists (an authentik
+          account appears at its first sign-in), and declared fields kept as
+          given.
+        '';
+      };
     };
   };
 
@@ -257,38 +401,25 @@ in
 
     systemd.tmpfiles.rules = lib.optional provisioning "d ${provisionDir} 0700 silo silo -";
 
-    systemd.services.silo-provision = lib.mkIf provisioning {
-      description = "Apply Silo's declared libraries and settings";
-      # multi-user.target too, so a switch that changes only the declaration
-      # (not silo itself) still runs it.
-      wantedBy = [
-        "silo.service"
-        "multi-user.target"
-      ];
-      bindsTo = [ "silo.service" ];
-      after = [ "silo.service" ];
-      unitConfig.RequiresMountsFor = [ provisionDir ];
-      environment = {
-        SILO_URL = "http://127.0.0.1:${toString cfg.port}";
-        SILO_PROVISION_PASSWORD_FILE = "${provisionDir}/owner-password";
-      };
-      serviceConfig = {
-        Type = "oneshot";
-        User = "silo";
-        Group = "silo";
-        ExecStart = "${provisioner} ${provisionFile}";
-        UMask = "0077";
-        ReadWritePaths = [ provisionDir ];
-        CapabilityBoundingSet = "";
-        LockPersonality = true;
-        NoNewPrivileges = true;
-        PrivateTmp = true;
-        ProtectHome = true;
-        ProtectSystem = "strict";
-        RestrictAddressFamilies = [
-          "AF_INET"
-          "AF_INET6"
+    systemd.services.silo-provision = lib.mkIf provisioning (
+      provisionUnit
+      // {
+        description = "Apply Silo's declared libraries, settings, groups and profiles";
+        # multi-user.target too, so a switch that changes only the
+        # declaration (not silo itself) still runs it.
+        wantedBy = [
+          "silo.service"
+          "multi-user.target"
         ];
+      }
+    );
+
+    # A new account (a first sign-in) gets its tier's limits within this.
+    systemd.timers.silo-provision = lib.mkIf (provisioning && tiered) {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnActiveSec = pcfg.tierInterval;
+        OnUnitInactiveSec = pcfg.tierInterval;
       };
     };
 

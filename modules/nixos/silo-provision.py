@@ -7,17 +7,21 @@ whose random password lives in a 0600 file under the state directory, and
 every run signs in with it. People sign in through authentik and are admins
 by group, so nobody needs this account by hand.
 
-Each run: settings are written where they differ; libraries are matched by
-name, added when missing and changed where a declared field differs.
-Libraries that are not declared are left alone.
+Each run: settings are written where they differ; libraries, access groups
+and declared profiles are matched by name, added when missing and changed
+where a declared field differs (undeclared ones are left alone); the sign-in
+provider's group mapping is set; and every profile of a non-admin account in
+a tiered access group is held to that tier's limits.
 """
 
 import json
 import os
+import re
 import secrets
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 URL = os.environ["SILO_URL"]
@@ -47,6 +51,23 @@ def call(method, path, body=None, token=None, if_match=None, etag=None):
     except (urllib.error.URLError, TimeoutError) as e:
         raise RuntimeError(f"{method} {path}: {e}") from None
     return json.loads(raw) if raw else None
+
+
+def paged(path, token):
+    """Every item of a cursor-paged list."""
+    cursor = None
+    while True:
+        sep = "&" if "?" in path else "?"
+        page = call(
+            "GET",
+            path + (f"{sep}cursor={urllib.parse.quote(cursor)}" if cursor else ""),
+            token=token,
+        )
+        yield from page["items"]
+        info = page.get("page") or {}
+        if not info.get("has_more"):
+            return
+        cursor = info["next_cursor"]
 
 
 def setup_status():
@@ -228,17 +249,180 @@ def apply_libraries(token, wanted):
     return failed
 
 
+ACCESS_GROUP_FIELDS = (
+    "name", "description", "is_default", "library_ids", "max_playback_quality",
+    "download_allowed", "download_transcode_allowed", "transcode_allowed",
+    "audio_transcode_allowed", "max_streams", "max_transcodes",
+    "max_remote_stream_bitrate_kbps", "max_local_stream_bitrate_kbps",
+    "max_profiles", "allowed_permissions", "requests_allowed",
+)
+
+
+def apply_access_groups(token, wanted):
+    """Access groups by name; returns every group's name -> id."""
+    have = {g["name"]: g for g in paged("/api/v2/admin/access-groups", token)}
+    for name, decl in wanted.items():
+        cur = have.get(name)
+        if cur is None:
+            have[name] = call("POST", "/api/v2/admin/access-groups", {"name": name, **decl}, token=token)
+            print(f"added access group {name}")
+        elif any(cur.get(k) != v for k, v in decl.items()):
+            # A PUT replaces the group, so it carries the fields not declared.
+            etag = []
+            full = call("GET", f"/api/v2/admin/access-groups/{cur['id']}", token=token, etag=etag)
+            body = {k: full[k] for k in ACCESS_GROUP_FIELDS if k in full}
+            body.update(decl, name=name)
+            call("PUT", f"/api/v2/admin/access-groups/{cur['id']}", body, token=token, if_match=etag[0])
+            print(f"changed access group {name}")
+    return {name: g["id"] for name, g in have.items()}
+
+
+def apply_group_mapping(token, mapping, groups):
+    """Point the sign-in plugin's provider groups at access groups."""
+    inst = next(
+        (i for i in call("GET", "/api/v2/admin/plugins/installations", token=token)["items"]
+         if i.get("plugin_id") == mapping["plugin"]),
+        None,
+    )
+    if inst is None:
+        raise RuntimeError(f"plugin {mapping['plugin']} is not installed")
+    path = f"/api/v2/admin/plugins/installations/{inst['id']}/group-mapping"
+    etag = []
+    cur = call("GET", path, token=token, etag=etag)
+    if not cur.get("supported") or not cur.get("provider_active"):
+        raise RuntimeError(f"{mapping['plugin']} is not the active sign-in provider with groups")
+    rules = [
+        {"provider_group_id": r["group"], "provider_group_name": r["group"],
+         "access_group_id": groups[r["accessGroup"]]}
+        for r in mapping["rules"]
+    ]
+    fallback = groups[mapping["fallback"]]
+    # Confirm whatever namespace the provider reports now: there is only the
+    # one provider, so a change of it is never a reason to hold accounts.
+    source = cur.get("current_source") or cur.get("source") or ""
+    have_rules = [(r["provider_group_id"], r["access_group_id"]) for r in cur.get("rules") or []]
+    want_rules = [(r["provider_group_id"], r["access_group_id"]) for r in rules]
+    same = all([
+        cur.get("state") == "on",
+        cur.get("fallback_access_group_id") == fallback,
+        (cur.get("source") or "") == source,
+        have_rules == want_rules,
+    ])
+    if not same:
+        call("PUT", path, {"enabled": True, "fallback_access_group_id": fallback,
+                           "source": source, "rules": rules},
+             token=token, if_match=etag[0])
+        print(f"set the group mapping of {mapping['plugin']}")
+
+
+def accounts(token):
+    return {u["username"]: u for u in paged("/api/v2/admin/users", token)}
+
+
+def profiles_of(token, user_id):
+    # The list leaves out the limits; each profile's own read has them.
+    base = f"/api/v2/admin/users/{user_id}/profiles"
+    return [call("GET", f"{base}/{p['id']}", token=token) for p in paged(base, token)]
+
+
+def apply_profiles(token, wanted, users):
+    """Declared profiles on named accounts. An account appears at its
+    holder's first sign-in; until then there is nothing to do."""
+    for username, decl in wanted.items():
+        user = users.get(username)
+        if user is None:
+            print(f"no account {username} yet; its profiles wait for its first sign-in")
+            continue
+        have = {p["name"]: p for p in profiles_of(token, user["id"])}
+        base = f"/api/v2/admin/users/{user['id']}/profiles"
+        for name, fields in decl.items():
+            cur = have.get(name)
+            if cur is None:
+                call("POST", base, {"name": name, **fields}, token=token)
+                print(f"added profile {name} to {username}")
+            elif any(cur.get(k) != v for k, v in fields.items()):
+                call("PATCH", f"{base}/{cur['id']}", fields, token=token)
+                print(f"changed profile {name} of {username}")
+
+
+# A content-rating ceiling as the oldest age it admits, as Silo reads it
+# (internal/access/rating.go AgeForCeiling): a US rating admits its whole
+# tier, a bare number is an age. Anything else is unknown here and treated as
+# looser than any tier.
+US_TIERS = {
+    "G": 0, "TVY": 0, "TVG": 0,
+    "PG": 8, "TVY7": 8, "TVPG": 8,
+    "PG13": 14, "TV14": 14,
+    "R": 18, "NC17": 18, "TVMA": 18,
+}
+
+
+def ceiling_age(rating):
+    token = re.sub(r"[^A-Z0-9]", "", (rating or "").upper())
+    if token in US_TIERS:
+        return US_TIERS[token]
+    if token.isdigit() and int(token) <= 21:
+        return int(token)
+    return None
+
+
+def tier_patch(profile, tier):
+    """The fields a profile must change to sit within the tier's limits."""
+    patch = {}
+    if "max_content_rating" in tier:
+        age = ceiling_age(profile.get("max_content_rating"))
+        if age is None or age > ceiling_age(tier["max_content_rating"]):
+            patch["max_content_rating"] = tier["max_content_rating"]
+    if tier.get("max_advisory_age") is not None:
+        cur = profile.get("max_advisory_age")
+        if cur is None or cur > tier["max_advisory_age"]:
+            patch["max_advisory_age"] = tier["max_advisory_age"]
+    if tier.get("require_advisory_age") and not profile.get("require_advisory_age"):
+        patch["require_advisory_age"] = True
+    if tier.get("is_child") and not profile.get("is_child"):
+        patch["is_child"] = True
+    return patch
+
+
+def apply_tiers(token, tiers, groups, users):
+    """Hold every profile of each non-admin account in a tiered access group
+    to the tier's limits. Stricter limits a household sets stay."""
+    by_group = {groups[name]: (name, tier) for name, tier in tiers.items()}
+    for user in users.values():
+        if user.get("role") == "admin" or user.get("access_group_id") not in by_group:
+            continue
+        tier_name, tier = by_group[user["access_group_id"]]
+        for prof in profiles_of(token, user["id"]):
+            patch = tier_patch(prof, tier)
+            if patch:
+                call("PATCH", f"/api/v2/admin/users/{user['id']}/profiles/{prof['id']}", patch, token=token)
+                print(f"held {user['username']}/{prof['name']} to {tier_name}: {', '.join(sorted(patch))}")
+
+
+def step(failed, what, fn, *args):
+    try:
+        return fn(*args)
+    except (RuntimeError, KeyError) as e:
+        print(f"FAILED {what}: {e}", file=sys.stderr)
+        failed.append(what)
+        return None
+
+
 def main():
     with open(sys.argv[1]) as f:
         spec = json.load(f)
     token = sign_in(spec)
     failed = []
-    try:
-        apply_settings(token, spec["settings"])
-    except RuntimeError as e:
-        print(f"FAILED settings: {e}", file=sys.stderr)
-        failed.append("settings")
+    step(failed, "settings", apply_settings, token, spec["settings"])
     failed += apply_libraries(token, spec["libraries"])
+    groups = step(failed, "access groups", apply_access_groups, token, spec["access_groups"])
+    if groups is not None:
+        if spec["group_mapping"]:
+            step(failed, "group mapping", apply_group_mapping, token, spec["group_mapping"], groups)
+        users = step(failed, "accounts", accounts, token)
+        if users is not None:
+            step(failed, "profiles", apply_profiles, token, spec["profiles"], users)
+            step(failed, "tiers", apply_tiers, token, spec["tiers"], groups, users)
     try:
         call("POST", "/api/v2/auth/logout", token=token)
     except RuntimeError:

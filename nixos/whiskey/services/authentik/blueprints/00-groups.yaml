@@ -17,3 +17,16 @@ entries:
       name: service_admins
     attrs:
       name: service_admins
+  # Age tiers for apps with parental limits (Silo: nixos/romeo/services/
+  # silo.nix). Membership only picks the tier; household or extended_family
+  # still decides who may sign in at all.
+  - model: authentik_core.group
+    identifiers:
+      name: kids
+    attrs:
+      name: kids
+  - model: authentik_core.group
+    identifiers:
+      name: teens
+    attrs:
+      name: teens

@@ -108,6 +108,60 @@ in
           providers.audiobook = [ "audiobook-metadata" ];
         };
       };
+
+      # Everyone lands in a tier by authentik group: `kids`, `teens`, or
+      # (the rest of household and extended_family) adults. Admins
+      # (service_admins) are never placed and have no limits. Anyone whose
+      # groups Silo can't read gets Kids.
+      accessGroups = {
+        Kids = {
+          description = "authentik group kids (managed by Nix)";
+          requests_allowed = false;
+        };
+        Teens.description = "authentik group teens (managed by Nix)";
+        Adults.description = "household and extended_family (managed by Nix)";
+      };
+      groupMapping = {
+        rules = [
+          { group = "kids"; accessGroup = "Kids"; }
+          { group = "teens"; accessGroup = "Teens"; }
+          { group = "household"; accessGroup = "Adults"; }
+          { group = "extended_family"; accessGroup = "Adults"; }
+        ];
+        fallback = "Kids";
+      };
+      # Caps on every profile of the tier's accounts. PG admits G/TV-Y7/
+      # TV-PG, PG-13 admits TV-14 (Silo reads a US rating as its whole
+      # tier). A cap hides every unrated title, and books are unrated until
+      # the audiobook plugin rates them, so no tier sees books until then.
+      # Adults' R cap (18) hides adult-only books (rated 21) and the odd
+      # movie with no rating -- both on purpose.
+      tiers = {
+        Kids = {
+          max_content_rating = "PG";
+          max_advisory_age = 8;
+          is_child = true;
+        };
+        Teens = {
+          max_content_rating = "PG-13";
+          max_advisory_age = 14;
+        };
+        Adults.max_content_rating = "R";
+      };
+      # Shared profiles on Bradley's account for the kids without a login of
+      # their own (put a PIN on the main profile in the app).
+      profiles.bcnelson = {
+        Kids = {
+          is_child = true;
+          max_content_rating = "PG";
+          max_advisory_age = 8;
+          requests_allowed = false;
+        };
+        Teens = {
+          max_content_rating = "PG-13";
+          max_advisory_age = 14;
+        };
+      };
     };
 
     # A known type's capabilities are fixed (Ollama: chat and embeddings);
