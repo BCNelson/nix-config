@@ -26,6 +26,15 @@
 #   cellular is a different ASN, so every phone would be signed out daily.
 #   If GeoIP can't place either IP, authentik also signs the session out
 #   ("geoip.missing"), so the databases must stay configured.
+# - Grace period: for the first 12 hours after sign-in the binding isn't
+#   checked at all, so a fresh sign-in is never thrown out (VPN toggled
+#   on right after logging in, travel day, odd carrier IP). The session's last
+#   IP still tracks the newest one, so once the 12 hours are up the country
+#   check compares against wherever the device was last seen, not where it
+#   signed in. Upstream has no such option; it's
+#   authentik/patches/session-binding-grace.patch (applied in
+#   services/authentik.nix), which stamps the sign-in time into the session.
+#   Sessions signed in before that patch have no stamp and get no grace.
 #
 # This is authentik's own session only. Each app (Grafana, Trilium, ...) still
 # keeps its own session, but when that lapses the redirect to authentik now

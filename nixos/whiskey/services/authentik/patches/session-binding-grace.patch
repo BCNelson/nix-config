@@ -1,0 +1,58 @@
+diff -ru a/authentik/stages/user_login/middleware.py b/authentik/stages/user_login/middleware.py
+--- a/authentik/stages/user_login/middleware.py
++++ b/authentik/stages/user_login/middleware.py
+@@ -1,5 +1,7 @@
+ """Sessions bound to ASN/Network and GeoIP/Continent/etc"""
+ 
++from time import time
++
+ from django.contrib.auth.middleware import AuthenticationMiddleware
+ from django.contrib.auth.signals import user_logged_out
+ from django.contrib.auth.views import redirect_to_login
+@@ -16,6 +18,11 @@
+ 
+ SESSION_KEY_BINDING_NET = "authentik/stages/user_login/binding/net"
+ SESSION_KEY_BINDING_GEO = "authentik/stages/user_login/binding/geo"
++# nel.family: Unix time the login stage bound this session. Within
++# BINDING_GRACE_SECONDS of it, IP changes are accepted without checking the
++# bindings (the last IP is still updated, so later checks compare against it).
++SESSION_KEY_BINDING_SINCE = "authentik/stages/user_login/binding/since"
++BINDING_GRACE_SECONDS = 12 * 60 * 60
+ LOGGER = get_logger()
+ 
+ 
+@@ -104,9 +111,13 @@
+         configured_binding_geo = request.session.get(
+             SESSION_KEY_BINDING_GEO, GeoIPBinding.NO_BINDING
+         )
+-        if configured_binding_net != NetworkBinding.NO_BINDING:
++        since = request.session.get(SESSION_KEY_BINDING_SINCE)
++        in_grace = isinstance(since, (int, float)) and time() - since < BINDING_GRACE_SECONDS
++        if in_grace:
++            LOGGER.debug("Session binding not checked: within grace period", since=since)
++        if not in_grace and configured_binding_net != NetworkBinding.NO_BINDING:
+             BoundSessionMiddleware.recheck_session_net(configured_binding_net, last_ip, new_ip)
+-        if configured_binding_geo != GeoIPBinding.NO_BINDING:
++        if not in_grace and configured_binding_geo != GeoIPBinding.NO_BINDING:
+             BoundSessionMiddleware.recheck_session_geo(configured_binding_geo, last_ip, new_ip)
+         # If we got to this point without any error being raised, we need to
+         # update the last saved IP to the current one
+diff -ru a/authentik/stages/user_login/stage.py b/authentik/stages/user_login/stage.py
+--- a/authentik/stages/user_login/stage.py
++++ b/authentik/stages/user_login/stage.py
+@@ -33,6 +33,7 @@
+ from authentik.stages.user_login.middleware import (
+     SESSION_KEY_BINDING_GEO,
+     SESSION_KEY_BINDING_NET,
++    SESSION_KEY_BINDING_SINCE,
+ )
+ from authentik.stages.user_login.models import UserLoginStage
+ from authentik.tenants.utils import get_unique_identifier
+@@ -95,6 +96,7 @@
+         )
+         self.request.session[SESSION_KEY_BINDING_NET] = stage.network_binding
+         self.request.session[SESSION_KEY_BINDING_GEO] = stage.geoip_binding
++        self.request.session[SESSION_KEY_BINDING_SINCE] = datetime.now().timestamp()
+ 
+     # FIXME: identical function in authenticator_validate
+     @property

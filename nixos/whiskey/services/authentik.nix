@@ -1,9 +1,24 @@
 {
   config,
+  inputs,
   libx,
   pkgs,
   ...
 }: let
+  # authentik-nix's components with our patches added to the Python source
+  # (see services.authentik.authentikComponents below for why this scope).
+  authentikScope =
+    inputs.authentik-nix.legacyPackages.${pkgs.stdenv.hostPlatform.system}.authentikComponents.overrideScope
+    (_final: prev: {
+      patches =
+        prev.patches
+        ++ [
+          # 12-hour grace period after sign-in during which session bindings
+          # aren't checked (see blueprints/03-session-duration.yaml).
+          ./authentik/patches/session-binding-grace.patch
+        ];
+    });
+
   # Shared family Migadu SMTP password (git-crypt sensitive.nix), reused by
   # mealie/vikunja/vaultwarden. authenticates as admin@nel.family on :465 SSL.
   smtp_password = libx.getSecret ../../sensitive.nix "smtp_password";
@@ -191,6 +206,26 @@ in {
     enable = true;
     createDatabase = true;
     environmentFile = config.age-template.files.authentik-env.path;
+
+    # Built from authentik-nix's *own* scope (its nixpkgs), exactly like the
+    # module's default, so frontend/rust/pythonEnv stay the cached upstream
+    # builds -- a scope built from our pkgs would rebuild them all, V8
+    # included, which whiskey can't do. The scope's `patches` only feed
+    # staticWorkdirDeps (a linkFarm whose authentik/ is what the server and
+    # worker import, ahead of the venv's copy), so patching Python costs
+    # seconds. manage and migrate are rebuilt as wrappers around it.
+    authentikComponents = {
+      inherit
+        (authentikScope.authentikComponents)
+        manage
+        staticWorkdirDeps
+        migrate
+        pythonEnv
+        frontend
+        gopkgs
+        rust
+        ;
+    };
 
     # We terminate TLS at our own nginx vhost using the shared porkbun-ACME
     # defaults, so the module's bundled nginx is disabled.
