@@ -176,9 +176,13 @@ in
     # at runtime. No `version`: an unpinned plugin follows Silo's plugin
     # auto-updates (a `version` would pin it there).
     #
-    # Audnexus, Apple Books and AudiobookCovers (the plugin's defaults); its
-    # page scrapers (Audible, Storytel, ...) stay off.
-    settings.plugins."silo.audiobook-metadata".catalog = "silo";
+    # silo.audiobook-metadata is NOT declared for now: romeo runs a build with
+    # content ratings from Audible's audience shelves (branch content-rating
+    # of the plugin, uploaded by hand, ratings switched on in its settings),
+    # and Silo refuses an upload over a declared plugin. Undeclaring it
+    # releases it and keeps the installation. Declare it again, as below,
+    # once the official plugin rates books:
+    #   settings.plugins."silo.audiobook-metadata".catalog = "silo";
 
     # Ratings and advisory ages (for profiles' age limits). The free tier is
     # 1000 requests a day; Silo's hourly bulk enrichment batches 100 titles
