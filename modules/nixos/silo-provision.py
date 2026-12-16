@@ -147,7 +147,15 @@ def apply_providers(token, lib_id, wanted):
     runs first); levels not declared keep theirs."""
     have = call("GET", f"/api/v2/libraries/{lib_id}/providers", token=token)["levels"]
     needed = {cap for caps in wanted.values() for cap in caps}
+    # Built-in providers such as nfo are not metadata plugins in the
+    # installations list, but the chains Silo seeds name their installation.
+    seeded = {
+        e["capability_id"]: e["plugin_installation_id"]
+        for lvl in have
+        for e in lvl.get("entries", [])
+    }
     for installs in metadata_installations(token):
+        installs = {**seeded, **installs}
         if needed <= installs.keys():
             break
     else:
