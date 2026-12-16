@@ -25,7 +25,10 @@ name: issue-followup
 description: Follow a foreman issue until it is fixed and quiet (or a non-issue), then close it.
 triggers:
   - manual: {}
-singleton: {key: "input.key", on_conflict: skip}
+# One follow-up per issue. Callers that know the issue number pass it: with
+# alert-triage joining several alerts (keys) to one issue, keying on the
+# alert would start a follow-up per alert on the same issue.
+singleton: {key: "has(input.number) && string(input.number) != '' ? 'issue:' + string(input.number) : input.key", on_conflict: skip}
 
 steps:
   - id: wait

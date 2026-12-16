@@ -5,6 +5,10 @@
 #   the affected hosts itself (failures go back to the agent, 3x) -> push ->
 #   PR "Refs #<n>" -> link it on the issue -> pr-watch takes over.
 #
+# Before writing anything the agent sees the other open foreman PRs: if one
+# already makes this fix (two issues, one root cause -- PRs #22/#23 on
+# 2026-12-08), it says so on the issue instead of opening a duplicate.
+#
 # Nothing here merges. The human approves (or requests changes on) the PR in
 # Forgejo; pr-watch acts on that, and re-runs this workflow with the review
 # when changes are requested (`input.revise`), resuming the same agent session.
@@ -42,9 +46,21 @@ steps:
       branch: "foreman/issue-{{ input.number }}"
       depth: 50
 
+  # Fixes foreman already has open (first attempt only; a revision is
+  # already this issue's own PR).
+  - id: open_prs
+    kind: forge.pr_list
+    needs: [checkout]
+    if: "!has(input.revise)"
+    retry: {max_attempts: 3, backoff: 30s}
+    with:
+      repo: bcnelson/nix-config
+      head_prefix: "foreman/"
+      exclude_head: "foreman/issue-{{ input.number }}"
+
   - id: fix
     kind: agent.run
-    needs: [checkout]
+    needs: [checkout, open_prs]
     timeout: 60m
     retry: {max_attempts: 2, backoff: 1m}
     with:
@@ -102,6 +118,18 @@ steps:
         prevents it from recurring. Prefer a real fix over silencing the alert;
         only change a threshold or alert rule if the diagnosis shows the alert
         itself is wrong, and say so.
+
+        {% if steps.open_prs.status == 'completed' and steps.open_prs.output.prs %}
+        Foreman already has these fix PRs open. Check them first (`curl -s
+        https://git.bcnelson.dev/api/v1/repos/bcnelson/nix-config/pulls/<n>.diff`
+        shows a diff). If one of them already makes the fix this issue needs
+        (the same change, or one that covers this root cause too), make no
+        changes: set fixable=false and covered_by to its number. Don't
+        write a second PR for the same fix.
+        {% for p in steps.open_prs.output.prs %}
+        - #{{ p.number }} {{ p.title }} ({{ p.head }}): {{ p.files | join(", ") }}
+        {% endfor %}
+        {% endif %}
         {% endif %}
 
         Rules:
@@ -123,9 +151,10 @@ steps:
       output_schema:
         type: object
         additionalProperties: false
-        required: [fixable, summary, change, root_cause, files, hosts, risk, reason]
+        required: [fixable, summary, change, root_cause, files, hosts, risk, reason, covered_by]
         properties:
           fixable: {type: boolean, description: "false if you made no change"}
+          covered_by: {type: integer, description: "Number of an open PR listed above that already makes this fix (then fixable=false); otherwise 0"}
           summary: {type: string, description: "Conventional commit title with a scope, e.g. 'fix(vor): shorten vault snapshot retention'"}
           change: {type: string, description: "What the diff does and why it fixes the root cause"}
           root_cause: {type: string}
@@ -134,10 +163,23 @@ steps:
           risk: {type: string, enum: [low, med, high], description: "What could break if this is wrong"}
           reason: {type: string, description: "If fixable=false: why, and what the human should do instead (one-line commands)"}
 
+  - id: covered
+    kind: forge.comment
+    needs: [fix]
+    if: "steps.fix.status == 'completed' && !steps.fix.output.output.fixable && steps.fix.output.output.covered_by > 0"
+    with:
+      repo: bcnelson/nix-config
+      issue: "{{ input.number }}"
+      key: fix
+      body: |
+        **Fix already proposed in #{{ steps.fix.output.output.covered_by }}**, so foreman isn't opening another PR. {{ steps.fix.output.output.reason }}
+
+        <sub>{{ run.url }}</sub>
+
   - id: unfixable
     kind: forge.comment
     needs: [fix]
-    if: "steps.fix.status == 'completed' && !steps.fix.output.output.fixable"
+    if: "steps.fix.status == 'completed' && !steps.fix.output.output.fixable && steps.fix.output.output.covered_by == 0"
     with:
       repo: bcnelson/nix-config
       issue: "{{ input.number }}"

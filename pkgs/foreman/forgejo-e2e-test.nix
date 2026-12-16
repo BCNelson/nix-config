@@ -37,6 +37,13 @@ testers.runNixOSTest {
         - {id: push, kind: git.commit_push, needs: [edit], with: {message: "add hello"}}
         - {id: pr, kind: forge.open_pr, needs: [push], with: {repo: alice/infra, head: foreman/e2e, title: "e2e PR", body: "opened with a JWT"}}
         - {id: c, kind: forge.comment, needs: [pr], with: {repo: alice/infra, issue: "{{ steps.pr.output.number }}", body: "commented with a JWT"}}
+        - {id: prs, kind: forge.pr_list, needs: [c], with: {repo: alice/infra, head_prefix: "foreman/"}}
+        # A reused branch rebuilt from main (fresh) and force-pushed: the
+        # same PR, now holding only the new commit.
+        - {id: redo, kind: git.checkout, needs: [prs], with: {repo: alice/infra, ref: main, branch: foreman/e2e, fresh: true, dir: redo}}
+        - {id: edit2, kind: shell.run, needs: [redo], with: {cmd: "echo again > redo/again.txt"}}
+        - {id: push2, kind: git.commit_push, needs: [edit2], with: {dir: redo, message: "redo", force: true}}
+        - {id: pr2, kind: forge.open_pr, needs: [push2], with: {repo: alice/infra, head: foreman/e2e, title: "e2e PR v2"}}
       EOF
       cat > $out/api.yaml <<'EOF'
       name: forge-api
@@ -55,6 +62,12 @@ testers.runNixOSTest {
         - {id: close2, kind: forge.issue, needs: [find], with: {repo: alice/infra, key: "alert:x", body: "resolved again", close: true}}
         - {id: fresh, kind: forge.issue, needs: [close2], with: {repo: alice/infra, key: "alert:x", title: "alert x", body: "fourth"}}
         - {id: missing, kind: forge.issue_find, needs: [fresh], with: {repo: alice/infra, key: "alert:nope"}}
+        # Another key joins the open issue (alias_of); later calls for it
+        # land there. A non-foreman issue (#1) is never joined.
+        - {id: list, kind: forge.issue_list, needs: [missing], with: {repo: alice/infra, prefix: "alert:", contains: "alert x"}}
+        - {id: join, kind: forge.issue, needs: [list], with: {repo: alice/infra, key: "alert:y", title: "alert y", body: "same cause", alias_of: "{{ steps.fresh.output.number }}"}}
+        - {id: joinfind, kind: forge.issue_find, needs: [join], with: {repo: alice/infra, key: "alert:y"}}
+        - {id: nojoin, kind: forge.issue, needs: [joinfind], with: {repo: alice/infra, key: "alert:z", title: "alert z", body: "own issue", alias_of: 1}}
       EOF
       cat > $out/denied.yaml <<'EOF'
       name: not-allowed
@@ -235,6 +248,15 @@ testers.runNixOSTest {
         fresh = json.loads(machine.succeed(f"{alice}/repos/alice/infra/issues/{out['fresh']['number']}"))
         assert f"Previously #{n}." in fresh["body"], fresh
         assert out["missing"]["found"] is False and out["missing"]["occurrences"] == 0, out
+        m = out["fresh"]["number"]
+        assert out["list"]["numbers"] == [m] and out["list"]["issues"][0]["body"].startswith("fourth"), out["list"]
+        assert out["join"]["joined"] and out["join"]["number"] == m and not out["join"]["created"], out["join"]
+        assert out["joinfind"]["found"] and out["joinfind"]["number"] == m, out["joinfind"]
+        joined = json.loads(machine.succeed(f"{alice}/repos/alice/infra/issues/{m}"))
+        assert "<!-- foreman:issue:alert:x -->" in joined["body"] and "<!-- foreman:issue:alert:y -->" in joined["body"], joined
+        jc = [c["body"] for c in json.loads(machine.succeed(f"{alice}/repos/alice/infra/issues/{m}/comments"))]
+        assert jc[-1] == "same cause" + fire, jc
+        assert out["nojoin"]["created"] and not out["nojoin"]["joined"] and out["nojoin"]["number"] not in (1, m), out["nojoin"]
 
     with subtest("clone, push, PR and comment with nothing but minted JWTs"):
         r = run("forge-e2e")
@@ -243,8 +265,14 @@ testers.runNixOSTest {
         n = steps["pr"]["output"]["number"]
         pr = json.loads(machine.succeed(f"{alice}/repos/alice/infra/pulls/{n}"))
         assert pr["user"]["login"] == "foreman" and pr["head"]["ref"] == "foreman/e2e", pr
-        commits = json.loads(machine.succeed(f"{alice}/repos/alice/infra/commits?sha=foreman/e2e&limit=1"))
-        assert commits[0]["commit"]["message"].strip() == "add hello", commits
+        prs = steps["prs"]["output"]
+        assert prs["numbers"] == [n] and prs["prs"][0]["files"] == ["hello.txt"], prs
+        assert steps["redo"]["output"]["restored"] == "false", steps["redo"]["output"]
+        assert steps["push2"]["output"]["files"] == ["again.txt"], steps["push2"]["output"]
+        assert steps["pr2"]["output"]["number"] == n and not steps["pr2"]["output"]["created"], steps["pr2"]["output"]
+        commits = json.loads(machine.succeed(f"{alice}/repos/alice/infra/commits?sha=foreman/e2e&limit=2"))
+        assert commits[0]["commit"]["message"].strip() == "redo", commits
+        assert commits[1]["sha"] == json.loads(machine.succeed(f"{alice}/repos/alice/infra/branches/main"))["commit"]["id"], commits
         comments = json.loads(machine.succeed(f"{alice}/repos/alice/infra/issues/{n}/comments"))
         assert comments[-1]["user"]["login"] == "foreman" and comments[-1]["body"] == "commented with a JWT", comments
 

@@ -7,10 +7,20 @@
 #   1. history: what foreman already knows about this alert (its issue, the
 #      earlier diagnosis, how often it fired this week). No LLM.
 #   2. flapping: fired 3+ times in 7 days -> just note it on the issue.
-#   3. triage: Haiku with the Grafana tools and that history decides whether
+#   3. related: the other open foreman issues on the same host.
+#   4. triage: Haiku with the Grafana tools and that history decides whether
 #      this needs a real look (`escalate`), is the same thing as last time
-#      (`repeat`), or is a monitoring artefact (`noise`).
-#   4. investigate: Sonnet, the repo and Grafana, only on `escalate`.
+#      (`repeat`), is a monitoring artefact (`noise`), or is one of the open
+#      issues on this host seen through another alert (`same_as`).
+#   5. investigate: Sonnet, the repo and Grafana, only on `escalate`. It can
+#      also conclude `same_as`.
+# `same_as` joins this alert to that issue (forge.issue alias_of): a comment
+# there, and every later fire/resolve of this alert lands on that issue too.
+# This is what stops one incident becoming one issue per unit: on
+# 2026-12-08 a romeo-2 reboot failed 10 units at once and, with every alert
+# triaged in parallel, produced 9 issues (#13-#21) and duplicate fix PRs
+# (#22/#23). Runs are therefore serialized per host (concurrency below), so
+# the second alert of a burst already sees the first one's issue.
 # Resolved only notes it on the issue: the symptom stopping isn't the cause
 # going away. Every issue written here gets an issue-followup, which closes it
 # once a fix is live and quiet (or it proves a non-issue). A closed issue is
@@ -28,8 +38,11 @@ triggers:
       auth: bearer
       filter: "has(input.payload.alerts) && input.payload.alerts.size() > 0"
   - manual: {}
-# Firing and resolved for the same alert run in order, never side by side.
-concurrency: {key: "input.payload.alerts[0].fingerprint", max: 1}
+# One run per host at a time (queued, in order): firing and resolved for the
+# same alert never run side by side, and a burst of alerts on one host is
+# triaged one after another so each sees the issues the earlier ones filed.
+# Alerts without a host label only serialize with themselves.
+concurrency: {key: "has(input.payload.alerts[0].labels.host) ? 'host:' + input.payload.alerts[0].labels.host : 'alert:' + input.payload.alerts[0].fingerprint", max: 1}
 
 steps:
   - id: history
@@ -53,9 +66,23 @@ steps:
       body: "Fired again at {{ input.payload.alerts[0].startsAt }}: {{ steps.history.output.occurrences + 1 }} times in 7 days. **Flapping**; not re-investigated until it settles. ({{ run.url }})"
       reopen_within: 30d
 
+  # The other open foreman issues on this host (alert and deploy issues
+  # alike), for triage/investigate to recognise an incident already filed.
+  - id: related
+    kind: forge.issue_list
+    needs: [history]
+    if: "steps.history.status == 'completed' && steps.history.output.occurrences < 3 && has(input.payload.alerts[0].labels.host)"
+    retry: {max_attempts: 3, backoff: 30s}
+    with:
+      repo: bcnelson/nix-config
+      contains: "{{ input.payload.alerts[0].labels.host }}"
+      within: 14d
+      exclude: "{% if steps.history.output.found %}{{ steps.history.output.number }}{% endif %}"
+      limit: 8
+
   - id: triage
     kind: agent.run
-    needs: [history]
+    needs: [history, related]
     if: "steps.history.status == 'completed' && steps.history.output.occurrences < 3"
     timeout: 10m
     retry: {max_attempts: 2, backoff: 1m}
@@ -80,6 +107,12 @@ steps:
           now matches it (same unit, same error, same cause).
         - `noise`: a monitoring artefact or something that fixes itself (a
           brief blip already recovering, a host that was just rebooting).
+        - `same_as`: one of the issues under "Open on this host" below is
+          already this alert's cause, seen through another alert: one
+          reboot, outage or broken component failing several units at once.
+          Check it (same time window, same error in the logs); a different
+          unit failing for a different reason is not the same. Put that
+          issue's number in `same_as`.
         - `escalate`: anything new, unclear, getting worse, or that the
           previous diagnosis does not cover. When in doubt, escalate.
 
@@ -94,21 +127,61 @@ steps:
         History: none, this alert has not fired in the last 90 days.
         {% endif %}
 
+        {% if steps.related.status == 'completed' and steps.related.output.issues %}
+        Open on this host (filed by foreman; newest first):
+        {% for i in steps.related.output.issues %}
+        - #{{ i.number }} {{ i.title }} (opened {{ i.created_at }}, updated {{ i.updated_at }})
+          {{ i.body | replace("\n", "\n  ") }}
+        {% endfor %}
+        {% else %}
+        Open on this host: no other foreman issues.
+        {% endif %}
+
         Alert:
         {{ input.payload.alerts[0] | tojson }}
       output_schema:
         type: object
         additionalProperties: false
-        required: [action, summary, reason]
+        required: [action, summary, reason, same_as]
         properties:
-          action: {type: string, enum: [escalate, repeat, noise]}
+          action: {type: string, enum: [escalate, repeat, noise, same_as]}
           summary: {type: string, description: "One line for the issue title"}
           reason: {type: string, description: "Why, with the query or log line that shows it"}
+          same_as: {type: integer, description: "With action same_as: the open issue's number; otherwise 0"}
+
+  # Triage said same_as an open issue on this host: join it instead of
+  # opening another. A number that wasn't in the list is ignored (the alert
+  # is investigated as if escalated), and forge.issue itself only joins an
+  # open foreman issue.
+  - id: joined
+    kind: forge.issue
+    needs: [triage]
+    if: >-
+      steps.triage.status == 'completed' && steps.triage.output.output.action == 'same_as'
+      && steps.related.status == 'completed'
+      && steps.related.output.numbers.exists(n, string(n) == string(steps.triage.output.output.same_as))
+    with:
+      repo: bcnelson/nix-config
+      key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+      alias_of: "{{ steps.triage.output.output.same_as }}"
+      reopen_within: 30d
+      title: "[alert] {% if input.payload.alerts[0].labels.host %}{{ input.payload.alerts[0].labels.host }}: {% endif %}{{ input.payload.alerts[0].labels.alertname }} - {{ steps.triage.output.output.summary | truncate(80) }}"
+      body: |
+        **Also firing: {{ input.payload.alerts[0].labels.alertname }}**{% if input.payload.alerts[0].labels.name %} (`{{ input.payload.alerts[0].labels.name }}`){% endif %} since {{ input.payload.alerts[0].startsAt }} · triage: **same cause as this issue**
+
+        > {{ input.payload.alerts[0].annotations.summary | default("") }}
+
+        {{ steps.triage.output.output.reason }}
+
+        <sub>Triaged by foreman ({{ run.url }}), Haiku only; added here instead of a new issue. Later fires and resolves of this alert land here too. Labels: `{{ input.payload.alerts[0].labels | tojson }}`</sub>
 
   - id: checkout
     kind: git.checkout
-    needs: [triage]
-    if: "steps.triage.status == 'completed' && steps.triage.output.output.action == 'escalate'"
+    needs: [triage, joined]
+    if: >-
+      steps.triage.status == 'completed'
+      && (steps.triage.output.output.action == 'escalate'
+          || (steps.triage.output.output.action == 'same_as' && steps.joined.status != 'completed'))
     with:
       repo: bcnelson/nix-config
       ref: main
@@ -162,12 +235,27 @@ steps:
         {% endfor %}
         {% endif %}
 
+        If one of the open issues on this host below already has this
+        alert's root cause (the same incident or broken component, seen
+        through another alert), set `same_as` to its number: your report is
+        then added to that issue instead of opening a new one. Otherwise 0.
+
+        {% if steps.related.status == 'completed' and steps.related.output.issues %}
+        Open on this host (filed by foreman; newest first):
+        {% for i in steps.related.output.issues %}
+        - #{{ i.number }} {{ i.title }} (opened {{ i.created_at }}, updated {{ i.updated_at }})
+          {{ i.body | replace("\n", "\n  ") }}
+        {% endfor %}
+        {% else %}
+        Open on this host: no other foreman issues.
+        {% endif %}
+
         Alert:
         {{ input.payload.alerts[0] | tojson }}
       output_schema:
         type: object
         additionalProperties: false
-        required: [summary, real, root_cause, evidence, fix, urgency, recurring, repo_fixable]
+        required: [summary, real, root_cause, evidence, fix, urgency, recurring, repo_fixable, same_as]
         properties:
           summary: {type: string, description: "One line for the issue title"}
           real: {type: boolean, description: "false if this is a monitoring artefact"}
@@ -177,6 +265,7 @@ steps:
           urgency: {type: string, enum: [now, today, whenever]}
           recurring: {type: boolean, description: "true if this is the same cause as an earlier occurrence"}
           repo_fixable: {type: boolean, description: "true if a concrete change to this repo would fix the root cause or stop it recurring (not just a command for the human, and not a secret)"}
+          same_as: {type: integer, description: "Number of an open issue listed above that already has this root cause; otherwise 0"}
 
   - id: report
     kind: forge.issue
@@ -186,9 +275,12 @@ steps:
       repo: bcnelson/nix-config
       key: "alert:{{ input.payload.alerts[0].fingerprint }}"
       reopen_within: 30d
+      # Joins that issue when the investigation found it is the same cause
+      # (forge.issue ignores 0 and anything but an open foreman issue).
+      alias_of: "{{ steps.investigate.output.output.same_as }}"
       title: "[alert] {% if input.payload.alerts[0].labels.host %}{{ input.payload.alerts[0].labels.host }}: {% endif %}{{ input.payload.alerts[0].labels.alertname }} - {{ steps.investigate.output.output.summary | truncate(80) }}"
       body: |
-        **{{ input.payload.alerts[0].labels.alertname }}** firing since {{ input.payload.alerts[0].startsAt }}{% if not steps.investigate.output.output.real %} (**likely a monitoring artefact**){% endif %}{% if steps.investigate.output.output.recurring %} · **recurring**{% endif %} · urgency: **{{ steps.investigate.output.output.urgency }}**
+        {% if steps.investigate.output.output.same_as %}**Same root cause as #{{ steps.investigate.output.output.same_as }}:** {% endif %}**{{ input.payload.alerts[0].labels.alertname }}**{% if steps.investigate.output.output.same_as and input.payload.alerts[0].labels.name %} (`{{ input.payload.alerts[0].labels.name }}`){% endif %} firing since {{ input.payload.alerts[0].startsAt }}{% if not steps.investigate.output.output.real %} (**likely a monitoring artefact**){% endif %}{% if steps.investigate.output.output.recurring %} · **recurring**{% endif %} · urgency: **{{ steps.investigate.output.output.urgency }}**
 
         > {{ input.payload.alerts[0].annotations.summary | default("") }}
 
@@ -207,7 +299,7 @@ steps:
   - id: noted
     kind: forge.issue
     needs: [triage]
-    if: "steps.triage.status == 'completed' && steps.triage.output.output.action != 'escalate'"
+    if: "steps.triage.status == 'completed' && steps.triage.output.output.action in ['repeat', 'noise']"
     with:
       repo: bcnelson/nix-config
       key: "alert:{{ input.payload.alerts[0].fingerprint }}"
@@ -223,11 +315,12 @@ steps:
         <sub>Triaged by foreman ({{ run.url }}), Haiku only; not investigated further. Labels: `{{ input.payload.alerts[0].labels | tojson }}`</sub>
 
   # A real problem with a repo fix: write it as a PR (issue-fix, then
-  # pr-watch waits for the owner's review in Forgejo).
+  # pr-watch waits for the owner's review in Forgejo). Not when it joined an
+  # existing issue: that issue's own fix covers it.
   - id: fix
     kind: workflow.spawn
     needs: [report]
-    if: "steps.report.status == 'completed' && steps.investigate.output.output.real && steps.investigate.output.output.repo_fixable"
+    if: "steps.report.status == 'completed' && !steps.report.output.joined && steps.investigate.output.output.real && steps.investigate.output.output.repo_fixable"
     with:
       workflow: issue-fix
       wait: false
@@ -248,16 +341,18 @@ steps:
           {% endfor %}
 
   # Whatever was written to the issue, make sure something follows it up
-  # (a no-op while one is already following this alert).
+  # (a no-op while one is already following that issue, which is the usual
+  # case for a joined alert).
   - id: follow
     kind: workflow.spawn
-    needs: [report, noted, flapping]
-    if: "steps.report.status == 'completed' || steps.noted.status == 'completed' || steps.flapping.status == 'completed'"
+    needs: [report, noted, flapping, joined]
+    if: "steps.report.status == 'completed' || steps.noted.status == 'completed' || steps.flapping.status == 'completed' || steps.joined.status == 'completed'"
     with:
       workflow: issue-followup
       wait: false
       input:
         key: "alert:{{ input.payload.alerts[0].fingerprint }}"
+        number: "{% if steps.report.status == 'completed' %}{{ steps.report.output.number }}{% elif steps.noted.status == 'completed' %}{{ steps.noted.output.number }}{% elif steps.joined.status == 'completed' %}{{ steps.joined.output.number }}{% elif steps.flapping.status == 'completed' %}{{ steps.flapping.output.number }}{% endif %}"
 
   # Resolved is a note, not a close: issue-followup decides that.
   - id: resolved_find
@@ -276,4 +371,4 @@ steps:
     with:
       repo: bcnelson/nix-config
       issue: "{{ steps.resolved_find.output.number }}"
-      body: "Alert resolved at {{ input.payload.alerts[0].endsAt }} (Alertmanager). Foreman's follow-up decides when this can close. ({{ run.url }})"
+      body: "Alert {{ input.payload.alerts[0].labels.alertname }}{% if input.payload.alerts[0].labels.name %} (`{{ input.payload.alerts[0].labels.name }}`){% endif %} resolved at {{ input.payload.alerts[0].endsAt }} (Alertmanager). Foreman's follow-up decides when this can close. ({{ run.url }})"

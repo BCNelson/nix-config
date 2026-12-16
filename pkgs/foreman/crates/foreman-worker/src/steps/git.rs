@@ -2,13 +2,16 @@
 //! so they work the same on the host and in containers. Credentials go in
 //! through GIT_CONFIG_* env vars (never argv, never .git/config).
 //!
-//! git.checkout {repo: owner/name | URL, ref: main, branch?, dir: repo, connection?, depth?}
+//! git.checkout {repo: owner/name | URL, ref: main, branch?, fresh?, dir: repo, connection?, depth?}
 //!   -> {path, sha, branch, restored}
 //!   With `branch`: an existing local branch (a retry on the same worker)
 //!   wins, then the remote branch (work pushed by an earlier attempt), else
-//!   a new branch from `ref`.
-//! git.commit_push {dir: repo, message, branch?, base: main, paths?, connection?, author_name?, author_email?}
+//!   a new branch from `ref`. `fresh: true` skips the remote branch: a
+//!   reused branch name that each run rebuilds from `ref` (push it with
+//!   `force`).
+//! git.commit_push {dir: repo, message, branch?, base: main, paths?, force?, connection?, author_name?, author_email?}
 //!   -> {sha, changed, files, branch}
+//!   `force: true` replaces the remote branch (for a `fresh` checkout).
 
 use std::collections::BTreeMap;
 
@@ -89,6 +92,7 @@ pub async fn checkout(ctx: &StepCtx, input: Value) -> StepResult {
     vars.insert("FM_BRANCH".into(), input.get("branch").and_then(Value::as_str).unwrap_or_default().into());
     vars.insert("FM_DIR".into(), input.get("dir").and_then(Value::as_str).unwrap_or("repo").into());
     vars.insert("FM_DEPTH".into(), input.get("depth").and_then(Value::as_u64).map(|d| d.to_string()).unwrap_or_default());
+    vars.insert("FM_FRESH".into(), input.get("fresh").and_then(Value::as_bool).unwrap_or(false).to_string());
     let body = r#"
 if [ ! -d "$FM_DIR/.git" ]; then
   if [ -n "$FM_DEPTH" ]; then git clone -q --depth "$FM_DEPTH" --no-single-branch "$FM_URL" "$FM_DIR"; else git clone -q "$FM_URL" "$FM_DIR"; fi
@@ -99,7 +103,7 @@ restored=false
 if [ -n "$FM_BRANCH" ]; then
   if git rev-parse -q --verify "refs/heads/$FM_BRANCH" >/dev/null; then
     git checkout -q "$FM_BRANCH"; restored=local
-  elif git fetch -q origin "+refs/heads/$FM_BRANCH:refs/remotes/origin/$FM_BRANCH" 2>/dev/null; then
+  elif [ "$FM_FRESH" != true ] && git fetch -q origin "+refs/heads/$FM_BRANCH:refs/remotes/origin/$FM_BRANCH" 2>/dev/null; then
     git checkout -q -B "$FM_BRANCH" "origin/$FM_BRANCH"; restored=remote
   else
     git checkout -q -B "$FM_BRANCH" "origin/$FM_REF"
@@ -122,6 +126,7 @@ pub async fn commit_push(ctx: &StepCtx, input: Value) -> StepResult {
     vars.insert("FM_MSG".into(), message.into());
     vars.insert("FM_BRANCH".into(), input.get("branch").and_then(Value::as_str).unwrap_or_default().into());
     vars.insert("FM_BASE".into(), input.get("base").and_then(Value::as_str).unwrap_or("main").into());
+    vars.insert("FM_FORCE".into(), if input.get("force").and_then(Value::as_bool).unwrap_or(false) { "--force".into() } else { String::new() });
     vars.insert("GIT_AUTHOR_NAME".into(), input.get("author_name").and_then(Value::as_str).unwrap_or("foreman").into());
     vars.insert("GIT_AUTHOR_EMAIL".into(), input.get("author_email").and_then(Value::as_str).unwrap_or("foreman@localhost").into());
     vars.insert("GIT_COMMITTER_NAME".into(), vars["GIT_AUTHOR_NAME"].clone());
@@ -139,7 +144,7 @@ cd "$FM_DIR"
 {add}
 changed=false
 if ! git diff --cached --quiet; then git commit -q -m "$FM_MSG"; changed=true; fi
-git push -q origin "HEAD:refs/heads/$FM_BRANCH"
+git push -q $FM_FORCE origin "HEAD:refs/heads/$FM_BRANCH"
 echo "sha=$(git rev-parse HEAD)"
 echo "changed=$changed"
 echo "branch=$FM_BRANCH"

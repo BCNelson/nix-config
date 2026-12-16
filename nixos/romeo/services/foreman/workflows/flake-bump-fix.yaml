@@ -17,12 +17,17 @@ concurrency: {key: "'nix-config'", max: 1}
 singleton: {key: "'flake-bump-fix'", on_conflict: signal}
 
 steps:
+  # One branch for every run, rebuilt from main each time (`fresh`) and
+  # force-pushed: forge.open_pr then updates the open flake-fix PR instead of
+  # opening another. A dated branch per run left a PR per failed day open
+  # side by side (#11, #32, #36), the older ones stale and unmergeable.
   - id: checkout
     kind: git.checkout
     with:
       repo: bcnelson/nix-config
       ref: main
-      branch: "foreman/flake-fix-{{ run.date }}"
+      branch: foreman/flake-fix
+      fresh: true
       depth: 1
 
   - id: reproduce
@@ -140,6 +145,8 @@ steps:
     if: "steps.verify.status == 'completed' && !(has(input.dry_run) && input.dry_run == true)"
     with:
       message: "fix(flake): {{ steps.fix.output.output.root_cause | truncate(60) }}"
+      # Replaces the previous run's attempt on the shared branch.
+      force: true
 
   - id: pr
     kind: forge.open_pr
@@ -151,6 +158,7 @@ steps:
       title: "fix(flake): {{ steps.fix.output.output.root_cause | truncate(60) }}"
       body: |
         Automated fix for the failed daily flake bump ({{ input.run_url | default("manual run") }}).
+        Each failed bump rewrites this branch from main and updates this PR, so it always holds the latest attempt.
 
         **Root cause:** {{ steps.fix.output.output.root_cause }}
         **Kind:** {{ steps.fix.output.output.fix_kind }} · **confidence:** {{ steps.fix.output.output.confidence }}

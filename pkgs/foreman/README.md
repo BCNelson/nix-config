@@ -64,7 +64,8 @@ Step kinds: engine-local `noop`, `transform`, `wait.sleep`, `wait.approval`,
 `wait.event`, `event.emit`, `workflow.spawn`, `kv.get`, `kv.set`; worker
 `shell.run`, `http.request`, `notify.ntfy`, `llm.complete`, `llm.extract`,
 `llm.classify`, `agent.run`, `git.checkout`, `git.commit_push`,
-`forge.open_pr`, `forge.merge_pr`, `forge.comment`, `nixcfg.wait`; and
+`forge.open_pr`, `forge.merge_pr`, `forge.comment`, `forge.issue`,
+`forge.issue_find`, `forge.issue_list`, `forge.pr_list`, `nixcfg.wait`; and
 `sdk:<worker>/<fn>` from SDK workers. Each kind's arguments are documented
 at the top of its source file (`crates/foreman-worker/src/steps/*.rs`,
 `crates/foreman-engine/src/advance.rs`).
