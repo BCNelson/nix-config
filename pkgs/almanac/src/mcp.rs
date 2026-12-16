@@ -13,7 +13,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ServerCapabilities, ServerConfig};
+use rmcp::model::{CallToolResult, Icon, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -471,7 +471,18 @@ impl AlmanacMcp {
 #[tool_handler]
 impl ServerHandler for AlmanacMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+        // Without icons a hosted client (claude.ai) guesses one from the
+        // domain, and for almanac's host that lands on nel.family's. The
+        // icon URLs are on the public host and open to everyone at nginx
+        // (modules/nixos/almanac.nix), unlike the rest of the web UI.
+        let mut info = Implementation::from_build_env().with_title("almanac");
+        if let Some(h) = &self.app.public_host {
+            info = info.with_website_url(format!("https://{h}/")).with_icons(vec![
+                Icon::new(format!("https://{h}/favicon.svg")).with_mime_type("image/svg+xml").with_sizes(vec!["any".into()]),
+                Icon::new(format!("https://{h}/apple-touch-icon.png")).with_mime_type("image/png").with_sizes(vec!["180x180".into()]),
+            ]);
+        }
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(info).with_instructions(
             "almanac is the user's personal knowledge graph: people, places, appliances, computers, vehicles, trips, accounts, \
              notes, documents (manuals, contracts: search_documents, read_document), and events such as maintenance. Look things up directly with search, resolve, get, find, neighbors and \
              events. For questions that need several steps, use ask (the librarian) or run_code (TypeScript against the SDK). \

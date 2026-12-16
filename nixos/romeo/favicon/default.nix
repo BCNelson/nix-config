@@ -95,13 +95,24 @@ in {
   };
 
   config.services.nginx.virtualHosts = {
+    # The apex is what favicon services fall back to for any nel.family name
+    # they can't fetch, so it carries the generic page and icon. Its
+    # .well-known redirects (GoToSocial's handles) live in
+    # services/gotosocial.nix and are untouched.
+    "nel.family" = {
+      root = icons;
+      locations."/".tryFiles = "$uri $uri/ =404";
+      extraConfig = ''
+        error_page 404 /index.html;
+      '';
+    };
     "h.b.nel.family" = {
       default = true;
       forceSSL = true;
       enableACME = true;
       acmeRoot = null;
       root = icons;
-      locations."/".tryFiles = "$uri =404";
+      locations."/".tryFiles = "$uri $uri/ =404";
       extraConfig = ''
         error_page 404 /index.html;
       '';

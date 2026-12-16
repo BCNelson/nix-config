@@ -138,6 +138,9 @@ in {
 
     # Apex vhost: redirect the .well-known endpoints to the real host so that
     # @user@nel.family handles resolve. Required because account-domain != host.
+    # "/" itself is the generic nel.family page (../favicon): it used to
+    # redirect here, so favicon services took GoToSocial's sloth as the icon
+    # for all of nel.family, and any subdomain they couldn't reach showed it.
     "${accountDomain}" = {
       forceSSL = true;
       enableACME = true;
@@ -151,9 +154,6 @@ in {
         '';
         "/.well-known/nodeinfo".extraConfig = ''
           rewrite ^.*$ https://${host}/.well-known/nodeinfo permanent;
-        '';
-        "/".extraConfig = ''
-          return 302 https://${host};
         '';
       };
     };

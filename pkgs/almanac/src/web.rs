@@ -119,10 +119,9 @@ async fn index() -> impl IntoResponse {
 }
 
 async fn favicon() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/svg+xml")],
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#2f6f5e"/><path d="M9 8h10a4 4 0 0 1 4 4v12H13a4 4 0 0 1-4-4z" fill="#f4efe4"/><path d="M13 13h6M13 17h6" stroke="#2f6f5e" stroke-width="2"/></svg>"##,
-    )
+    // One file, also rasterised to favicon.ico/apple-touch-icon.png by the
+    // NixOS module for clients that won't take an SVG.
+    ([(header::CONTENT_TYPE, "image/svg+xml")], include_str!("../web/favicon.svg"))
 }
 
 async fn me(axum::Extension(who): axum::Extension<Who>, State(st): State<WebState>) -> ApiResult {

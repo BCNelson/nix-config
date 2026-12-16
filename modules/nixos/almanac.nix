@@ -28,6 +28,21 @@
     allow 192.168.0.0/16;
     deny all;
   '';
+  # almanac's icon (pkgs/almanac/web/favicon.svg, also served by the app) as
+  # the formats an SVG-shy client or favicon service wants.
+  icons =
+    pkgs.runCommand "almanac-icons" {
+      nativeBuildInputs = [pkgs.resvg pkgs.imagemagick];
+    } ''
+      mkdir -p $out
+      svg=${../../pkgs/almanac/web/favicon.svg}
+      cp $svg $out/favicon.svg
+      for s in 16 32 48 180; do
+        resvg -w $s -h $s $svg $s.png
+      done
+      magick 16.png 32.png 48.png $out/favicon.ico
+      cp 180.png $out/apple-touch-icon.png
+    '';
   # Who may reach /mcp: LAN and tailnet, plus the hosted clients' ranges.
   remoteClients =
     lib.concatMapStrings (c: "allow ${c};\n") (lib.optionals cfg.oauth.enable cfg.oauth.allowFrom)
@@ -294,6 +309,23 @@ in {
                   client_max_body_size 110m;
                 '';
               };
+              # The icon, open to everyone: hosted MCP clients take it from
+              # serverInfo.icons (src/mcp.rs) or from a favicon service, and
+              # neither can reach a LAN-only path, so they fell back to the
+              # nel.family apex's icon. Served from the store, not the app,
+              # so the forward auth on "/" never sees these.
+              "= /favicon.ico".extraConfig = ''
+                allow all;
+                alias ${icons}/favicon.ico;
+              '';
+              "= /favicon.svg".extraConfig = ''
+                allow all;
+                alias ${icons}/favicon.svg;
+              '';
+              "= /apple-touch-icon.png".extraConfig = ''
+                allow all;
+                alias ${icons}/apple-touch-icon.png;
+              '';
               # MCP: a bearer token (static, or OAuth), never forward auth
               # (agents cannot do a browser login). Streams SSE.
               "/mcp" = {
