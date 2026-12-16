@@ -17,6 +17,21 @@
   db = "almanac";
   stateDir = "/var/lib/almanac";
   psql = "${config.services.postgresql.package}/bin/psql";
+  upstream = "http://127.0.0.1:${toString cfg.port}";
+  forwardedUser =
+    if cfg.forwardAuthUser == null
+    then "\"\""
+    else cfg.forwardAuthUser;
+  localOnly = ''
+    allow 100.64.0.0/10;
+    allow fd7a:115c:a1e0::/48;
+    allow 192.168.0.0/16;
+    deny all;
+  '';
+  # Who may reach /mcp: LAN and tailnet, plus the hosted clients' ranges.
+  remoteClients =
+    lib.concatMapStrings (c: "allow ${c};\n") (lib.optionals cfg.oauth.enable cfg.oauth.allowFrom)
+    + localOnly;
 
   fsStores = lib.filterAttrs (_: st: st.kind == "fs") cfg.stores;
   paperlessStores = lib.filterAttrs (_: st: st.kind == "paperless") cfg.stores;
@@ -77,6 +92,35 @@ in {
       type = types.nullOr types.path;
       default = null;
       description = "Bearer token MCP clients must present. Null leaves the endpoint open (testing only).";
+    };
+
+    oauth = {
+      enable = mkEnableOption ''
+        OAuth on /mcp for hosted MCP clients (claude.ai, Claude Duet), which
+        connect from their vendor's cloud and cannot hold the static token.
+        almanac acts as the authorization server (src/oauth.rs); sign-in is
+        the forward auth on /oauth/authorize, which the host must gate the same
+        way as "/" and also open to the internet (the user's browser can be
+        anywhere). The static token keeps working'';
+
+      allowFrom = mkOption {
+        type = types.listOf types.str;
+        # Anthropic's outbound ranges for MCP connector traffic, tool calls
+        # and OAuth discovery alike:
+        # https://platform.claude.com/docs/en/api/ip-addresses
+        default = ["160.79.104.0/21" "153.61.208.0/20"];
+        description = ''
+          Sources, besides LAN and tailnet, allowed to reach /mcp, the token
+          and registration endpoints and the OAuth metadata. Defence in depth:
+          the tokens are what actually authorise a call.
+        '';
+      };
+
+      redirectUris = mkOption {
+        type = types.listOf types.str;
+        default = ["https://claude.ai/api/mcp/auth_callback" "https://claude.com/api/mcp/auth_callback" "loopback"];
+        description = "Redirect URIs clients may register; `loopback` allows localhost on any port (Claude Code).";
+      };
     };
 
     catalogFiles = mkOption {
@@ -195,7 +239,14 @@ in {
         assertion = st.url != null && st.tokenFile != null;
         message = "services.bcnelson.almanac.stores.${name}: a paperless store needs `url` and `tokenFile`.";
       })
-      paperlessStores;
+      paperlessStores
+      ++ [
+        {
+          # The issuer is the public origin, and sign-in is the forward auth.
+          assertion = cfg.oauth.enable -> (cfg.host != null && cfg.forwardAuthUser != null);
+          message = "services.bcnelson.almanac.oauth needs `host` and `forwardAuthUser`.";
+        }
+      ];
 
     users = {
       users.${db} = {
@@ -226,40 +277,65 @@ in {
           forceSSL = true;
           enableACME = true;
           acmeRoot = null;
-          extraConfig = ''
-            allow 100.64.0.0/10;
-            allow fd7a:115c:a1e0::/48;
-            allow 192.168.0.0/16;
-            deny all;
-          '';
-          # The web UI and /api (forward auth on the host, if configured).
-          locations."/" = {
-            proxyPass = "http://127.0.0.1:${toString cfg.port}";
-            # ask/remember run a model, so allow long reads.
-            extraConfig = ''
-              proxy_set_header X-Authentik-Username ${
-                if cfg.forwardAuthUser == null
-                then "\"\""
-                else cfg.forwardAuthUser
+          # Everything is LAN + tailnet unless a location says otherwise
+          # (nginx: a location's own allow/deny replaces these).
+          extraConfig = localOnly;
+          locations =
+            {
+              # The web UI and /api (forward auth on the host, if configured).
+              "/" = {
+                proxyPass = upstream;
+                # ask/remember run a model, so allow long reads.
+                extraConfig = ''
+                  proxy_set_header X-Authentik-Username ${forwardedUser};
+                  proxy_buffering off;
+                  proxy_read_timeout 900s;
+                  # Document uploads (the server caps them at 100 MB).
+                  client_max_body_size 110m;
+                '';
               };
-              proxy_buffering off;
-              proxy_read_timeout 900s;
-              # Document uploads (the server caps them at 100 MB).
-              client_max_body_size 110m;
-            '';
-          };
-          # MCP for agents: bearer token only, never forward auth (agents
-          # cannot do a browser login). Streams SSE.
-          locations."/mcp" = {
-            proxyPass = "http://127.0.0.1:${toString cfg.port}";
-            extraConfig = ''
-              proxy_set_header X-Authentik-Username "";
-              proxy_buffering off;
-              proxy_read_timeout 900s;
-              # upload_document carries the file base64-encoded.
-              client_max_body_size 140m;
-            '';
-          };
+              # MCP: a bearer token (static, or OAuth), never forward auth
+              # (agents cannot do a browser login). Streams SSE.
+              "/mcp" = {
+                proxyPass = upstream;
+                extraConfig = ''
+                  ${remoteClients}
+                  proxy_set_header X-Authentik-Username "";
+                  proxy_buffering off;
+                  proxy_read_timeout 900s;
+                  # upload_document carries the file base64-encoded.
+                  client_max_body_size 140m;
+                '';
+              };
+            }
+            // lib.optionalAttrs cfg.oauth.enable {
+              # Discovery, registration and token exchange: called by the
+              # client's servers, never with a user's session.
+              "/.well-known/" = {
+                proxyPass = upstream;
+                extraConfig = ''
+                  ${remoteClients}
+                  proxy_set_header X-Authentik-Username "";
+                '';
+              };
+              "~ ^/oauth/(token|register)$" = {
+                proxyPass = upstream;
+                extraConfig = ''
+                  ${remoteClients}
+                  proxy_set_header X-Authentik-Username "";
+                '';
+              };
+              # The sign-in and consent page: reached by the user's browser
+              # from anywhere, so open; the host gates it with forward auth
+              # (almanac refuses it without X-Authentik-Username).
+              "= /oauth/authorize" = {
+                proxyPass = upstream;
+                extraConfig = ''
+                  allow all;
+                  proxy_set_header X-Authentik-Username ${forwardedUser};
+                '';
+              };
+            };
         };
       };
 
@@ -315,6 +391,10 @@ in {
               RUST_LOG = "info,sqlx=warn";
             }
             // lib.optionalAttrs (cfg.host != null) {ALMANAC_PUBLIC_HOST = cfg.host;}
+            // lib.optionalAttrs cfg.oauth.enable {
+              ALMANAC_OAUTH_ISSUER = "https://${cfg.host}";
+              ALMANAC_OAUTH_REDIRECTS = lib.concatStringsSep "," cfg.oauth.redirectUris;
+            }
             // lib.optionalAttrs (cfg.catalogFiles != []) {ALMANAC_CATALOG = lib.concatMapStringsSep ":" toString cfg.catalogFiles;}
             // lib.optionalAttrs (cfg.tokenFile != null) {ALMANAC_TOKEN_FILE = "%d/token";}
             // lib.optionalAttrs (cfg.llm.url != null) {ALMANAC_LLM_URL = cfg.llm.url;}

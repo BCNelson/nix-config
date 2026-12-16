@@ -17,6 +17,7 @@ mod embed;
 mod graph;
 mod librarian;
 mod mcp;
+mod oauth;
 mod sandbox;
 mod search;
 mod stores;
@@ -56,6 +57,15 @@ struct ServeArgs {
     /// Public host name (accepted in the Host header).
     #[arg(long, env = "ALMANAC_PUBLIC_HOST")]
     public_host: Option<String>,
+    /// Turn on OAuth for remote MCP clients (claude.ai, Claude Duet) with this
+    /// issuer, the public origin, e.g. https://almanac.example. /oauth/authorize
+    /// must then be behind forward auth (X-Authentik-Username).
+    #[arg(long, env = "ALMANAC_OAUTH_ISSUER")]
+    oauth_issuer: Option<String>,
+    /// Redirect URIs OAuth clients may register, comma-separated; `loopback`
+    /// allows http://localhost and 127.0.0.1 on any port (Claude Code).
+    #[arg(long, env = "ALMANAC_OAUTH_REDIRECTS", value_delimiter = ',', default_value = "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,loopback")]
+    oauth_redirects: Vec<String>,
     /// Extra catalog JSON files, colon-separated, merged over the bundled one.
     #[arg(long, env = "ALMANAC_CATALOG", value_delimiter = ':')]
     catalog: Vec<PathBuf>,
@@ -259,6 +269,12 @@ async fn serve(db: &str, a: ServeArgs) -> Result<()> {
         });
     }
 
+    let oauth = a.oauth_issuer.as_deref().map(|i| oauth::OAuth::new(i, &a.oauth_redirects));
+    if let Some(o) = &oauth {
+        tracing::info!("oauth enabled, issuer {}", o.issuer);
+        tokio::spawn(oauth::janitor(pool.clone()));
+    }
+
     let ready_pool = pool.clone();
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -275,7 +291,11 @@ async fn serve(db: &str, a: ServeArgs) -> Result<()> {
             }),
         )
         .merge(web::router(&app, token.clone()))
-        .merge(mcp::router(&app, mcp::Auth { token }));
+        .merge(mcp::router(&app, mcp::Auth { token, oauth: oauth.clone(), pool: pool.clone() }));
+    let router = match &oauth {
+        Some(o) => router.merge(oauth::router(pool.clone(), o.clone())),
+        None => router,
+    };
     let listener = tokio::net::TcpListener::bind(&a.listen).await.with_context(|| format!("binding {}", a.listen))?;
     tracing::info!("almanac listening on {}", a.listen);
     axum::serve(listener, router)

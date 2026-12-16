@@ -110,6 +110,7 @@ details summary { cursor: pointer; color: var(--muted); }
       <a href="#/activity" data-r="activity">Activity</a>
       <a href="#/runs" data-r="runs">Runs</a>
       <a href="#/catalog" data-r="catalog">Catalog</a>
+      <a href="#/connections" data-r="connections">Connections</a>
     </nav>
   </div>
 </header>
@@ -750,6 +751,21 @@ async function viewCatalog() {
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr))">${Object.entries(cat.traits).map(([n, t]) => `<div class="panel"><b>${esc(n)}</b><p class="muted small">${esc(t.description || "")}</p><table class="small">${Object.entries(t.fields || {}).map(([f, s]) => fieldRow(f, s, "")).join("")}</table></div>`).join("")}</div>`;
 }
 
+async function viewConnections() {
+  loading();
+  const r = await api("/api/connections");
+  const mcp = `${location.origin}/mcp`;
+  app.innerHTML = `<h1>Connections</h1>
+    <p class="muted">Hosted agents (claude.ai, Claude Duet) connect over OAuth: add <span class="mono">${esc(mcp)}</span> as a custom connector, then sign in with authentik and allow it. Each sign-in is one connection; revoking it makes that app sign in again. Our own agents use the static token and are not listed.</p>
+    <div class="panel list">${r.connections.map((c) => `<div class="spread"><span><b>${esc(c.client)}</b> <span class="muted small">as ${esc(c.user)} · since ${when(c.since)}${c.last_used ? ` · last used ${when(c.last_used)}` : ""}</span></span>
+      ${c.active ? `<button data-revoke="${esc(c.id)}">Revoke</button>` : `<span class="chip">ended</span>`}</div>`).join("") || `<div class="empty">No connections yet.</div>`}</div>`;
+  app.querySelectorAll("[data-revoke]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Revoke this connection? The app will have to sign in again.")) return;
+    await api(`/api/connections/${b.dataset.revoke}/revoke`, {});
+    viewConnections();
+  });
+}
+
 // ---------- router ----------
 async function route() {
   const h = location.hash.replace(/^#\/?/, "");
@@ -770,6 +786,7 @@ async function route() {
       case "activity": return await viewActivity();
       case "runs": return await viewRuns();
       case "catalog": return await viewCatalog();
+      case "connections": return await viewConnections();
       default: app.innerHTML = `<p>Not found.</p>`;
     }
   } catch (e) {

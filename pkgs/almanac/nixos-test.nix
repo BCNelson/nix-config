@@ -12,7 +12,9 @@
 # librarian loop, documents in both stores (upload, attach, extraction,
 # capability warnings, reading, search), schema features (identity keys,
 # dated links, edge props, views, composed sensor kinds, catalog migrations),
-# the web UI and its API auth, the readiness check and the
+# the web UI and its API auth, OAuth for hosted MCP clients (discovery,
+# registration, consent, PKCE, refresh rotation, revocation), the readiness
+# check and the
 # backup.
 #
 # Run with: nix build .#almanac-test -L   (needs KVM)
@@ -57,6 +59,10 @@ testers.runNixOSTest {
       defaultStore = "files";
     };
 
+    # OAuth for hosted MCP clients; no vhost here, so set the issuer directly
+    # (on romeo `oauth.enable` derives it from `host`).
+    systemd.services.almanac.environment.ALMANAC_OAUTH_ISSUER = "https://almanac.test";
+
     systemd.services.mock = {
       wantedBy = ["multi-user.target"];
       before = ["almanac.service"];
@@ -68,7 +74,11 @@ testers.runNixOSTest {
   };
 
   testScript = ''
+    import base64
+    import hashlib
     import json
+    import re
+    from urllib.parse import parse_qs, urlparse
 
     def mcp(tool, args, token="vm-token"):
         out = machine.succeed(f"python3 /etc/mcp.py http://127.0.0.1:8099/mcp {tool} '{json.dumps(args)}' {token}")
@@ -187,6 +197,77 @@ testers.runNixOSTest {
         ]})
         assert r["committed"] and not r["warnings"], r
         machine.succeed("test \"$(sudo -u postgres psql -tAd almanac -c \"SELECT count(*) FROM catalog_migrations WHERE name = '0001-computer-cpu-fields'\")\" = 1")
+
+    def consent_id(page: str) -> str:
+        m = re.search(r'name="consent" value="([^"]+)"', page)
+        assert m, page
+        return m.group(1)
+
+    with subtest("oauth for hosted clients"):
+        base = "http://127.0.0.1:8099"
+        hdrs = machine.succeed(f"curl -s -D - -o /dev/null -X POST {base}/mcp -H 'content-type: application/json' -d '{{}}'")
+        assert 'resource_metadata="https://almanac.test/.well-known/oauth-protected-resource/mcp"' in hdrs, hdrs
+        prm = json.loads(machine.succeed(f"curl -fsS {base}/.well-known/oauth-protected-resource/mcp"))
+        assert prm["resource"] == "https://almanac.test/mcp" and prm["authorization_servers"] == ["https://almanac.test"], prm
+        asm = json.loads(machine.succeed(f"curl -fsS {base}/.well-known/oauth-authorization-server"))
+        assert asm["registration_endpoint"] == "https://almanac.test/oauth/register" and asm["code_challenge_methods_supported"] == ["S256"], asm
+
+        code = machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' -d '{{\"redirect_uris\":[\"https://evil.example/cb\"]}}' {base}/oauth/register")
+        assert code == "400", code
+        reg = json.loads(machine.succeed(f"curl -fsS -d '{{\"redirect_uris\":[\"https://claude.ai/api/mcp/auth_callback\"],\"client_name\":\"Claude\"}}' {base}/oauth/register"))
+        cid = reg["client_id"]
+
+        verifier = "v" * 64
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        q = (f"response_type=code&client_id={cid}&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback"
+             f"&state=xyz&code_challenge={challenge}&code_challenge_method=S256&resource=https%3A%2F%2Falmanac.test%2Fmcp")
+        code = machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' '{base}/oauth/authorize?{q}'")
+        assert code == "401", "authorize must need forward auth: " + code
+        page = machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' '{base}/oauth/authorize?{q}'")
+        assert "<b>Claude</b>" in page and "<b>alice</b>" in page, page
+        consent = consent_id(page)
+        # Someone else's session cannot answer alice's consent page.
+        machine.succeed(f"curl -s -H 'X-Authentik-Username: mallory' -d consent={consent} -d decision=allow {base}/oauth/authorize | grep -q 'Request expired'")
+        page = machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' '{base}/oauth/authorize?{q}'")
+        consent = consent_id(page)
+        loc = machine.succeed(f"curl -s -o /dev/null -w '%{{redirect_url}}' -H 'X-Authentik-Username: alice' -d consent={consent} -d decision=allow {base}/oauth/authorize")
+        assert loc.startswith("https://claude.ai/api/mcp/auth_callback?code="), loc
+        params = parse_qs(urlparse(loc).query)
+        assert params["state"] == ["xyz"] and params["iss"] == ["https://almanac.test"], params
+        authcode = params["code"][0]
+
+        form = f"-d grant_type=authorization_code -d client_id={cid} -d code={authcode} --data-urlencode redirect_uri=https://claude.ai/api/mcp/auth_callback"
+        bad = machine.succeed(f"curl -s {form} -d code_verifier=wrong {base}/oauth/token")
+        assert json.loads(bad)["error"] == "invalid_grant", bad
+        # The failed attempt spent the code (single use), so sign in again.
+        page = machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' '{base}/oauth/authorize?{q}'")
+        consent = consent_id(page)
+        loc = machine.succeed(f"curl -s -o /dev/null -w '%{{redirect_url}}' -H 'X-Authentik-Username: alice' -d consent={consent} -d decision=allow {base}/oauth/authorize")
+        authcode = parse_qs(urlparse(loc).query)["code"][0]
+        form = f"-d grant_type=authorization_code -d client_id={cid} -d code={authcode} --data-urlencode redirect_uri=https://claude.ai/api/mcp/auth_callback"
+        tok = json.loads(machine.succeed(f"curl -fsS {form} -d code_verifier={verifier} {base}/oauth/token"))
+        assert tok["token_type"] == "Bearer" and tok["expires_in"] == 3600, tok
+        replay = machine.succeed(f"curl -s {form} -d code_verifier={verifier} {base}/oauth/token")
+        assert json.loads(replay)["error"] == "invalid_grant", replay
+
+        # The access token works on /mcp, and writes carry the user.
+        r = mcp("apply_changes", {"ops": [{"op": "upsert_node", "type": "note", "name": "Written over OAuth"}]}, token=tok["access_token"])
+        assert r["committed"], r
+        actor = machine.succeed("sudo -u postgres psql -tAd almanac -c \"SELECT actor FROM revisions WHERE entity_kind = 'node' ORDER BY id DESC LIMIT 1\"").strip()
+        assert actor.endswith("@alice"), actor
+
+        new = json.loads(machine.succeed(f"curl -fsS -d grant_type=refresh_token -d client_id={cid} -d refresh_token={tok['refresh_token']} {base}/oauth/token"))
+        again = machine.succeed(f"curl -s -d grant_type=refresh_token -d client_id={cid} -d refresh_token={tok['refresh_token']} {base}/oauth/token")
+        assert json.loads(again)["error"] == "invalid_grant", "refresh tokens rotate: " + again
+        mcp("search", {"query": "fridge"}, token=new["access_token"])
+
+        conns = json.loads(machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' {base}/api/connections"))["connections"]
+        live = [c for c in conns if c["active"]]
+        assert len(live) == 1 and live[0]["client"] == "Claude" and live[0]["user"] == "alice", conns
+        machine.succeed(f"curl -fsS -X POST -H 'X-Authentik-Username: alice' {base}/api/connections/{live[0]['id']}/revoke")
+        machine.fail(f"python3 /etc/mcp.py {base}/mcp search '{{\"query\": \"fridge\"}}' {new['access_token']}")
+        # The static token is unaffected.
+        mcp("search", {"query": "fridge"})
 
     with subtest("check and backup"):
         machine.succeed("systemctl start check-almanac.service")

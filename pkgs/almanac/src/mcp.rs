@@ -1,4 +1,5 @@
-//! MCP over streamable HTTP at /mcp, behind a bearer token.
+//! MCP over streamable HTTP at /mcp, behind a bearer token: the static one
+//! for our own agents, or an OAuth access token (src/oauth.rs) for hosted ones.
 //!
 //! Most tools work on the graph directly and never call a model. Only `ask`
 //! and `remember` run the librarian.
@@ -41,10 +42,19 @@ fn bad(e: impl std::fmt::Display) -> ErrorData {
     ErrorData::invalid_params(e.to_string(), None)
 }
 
-/// Who is calling, for revisions and run logs: the MCP client's name.
+/// Who is calling, for revisions and run logs: the MCP client's name, plus
+/// the signed-in user for OAuth clients ("mcp:claude-ai@alice").
 fn actor(ctx: &RequestContext<RoleServer>) -> String {
-    let name = ctx.peer.peer_info().map(|i| i.client_info.name.clone()).unwrap_or_default();
-    if name.is_empty() { "mcp".to_owned() } else { format!("mcp:{name}") }
+    let grant = ctx.extensions.get::<axum::http::request::Parts>().and_then(|p| p.extensions.get::<crate::oauth::Grant>());
+    let mut name = ctx.peer.peer_info().map(|i| i.client_info.name.clone()).unwrap_or_default();
+    if name.is_empty() {
+        name = grant.map(|g| g.client.clone()).unwrap_or_default();
+    }
+    let base = if name.is_empty() { "mcp".to_owned() } else { format!("mcp:{name}") };
+    match grant {
+        Some(g) => format!("{base}@{}", g.user),
+        None => base,
+    }
 }
 
 #[derive(Clone)]
@@ -481,19 +491,45 @@ fn config(app: &App) -> StreamableHttpServerConfig {
 
 #[derive(Clone)]
 pub struct Auth {
+    /// The static token for our own agents (`almanac bridge`).
     pub token: Option<Arc<String>>,
+    /// OAuth for hosted clients (claude.ai, Claude Duet), when enabled.
+    pub oauth: Option<Arc<crate::oauth::OAuth>>,
+    pub pool: sqlx::PgPool,
 }
 
-async fn require_token(State(auth): State<Auth>, req: Request, next: Next) -> Response {
-    let Some(token) = &auth.token else {
+async fn require_token(State(auth): State<Auth>, mut req: Request, next: Next) -> Response {
+    if auth.token.is_none() && auth.oauth.is_none() {
         return next.run(req).await;
-    };
-    let presented = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("");
-    if presented.as_bytes().ct_eq(token.as_bytes()).into() {
-        next.run(req).await
-    } else {
-        (StatusCode::UNAUTHORIZED, "almanac needs a bearer token").into_response()
     }
+    let presented = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").to_owned();
+    if let Some(token) = &auth.token {
+        if !presented.is_empty() && bool::from(presented.as_bytes().ct_eq(token.as_bytes())) {
+            return next.run(req).await;
+        }
+    }
+    let Some(oauth) = &auth.oauth else {
+        return (StatusCode::UNAUTHORIZED, "almanac needs a bearer token").into_response();
+    };
+    if !presented.is_empty() {
+        match crate::oauth::check_access(&auth.pool, &presented).await {
+            Ok(Some(grant)) => {
+                req.extensions_mut().insert(grant);
+                return next.run(req).await;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("oauth token check: {e:#}");
+                return (StatusCode::SERVICE_UNAVAILABLE, "token check failed").into_response();
+            }
+        }
+    }
+    // A 401 with resource_metadata is what starts an MCP client's OAuth flow.
+    let mut challenge = format!("Bearer resource_metadata=\"{}\", scope=\"{}\"", oauth.resource_metadata_url(), crate::oauth::SCOPE);
+    if !presented.is_empty() {
+        challenge.push_str(", error=\"invalid_token\"");
+    }
+    (StatusCode::UNAUTHORIZED, [(axum::http::header::WWW_AUTHENTICATE, challenge)], "almanac needs a bearer token").into_response()
 }
 
 pub fn router(app: &App, auth: Auth) -> Router {

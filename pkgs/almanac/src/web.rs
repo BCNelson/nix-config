@@ -100,6 +100,8 @@ pub fn router(app: &App, token: Option<Arc<String>>) -> Router {
         .route("/api/views", get(views_list))
         .route("/api/views/{name}", post(views_run))
         .route("/api/migrations", get(migrations_h))
+        .route("/api/connections", get(connections_h))
+        .route("/api/connections/{id}/revoke", post(revoke_h))
         .route("/api/documents/search", get(doc_search))
         .route("/api/documents/upload", post(doc_upload).layer(axum::extract::DefaultBodyLimit::max(crate::documents::MAX_UPLOAD + 1024 * 1024)))
         .route("/api/documents/attach", post(doc_attach))
@@ -445,4 +447,15 @@ async fn views_run(State(st): State<WebState>, axum::Extension(who): axum::Exten
 
 async fn migrations_h(State(st): State<WebState>) -> ApiResult {
     Ok(Json(json!({"applied": crate::views::applied(&st.app.pool).await.map_err(internal)?})))
+}
+
+/// OAuth connections (claude.ai, Claude Duet, ...); empty when OAuth is off.
+async fn connections_h(State(st): State<WebState>) -> ApiResult {
+    Ok(Json(json!({"connections": crate::oauth::connections(&st.app.pool).await.map_err(internal)?})))
+}
+
+async fn revoke_h(State(st): State<WebState>, axum::Extension(who): axum::Extension<Who>, Path(id): Path<Uuid>) -> ApiResult {
+    let n = crate::oauth::revoke(&st.app.pool, id).await.map_err(internal)?;
+    tracing::info!("{} revoked oauth connection {id} ({n} tokens)", who.0);
+    Ok(Json(json!({"revoked": n})))
 }

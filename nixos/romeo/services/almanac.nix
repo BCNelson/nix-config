@@ -7,12 +7,25 @@
 # almanac.nix), which reads the same token from the workstation's agenix copy
 # (nixos/_mixins/roles/almanac-token.nix).
 #
+# Hosted clients (claude.ai, Claude Duet) connect with OAuth instead
+# (`oauth.enable`): add https://almanac.h.b.nel.family/mcp as a custom
+# connector and sign in through authentik. Their traffic comes from
+# Anthropic's ranges, which the module lets through to /mcp and the token
+# endpoints (the router forwards 443 to romeo, so nginx sees real sources);
+# /oauth/authorize and authentik's outpost paths are open to any browser and
+# gated by authentik like the web UI. Connections are listed, and revoked, on
+# the web UI's Connections page.
+#
 # Embeddings come from the local Ollama (nomic-embed-text, already resident
 # for openclaw). The librarian (ask/remember only; every other tool skips the
 # model) runs gemma4:12b through Bifrost with a local-only key: gemma is
 # already held on the B580 for openclaw, so the librarian costs no extra VRAM
 # and never evicts it. Swap the model here once the eval set exists.
-{config, ...}: let
+{
+  config,
+  lib,
+  ...
+}: let
   host = "almanac.h.b.nel.family";
   withAuthentik = import ../authentik-forward-auth.nix;
 in {
@@ -35,6 +48,7 @@ in {
     # provider: service_admins); its user name reaches almanac as the actor.
     forwardAuthUser = "$authentik_username";
     tokenFile = config.age.secrets.almanac-token.path;
+    oauth.enable = true;
     llm = {
       url = "http://127.0.0.1:8098";
       keyFile = config.age-template.files.llm-vk-almanac.path;
@@ -72,9 +86,27 @@ in {
   };
 
   # Gate "/" (web UI and /api) with authentik; /mcp keeps its bearer token.
-  services.nginx.virtualHosts.${host}.locations = withAuthentik {
-    "/".extraConfig = ''
-      auth_request_set $authentik_username $upstream_http_x_authentik_username;
-    '';
-  };
+  services.nginx.virtualHosts.${host}.locations = lib.mkMerge [
+    (withAuthentik {
+      "/".extraConfig = ''
+        auth_request_set $authentik_username $upstream_http_x_authentik_username;
+      '';
+    })
+    {
+      # The OAuth sign-in page gets the same gate as "/" (the module opens it
+      # to the internet and passes $authentik_username on).
+      "= /oauth/authorize".extraConfig = ''
+        auth_request /outpost.goauthentik.io/auth/nginx;
+        error_page 401 = @goauthentik_proxy_signin;
+        auth_request_set $auth_cookie $upstream_http_set_cookie;
+        add_header Set-Cookie $auth_cookie;
+        auth_request_set $authentik_username $upstream_http_x_authentik_username;
+      '';
+      # authentik's sign-in round trip (/start, /callback) runs in the same
+      # browser, which may be away from home. The auth subrequest itself
+      # skips access checks.
+      "/outpost.goauthentik.io".extraConfig = "allow all;";
+      "@goauthentik_proxy_signin".extraConfig = "allow all;";
+    }
+  ];
 }

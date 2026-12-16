@@ -4,7 +4,8 @@ A personal knowledge graph for agents: lots of small, structured facts about
 people, places, appliances, computers, vehicles, trips and accounts, the
 relations between them, and the events that happen to them (maintenance,
 upgrades, repairs). Served over MCP from romeo
-(`https://almanac.h.b.nel.family/mcp`, LAN + tailnet, bearer token).
+(`https://almanac.h.b.nel.family/mcp`): our own agents from LAN + tailnet
+with a bearer token, hosted ones (claude.ai, Claude Duet) with OAuth.
 
 ## Model
 
@@ -96,7 +97,34 @@ binary) backed by a JSON API under `/api`: search, browse by type, node pages
 generated from the catalog, ask/remember with ratings, activity, runs and the
 catalog with proposals. `/api` accepts the bearer token, or an
 `X-Authentik-Username` header from nginx forward auth (romeo gates `/` with
-authentik; `/mcp` stays token-only). Web edits are attributed `web:<user>`.
+authentik; `/mcp` never uses forward auth). Web edits are attributed `web:<user>`.
+
+## Hosted clients (OAuth)
+
+claude.ai and Claude Duet call connectors from Anthropic's cloud, so they
+cannot use the static token. With `oauth.enable` almanac is its own small
+OAuth 2.1 server (`src/oauth.rs`), following the MCP authorization spec:
+
+- `/mcp` without a valid token answers 401 with
+  `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"`.
+- `/.well-known/oauth-protected-resource[/mcp]` (RFC 9728) and
+  `/.well-known/oauth-authorization-server` (RFC 8414) describe it.
+- `/oauth/register` is dynamic client registration (RFC 7591), limited to
+  allowlisted redirect URIs (claude.ai's callback and loopback); every
+  client is public and must use PKCE S256.
+- `/oauth/authorize` is behind authentik forward auth, then a consent page.
+- `/oauth/token`: one-hour access tokens, 30-day refresh tokens rotated on
+  each use. Tokens are stored as SHA-256 hashes.
+
+nginx lets Anthropic's egress ranges (and LAN/tailnet) reach `/mcp`, the
+metadata, registration and token endpoints, opens `/oauth/authorize` and
+authentik's outpost paths to any browser, and keeps the web UI LAN +
+tailnet. OAuth writes are attributed `mcp:<client>@<user>`. The web UI's
+Connections page lists connections and revokes them.
+
+To connect: in claude.ai, Settings → Connectors → Add custom connector, URL
+`https://almanac.h.b.nel.family/mcp`, no client ID. Claude Duet uses the
+same account connectors.
 
 ## Sandbox
 
