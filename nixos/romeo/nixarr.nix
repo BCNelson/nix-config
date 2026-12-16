@@ -376,9 +376,16 @@ in
 
       "qbit.arr.b.nel.family" = vhostBase // {
         extraConfig = tailnetOnly;
-        locations = withAuthentik {
-          "/" = proxyTo nixarr.qbittorrent.webuiPort "";
-        };
+        locations =
+          withAuthentik {
+            "/" = proxyTo nixarr.qbittorrent.webuiPort "";
+          }
+          // {
+            # qui answers /favicon.ico with its app page (HTML); its icon is
+            # /favicon.png. Outside the auth gate, like the other icon paths
+            # (./favicon).
+            "= /favicon.ico".proxyPass = "http://127.0.0.1:${toString nixarr.qbittorrent.webuiPort}/favicon.png";
+          };
       };
 
       # No /api bypass here: homepage's /api is the proxy that calls the apps
