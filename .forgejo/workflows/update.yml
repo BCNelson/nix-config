@@ -8,7 +8,8 @@ name: Bump flake.lock
 # don't trigger other workflows, so check.yml never sees this commit.
 #
 # A failed run is handed to foreman on romeo (flake-bump-fix), which has an
-# agent fix the bump and open a PR. Dispatching with test_foreman, or pushing
+# agent fix the bump and open a PR (always on foreman/flake-fix); a later
+# successful run closes that PR as stale. Dispatching with test_foreman, or pushing
 # a change to this file, skips the bump and sends a safe test instead (a
 # deliberately broken evaluation, dry run, romeo-2 only: nothing is pushed),
 # so an edit to the handoff proves itself with a real main-branch token.
@@ -123,3 +124,26 @@ jobs:
           }
           trigger --connect-to "foreman.h.b.nel.family:443:host.containers.internal:443" || trigger
           echo
+
+      # main now has a lock that checks out, so foreman's fix PR for an
+      # earlier failed bump is stale: close it rather than leave it to
+      # conflict. Prefix match also catches the old dated branches
+      # (foreman/flake-fix-<date>). Last, and never fails: a failure here
+      # must not trip the handoff above or mark a good bump red.
+      - name: Close stale flake-fix PRs
+        if: success() && env.FOREMAN_TEST != 'true'
+        env:
+          TOKEN: ${{ forgejo.token }}
+          API: ${{ forgejo.server_url }}/api/v1/repos/${{ forgejo.repository }}
+          RUN_URL: ${{ forgejo.server_url }}/${{ forgejo.repository }}/actions/runs/${{ forgejo.run_number }}
+        run: |
+          api() { curl -fsS -m 30 -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' "$@"; }
+          api "$API/pulls?state=open&limit=50" > /tmp/prs.json || { echo "::warning::could not list PRs"; exit 0; }
+          # No jq in this image; nix parses the JSON.
+          prs=$(nix eval --raw --impure --expr 'toString (map (p: p.number) (builtins.filter (p: builtins.substring 0 17 p.head.ref == "foreman/flake-fix") (builtins.fromJSON (builtins.readFile /tmp/prs.json))))') || { echo "::warning::could not parse PRs"; exit 0; }
+          for n in $prs; do
+            echo "closing #$n"
+            api -X POST -d "{\"body\": \"The daily flake bump succeeded on its own ($RUN_URL), so this fix for an earlier failed bump is stale. Closing; foreman opens a fresh one if a later bump fails.\"}" "$API/issues/$n/comments" >/dev/null || true
+            api -X PATCH -d '{"state": "closed"}' "$API/pulls/$n" >/dev/null || echo "::warning::could not close #$n"
+          done
+          [ -n "$prs" ] || echo "no open flake-fix PR"
