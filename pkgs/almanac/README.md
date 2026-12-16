@@ -112,13 +112,15 @@ OAuth 2.1 server (`src/oauth.rs`), following the MCP authorization spec:
 - `/oauth/register` is dynamic client registration (RFC 7591), limited to
   allowlisted redirect URIs (claude.ai's callback and loopback); every
   client is public and must use PKCE S256.
-- `/oauth/authorize` is behind authentik forward auth, then a consent page.
+- `/oauth/authorize` checks the request, parks it and redirects to
+  `/oauth/consent/<id>`, which is behind authentik forward auth (a plain
+  path, because the sign-in round trip drops a return URL's query string).
 - `/oauth/token`: one-hour access tokens, 30-day refresh tokens rotated on
   each use. Tokens are stored as SHA-256 hashes.
 
 nginx lets Anthropic's egress ranges (and LAN/tailnet) reach `/mcp`, the
-metadata, registration and token endpoints, opens `/oauth/authorize` and
-authentik's outpost paths to any browser, and keeps the web UI LAN +
+metadata, registration and token endpoints, opens `/oauth/authorize`,
+`/oauth/consent/` and authentik's outpost paths to any browser, and keeps the web UI LAN +
 tailnet. OAuth writes are attributed `mcp:<client>@<user>`. The web UI's
 Connections page lists connections and revokes them.
 

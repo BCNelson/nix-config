@@ -99,9 +99,9 @@ in {
         OAuth on /mcp for hosted MCP clients (claude.ai, Claude Duet), which
         connect from their vendor's cloud and cannot hold the static token.
         almanac acts as the authorization server (src/oauth.rs); sign-in is
-        the forward auth on /oauth/authorize, which the host must gate the same
-        way as "/" and also open to the internet (the user's browser can be
-        anywhere). The static token keeps working'';
+        the forward auth on /oauth/consent/, which the host must gate the same
+        way as "/" (it is open to the internet, since the user's browser can
+        be anywhere). The static token keeps working'';
 
       allowFrom = mkOption {
         type = types.listOf types.str;
@@ -325,10 +325,20 @@ in {
                   proxy_set_header X-Authentik-Username "";
                 '';
               };
-              # The sign-in and consent page: reached by the user's browser
-              # from anywhere, so open; the host gates it with forward auth
-              # (almanac refuses it without X-Authentik-Username).
+              # Reached by the user's browser from anywhere, so open. almanac
+              # checks the request, parks it and redirects to
+              # /oauth/consent/<id>; that page is the one the host gates with
+              # forward auth (almanac refuses it without X-Authentik-Username).
+              # authorize itself must not be gated: the sign-in round trip
+              # carries the return URL unencoded and would drop its query.
               "= /oauth/authorize" = {
+                proxyPass = upstream;
+                extraConfig = ''
+                  allow all;
+                  proxy_set_header X-Authentik-Username "";
+                '';
+              };
+              "/oauth/consent/" = {
                 proxyPass = upstream;
                 extraConfig = ''
                   allow all;

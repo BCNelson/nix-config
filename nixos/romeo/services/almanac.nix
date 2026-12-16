@@ -12,8 +12,8 @@
 # connector and sign in through authentik. Their traffic comes from
 # Anthropic's ranges, which the module lets through to /mcp and the token
 # endpoints (the router forwards 443 to romeo, so nginx sees real sources);
-# /oauth/authorize and authentik's outpost paths are open to any browser and
-# gated by authentik like the web UI. Connections are listed, and revoked, on
+# /oauth/authorize, /oauth/consent/ and authentik's outpost paths are open to
+# any browser, the consent page gated by authentik like the web UI. Connections are listed, and revoked, on
 # the web UI's Connections page.
 #
 # Embeddings come from the local Ollama (nomic-embed-text, already resident
@@ -93,9 +93,11 @@ in {
       '';
     })
     {
-      # The OAuth sign-in page gets the same gate as "/" (the module opens it
-      # to the internet and passes $authentik_username on).
-      "= /oauth/authorize".extraConfig = ''
+      # The OAuth consent page gets the same gate as "/" (the module opens it
+      # to the internet and passes $authentik_username on). /oauth/authorize
+      # stays ungated: it parks the request and redirects here, because the
+      # sign-in round trip would drop its query string.
+      "/oauth/consent/".extraConfig = ''
         auth_request /outpost.goauthentik.io/auth/nginx;
         error_page 401 = @goauthentik_proxy_signin;
         auth_request_set $auth_cookie $upstream_http_set_cookie;

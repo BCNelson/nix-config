@@ -198,10 +198,10 @@ testers.runNixOSTest {
         assert r["committed"] and not r["warnings"], r
         machine.succeed("test \"$(sudo -u postgres psql -tAd almanac -c \"SELECT count(*) FROM catalog_migrations WHERE name = '0001-computer-cpu-fields'\")\" = 1")
 
-    def consent_id(page: str) -> str:
-        m = re.search(r'name="consent" value="([^"]+)"', page)
+    def consent_form(page: str) -> tuple[str, str]:
+        m = re.search(r'action="(/oauth/consent/[^"]+)".*name="nonce" value="([^"]+)"', page, re.S)
         assert m, page
-        return m.group(1)
+        return m.group(1), m.group(2)
 
     with subtest("oauth for hosted clients"):
         base = "http://127.0.0.1:8099"
@@ -221,16 +221,33 @@ testers.runNixOSTest {
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         q = (f"response_type=code&client_id={cid}&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback"
              f"&state=xyz&code_challenge={challenge}&code_challenge_method=S256&resource=https%3A%2F%2Falmanac.test%2Fmcp")
-        code = machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' '{base}/oauth/authorize?{q}'")
-        assert code == "401", "authorize must need forward auth: " + code
-        page = machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' '{base}/oauth/authorize?{q}'")
+
+        def start() -> str:
+            # authorize needs no sign-in: it parks the request and sends the
+            # browser to a plain consent path (the forward-auth round trip
+            # would drop a query string).
+            loc = machine.succeed(f"curl -s -o /dev/null -w '%{{redirect_url}}' '{base}/oauth/authorize?{q}'")
+            path = urlparse(loc).path
+            assert path.startswith("/oauth/consent/") and not urlparse(loc).query, loc
+            return path
+
+        def allow(user: str = "alice") -> str:
+            page = machine.succeed(f"curl -fsS -H 'X-Authentik-Username: {user}' {base}{start()}")
+            action, nonce = consent_form(page)
+            return machine.succeed(f"curl -s -o /dev/null -w '%{{redirect_url}}' -H 'X-Authentik-Username: {user}' -d nonce={nonce} -d decision=allow {base}{action}")
+
+        path = start()
+        code = machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' {base}{path}")
+        assert code == "401", "consent must need forward auth: " + code
+        page = machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' {base}{path}")
         assert "<b>Claude</b>" in page and "<b>alice</b>" in page, page
-        consent = consent_id(page)
-        # Someone else's session cannot answer alice's consent page.
-        machine.succeed(f"curl -s -H 'X-Authentik-Username: mallory' -d consent={consent} -d decision=allow {base}/oauth/authorize | grep -q 'Request expired'")
-        page = machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' '{base}/oauth/authorize?{q}'")
-        consent = consent_id(page)
-        loc = machine.succeed(f"curl -s -o /dev/null -w '%{{redirect_url}}' -H 'X-Authentik-Username: alice' -d consent={consent} -d decision=allow {base}/oauth/authorize")
+        action, nonce = consent_form(page)
+        # Once alice has opened it, nobody else can, and the answer needs the
+        # nonce from her page.
+        machine.succeed(f"curl -s -H 'X-Authentik-Username: mallory' {base}{path} | grep -q 'Request expired'")
+        machine.succeed(f"curl -s -H 'X-Authentik-Username: mallory' -d nonce={nonce} -d decision=allow {base}{action} | grep -q 'Request expired'")
+        machine.succeed(f"curl -s -H 'X-Authentik-Username: alice' -d nonce=guess -d decision=allow {base}{action} | grep -q 'Request expired'")
+        loc = machine.succeed(f"curl -s -o /dev/null -w '%{{redirect_url}}' -H 'X-Authentik-Username: alice' -d nonce={nonce} -d decision=allow {base}{action}")
         assert loc.startswith("https://claude.ai/api/mcp/auth_callback?code="), loc
         params = parse_qs(urlparse(loc).query)
         assert params["state"] == ["xyz"] and params["iss"] == ["https://almanac.test"], params
@@ -240,9 +257,7 @@ testers.runNixOSTest {
         bad = machine.succeed(f"curl -s {form} -d code_verifier=wrong {base}/oauth/token")
         assert json.loads(bad)["error"] == "invalid_grant", bad
         # The failed attempt spent the code (single use), so sign in again.
-        page = machine.succeed(f"curl -fsS -H 'X-Authentik-Username: alice' '{base}/oauth/authorize?{q}'")
-        consent = consent_id(page)
-        loc = machine.succeed(f"curl -s -o /dev/null -w '%{{redirect_url}}' -H 'X-Authentik-Username: alice' -d consent={consent} -d decision=allow {base}/oauth/authorize")
+        loc = allow()
         authcode = parse_qs(urlparse(loc).query)["code"][0]
         form = f"-d grant_type=authorization_code -d client_id={cid} -d code={authcode} --data-urlencode redirect_uri=https://claude.ai/api/mcp/auth_callback"
         tok = json.loads(machine.succeed(f"curl -fsS {form} -d code_verifier={verifier} {base}/oauth/token"))

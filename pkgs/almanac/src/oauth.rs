@@ -6,8 +6,9 @@
 //! clients at authentik, because hosted MCP clients expect what authentik
 //! does not offer: dynamic client registration (RFC 7591) and access tokens
 //! whose audience is the MCP URL. Who may sign in is still authentik's call:
-//! `/oauth/authorize` sits behind the same forward auth as the web UI
-//! (nginx passes the signed-in user as X-Authentik-Username), and almanac
+//! `/oauth/authorize` checks the request and parks it, then sends the browser
+//! to `/oauth/consent/<id>`, which sits behind the same forward auth as the
+//! web UI (nginx passes the signed-in user as X-Authentik-Username); almanac
 //! only adds a consent page on top.
 //!
 //! The flow, as the MCP authorization spec has it:
@@ -30,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use axum::body::Bytes;
-use axum::extract::{Form, Query, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -54,6 +55,8 @@ const CONSENT_TTL: Duration = Duration::from_secs(600);
 /// Registration is open to anyone who can reach it, so cap the table; the
 /// janitor drops clients that never completed a sign-in.
 const MAX_CLIENTS: i64 = 500;
+/// Cap on parked authorization requests (the oldest is dropped).
+const MAX_PENDING: usize = 1000;
 
 pub struct OAuth {
     /// https://<host>, no trailing slash.
@@ -62,15 +65,19 @@ pub struct OAuth {
     /// Allow http://localhost / 127.0.0.1 / [::1] redirects on any port
     /// (native clients such as Claude Code).
     loopback: bool,
-    /// Consent pages shown but not answered yet, by a random id that only
-    /// the page carries (which is also what stops a cross-site POST).
+    /// Authorization requests waiting for sign-in and consent, by a random
+    /// id (the /oauth/consent/<id> path).
     pending: Mutex<HashMap<String, (Instant, Pending)>>,
 }
 
 #[derive(Clone)]
 struct Pending {
     client_id: String,
-    user: String,
+    client_name: String,
+    /// Bound to whoever first opens the consent page.
+    user: Option<String>,
+    /// Issued with the consent page; the form must send it back.
+    nonce: Option<String>,
     redirect_uri: String,
     state: Option<String>,
     challenge: String,
@@ -230,7 +237,8 @@ pub fn router(pool: PgPool, oauth: Arc<OAuth>) -> Router {
         .route("/.well-known/oauth-authorization-server", get(server_metadata))
         .route("/.well-known/openid-configuration", get(server_metadata))
         .route("/oauth/register", post(register))
-        .route("/oauth/authorize", get(authorize).post(decide))
+        .route("/oauth/authorize", get(authorize))
+        .route("/oauth/consent/{id}", get(consent).post(decide))
         .route("/oauth/token", post(token))
         .with_state(st)
 }
@@ -350,10 +358,7 @@ fn back_to_client(oauth: &OAuth, redirect_uri: &str, state: Option<&str>, params
     (StatusCode::FOUND, [(header::LOCATION, u.to_string()), (header::CACHE_CONTROL, "no-store".to_owned())]).into_response()
 }
 
-async fn authorize(State(st): State<St>, headers: HeaderMap, Query(q): Query<AuthorizeQuery>) -> Response {
-    let Some(user) = forwarded_user(&headers) else {
-        return page(StatusCode::UNAUTHORIZED, "Not signed in", "This page has to be reached through the authentik sign-in.");
-    };
+async fn authorize(State(st): State<St>, Query(q): Query<AuthorizeQuery>) -> Response {
     let Some(client_id) = q.client_id.as_deref() else {
         return page(StatusCode::BAD_REQUEST, "Bad request", "The app did not say who it is (client_id is missing).");
     };
@@ -395,42 +400,81 @@ async fn authorize(State(st): State<St>, headers: HeaderMap, Query(q): Query<Aut
         }
     }
 
-    let consent = random_token("");
+    // Park the request and send the browser to a plain path for sign-in and
+    // consent. The forward-auth round trip carries the return address in an
+    // unencoded `rd=` parameter, which would cut this query at its first `&`.
+    let id = random_token("");
     {
         let mut pending = st.oauth.pending.lock().await;
         pending.retain(|_, (at, _)| at.elapsed() < CONSENT_TTL);
-        pending.insert(consent.clone(), (Instant::now(), Pending { client_id: client_id.to_owned(), user: user.clone(), redirect_uri: redirect.clone(), state: q.state.clone(), challenge }));
+        // This endpoint is public: bound the map by dropping the oldest.
+        while pending.len() >= MAX_PENDING {
+            let Some(oldest) = pending.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) else { break };
+            pending.remove(&oldest);
+        }
+        pending.insert(id.clone(), (Instant::now(), Pending { client_id: client_id.to_owned(), client_name: name, user: None, nonce: None, redirect_uri: redirect, state: q.state.clone(), challenge }));
     }
+    (StatusCode::FOUND, [(header::LOCATION, format!("/oauth/consent/{id}")), (header::CACHE_CONTROL, "no-store".to_owned())]).into_response()
+}
+
+const EXPIRED: &str = "This request expired or was already answered. Start the connection again from the app.";
+
+/// The consent page, behind forward auth. The first signed-in user to open it
+/// owns the request; the form carries a fresh nonce that only this page
+/// shows, so knowing the id (whoever started the request does) is not
+/// enough to answer it.
+async fn consent(State(st): State<St>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let Some(user) = forwarded_user(&headers) else {
+        return page(StatusCode::UNAUTHORIZED, "Not signed in", "This page has to be reached through the authentik sign-in.");
+    };
+    let nonce = random_token("");
+    let (name, redirect) = {
+        let mut pending = st.oauth.pending.lock().await;
+        let Some((_, p)) = pending.get_mut(&id).filter(|(at, p)| at.elapsed() < CONSENT_TTL && p.user.as_deref().is_none_or(|u| u == user)) else {
+            return page(StatusCode::BAD_REQUEST, "Request expired", EXPIRED);
+        };
+        p.user = Some(user.clone());
+        p.nonce = Some(nonce.clone());
+        (p.client_name.clone(), p.redirect_uri.clone())
+    };
     let target = url::Url::parse(&redirect).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
     let body = format!(
         r#"<p><b>{name}</b> wants to use almanac as <b>{user}</b>.</p>
 <p>It will be able to search, read and change everything in the knowledge graph, run the librarian and read attached documents, until you revoke it on almanac's Connections page.</p>
 <p class="dim">You will be sent back to {target}.</p>
-<form method="post" action="/oauth/authorize">
-<input type="hidden" name="consent" value="{consent}">
+<form method="post" action="/oauth/consent/{id}">
+<input type="hidden" name="nonce" value="{nonce}">
 <button name="decision" value="allow" class="primary">Allow</button>
 <button name="decision" value="deny">Deny</button>
 </form>"#,
         name = esc(&name),
         user = esc(&user),
         target = esc(&target),
+        id = esc(&id),
     );
     page(StatusCode::OK, "Connect to almanac", &body)
 }
 
 #[derive(Deserialize)]
 struct Decision {
-    consent: String,
+    nonce: String,
     decision: String,
 }
 
-async fn decide(State(st): State<St>, headers: HeaderMap, Form(d): Form<Decision>) -> Response {
+async fn decide(State(st): State<St>, headers: HeaderMap, Path(id): Path<String>, Form(d): Form<Decision>) -> Response {
     let Some(user) = forwarded_user(&headers) else {
         return page(StatusCode::UNAUTHORIZED, "Not signed in", "This page has to be reached through the authentik sign-in.");
     };
-    let pending = st.oauth.pending.lock().await.remove(&d.consent);
-    let Some(p) = pending.filter(|(at, p)| at.elapsed() < CONSENT_TTL && p.user == user).map(|(_, p)| p) else {
-        return page(StatusCode::BAD_REQUEST, "Request expired", "This request expired or was already answered. Start the connection again from the app.");
+    let p = {
+        let mut pending = st.oauth.pending.lock().await;
+        let ok = pending.get(&id).is_some_and(|(at, p)| at.elapsed() < CONSENT_TTL && p.user.as_deref() == Some(user.as_str()) && p.nonce.as_deref() == Some(d.nonce.as_str()));
+        if !ok {
+            return page(StatusCode::BAD_REQUEST, "Request expired", EXPIRED);
+        }
+        pending.remove(&id).map(|(_, p)| p)
+    };
+    let Some(p) = p else {
+        return page(StatusCode::BAD_REQUEST, "Request expired", EXPIRED);
     };
     if d.decision != "allow" {
         return back_to_client(&st.oauth, &p.redirect_uri, p.state.as_deref(), &[("error", "access_denied"), ("error_description", "the user declined")]);
@@ -439,7 +483,7 @@ async fn decide(State(st): State<St>, headers: HeaderMap, Form(d): Form<Decision
     let stored = sqlx::query("INSERT INTO oauth_codes (code_hash, client_id, username, redirect_uri, challenge, scope, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)")
         .bind(hash(&code))
         .bind(&p.client_id)
-        .bind(&p.user)
+        .bind(&user)
         .bind(&p.redirect_uri)
         .bind(&p.challenge)
         .bind(SCOPE)
