@@ -36,6 +36,9 @@ in
     rekeyFile = ../../../secrets/store/shared/silo_auth_client_secret.age;
     generator.script = "alnum";
   };
+  # Hand-entered: the free API key from mdblist.com's preferences, for the
+  # silo.mdblist plugin below.
+  age.secrets.silo-mdblist-api-key.rekeyFile = ../../../secrets/store/romeo/silo_mdblist_api_key.age;
 
   services.silo = {
     enable = true;
@@ -48,7 +51,10 @@ in
     audiobookshelfPort = 13380;
 
     secretKeyFile = config.age.secrets.silo-secret-key.path;
-    credentials.oidc-client-secret = config.age.secrets.silo-oauth-client-secret.path;
+    credentials = {
+      oidc-client-secret = config.age.secrets.silo-oauth-client-secret.path;
+      mdblist-api-key = config.age.secrets.silo-mdblist-api-key.path;
+    };
 
     # Read-only: HolyArrs owns the files.
     mediaDirs = [ mediaDir ];
@@ -76,13 +82,21 @@ in
     provision = {
       email = "silo@nel.family";
       libraries = {
+        # MDBList only enriches (ratings, Common Sense advisory ages) titles
+        # the providers above it matched, so it goes last. The rest is
+        # Silo's default chain, restated because a declared level is the
+        # whole chain.
         Movies = {
           type = "movies";
           paths = [ "${mediaDir}/movies" ];
+          providers.movie = [ "nfo" "tmdb" "mdblist" ];
         };
         TV = {
           type = "series";
           paths = [ "${mediaDir}/tv" ];
+          # Series level only: advisory ages are per series, and episodes
+          # follow their series' rating.
+          providers.series = [ "nfo" "tvdb" "tmdb" "mdblist" ];
           # Silo's own intro/credits fingerprinting, as a fallback where
           # TheIntroDB (installed by default) has no markers.
           intro_detection_enabled = true;
@@ -111,6 +125,14 @@ in
     # Audnexus, Apple Books and AudiobookCovers (the plugin's defaults); its
     # page scrapers (Audible, Storytel, ...) stay off.
     settings.plugins."silo.audiobook-metadata".catalog = "silo";
+
+    # Ratings and advisory ages (for profiles' age limits). The free tier is
+    # 1000 requests a day; Silo's hourly bulk enrichment batches 100 titles
+    # per request and backs off when the quota is spent.
+    settings.plugins."silo.mdblist" = {
+      catalog = "silo";
+      config.account.api_key.fromFile = "${creds}/mdblist-api-key";
+    };
 
     settings.plugins."silo.auth.oidc" = {
       catalog = "silo";
