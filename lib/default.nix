@@ -101,24 +101,36 @@ let
     };
 in
 {
-  # Helper function for generating flake-utils-plus host configs
   mkHost = { hostname, usernames, desktop ? null, nixosMods ? null, channelName ? "nixpkgs-unstable", system ? "x86_64-linux" }:
-    let thinClient = isThinClient hostname; in {
-    # flake-utils-plus builds the host's pkgs from this, so an aarch64 host must
-    # say so here -- setting nixpkgs.hostPlatform in its config is not enough.
-    inherit channelName system;
-    specialArgs = {
-      inherit inputs hostname usernames desktop stateVersion thinClient;
-      inherit outputs;
-      libx = { inherit getSecretWithDefault getSecret forAllSystems mkHome createDockerComposeStackPackage; };
+    let
+      thinClient = isThinClient hostname;
+      channel = outputs.pkgs.${system}.${channelName};
+    in
+    # Use the selected channel's source, including any patches, and let NixOS
+    # import pkgs with the configuration and overlays from the host modules.
+    import (channel.path + "/nixos/lib/eval-config.nix") {
+      system = null;
+      specialArgs = {
+        inherit inputs outputs hostname usernames desktop stateVersion thinClient;
+        libx = { inherit getSecretWithDefault getSecret forAllSystems mkHome createDockerComposeStackPackage; };
+      };
+      modules = [
+        ({ lib, pkgs, ... }: {
+          nixpkgs.hostPlatform = lib.mkDefault system;
+          nixpkgs.flake.source = channel.input.outPath;
+          nix.package = lib.mkDefault pkgs.nixVersions.latest;
+        } // (if outputs ? rev then { system.configurationRevision = outputs.rev; } else { }))
+        inputs.agenix.nixosModules.default
+        inputs.agenix-rekey.nixosModules.default
+        inputs.agenix-template.nixosModules.default
+        inputs.authentik-nix.nixosModules.default
+        ../nixos
+        # Always use home-manager-unstable regardless of nixpkgs version
+        inputs.home-manager-unstable.nixosModules.home-manager
+        (mkHome { inherit hostname usernames desktop thinClient; platform = system; })
+      ] ++ builtins.attrValues (import ../modules/nixos)
+        ++ (if nixosMods != null then [ nixosMods ] else [ ]);
     };
-    modules = [
-      ../nixos
-      # Always use home-manager-unstable regardless of nixpkgs version
-      inputs.home-manager-unstable.nixosModules.home-manager
-      (mkHome { inherit hostname usernames desktop thinClient; platform = system; })
-    ] ++ (if nixosMods != null then [ nixosMods ] else []);
-  };
 
 
   mkDarwin = { hostname, usernames, platform ? "aarch64-darwin" }: inputs.nix-darwin.lib.darwinSystem {
