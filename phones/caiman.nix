@@ -40,6 +40,18 @@ in {
         after = [ (lib.android.refs.package { packageName = "com.google.android.gms"; }) ];
       };
 
+      # Aurora Store test: a Play app installed through Aurora (anonymous
+      # sign-in, no Google account). Not in the catalog, so the identity is
+      # declared here: M66B signs NetGuard with the same faircode.eu key on
+      # GitHub and Play (read off the v2.337 GitHub release APK).
+      netguard = {
+        package = "eu.faircode.netguard";
+        store = "aurora";
+        label = "NetGuard";
+        signerCertSha256 = ["e4a260a2dce7b7af23ee919c489e15fd0102b93f9e7c9d82b09c0b395000e4d4"];
+        signingCertificates = ["MIICyzCCAbOgAwIBAgIEDuoQczANBgkqhkiG9w0BAQsFADAWMRQwEgYDVQQKEwtmYWlyY29kZS5ldTAeFw0xNTEwMjQxMzEwMDNaFw00MDEwMTcxMzEwMDNaMBYxFDASBgNVBAoTC2ZhaXJjb2RlLmV1MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzr/6I/CnDtq/+s68lbqz6HRr9p2+bxb2KKba3twQ0Dcemscn80ocGSNin+CiMIw189S8HQXkkfQ91w0l3PD8kUWCDV3BFVJLRh5VNbCEy39FpxAWaZlr7Ole5VWIJecLDZ9VCDwQPFLGDfJo/l5HDebSXiPEsfSVuVL9XZtJtxMtm38RpOtMPg8p1OBTNbEisY5yhs9pTtMKOznEYCsB0wfUp449A7RpfvtMnUwgskZd9pBc5TWZ792BEXcgkVSurzouPXvLgq5Te9NWh/REbwZfyAgRioY/k7nvrD4Rln+xdrK6W28Mva3ZyR18JvktGCMZ+XjT/KovXNLxCZi+IQIDAQABoyEwHzAdBgNVHQ4EFgQU5ZfcstI5ZO5zwz0es+P987yw3XIwDQYJKoZIhvcNAQELBQADggEBAG04CVrQNG5ecNTemVf//q8Jv5EVMCCLERba0eaYCifW8ap01lL4aQTtjLb0A/d9s8xvyEu3aiUJ/nsOZ3GnK5ItmBnHirfAJ8DQDWJPf/GGgdgBndaJCpbCzWSvgmmJHvJNNLb3slzJD8y/js+UtXOyyfkjMFappI+N0sCejZDbsD82VRvHbUiAhoZxSMBl5bosUJTPDmP7y52hC9+BWPGGPd7LbrN43eW3tt3PaQ0eTGSRGRN+vLKPNpIWGwTRmLLDhur9sUD9OAe40r4aPUQ0Ny4/NU9HPxt0ODMCxRwCUXyxiNeoYdo5+4VtT+7M0xVWJCMG+KiVMpwtS+WBSnw="];
+      };
+
       # herdr-android from its Forgejo releases (not in the catalog). The
       # pinned APK only installs it when it's missing; after that Obtainium
       # keeps it current, so the pin never needs bumping. Obtainium's
@@ -82,6 +94,7 @@ in {
         playServices = {};
         playStore = {};
         herdr = {};
+        netguard = {};
       };
 
       programs = {
@@ -99,6 +112,9 @@ in {
           enable = true;
           grant.exactAlarms = false;
         };
+        # Free Play app for the install-triggered deferred ops test: its
+        # battery policy and notification grant wait for Play to install it.
+        ntfy.enable = true;
       };
 
       # The image only picks the assistant on a phone's first boot, so the
