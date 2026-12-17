@@ -2,6 +2,12 @@
 {
   imports = [
     ../_mixins/roles/tailscale.nix
+    # Ships the journal to Loki (host="berg-1"). Without it a missed
+    # auto-update check-in is undiagnosable: a failed build, a host that is
+    # down, a pending reboot and exhausted retries all look the same from
+    # Cadence. The auto-update failure ping already carries the log tail;
+    # this covers the cases where no ping is sent at all.
+    ../_mixins/roles/server/monitoring.nix
   ];
 
   age.secrets.cadence_check_auto_update_berg.rekeyFile =
