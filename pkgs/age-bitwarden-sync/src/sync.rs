@@ -2,20 +2,37 @@ use age::secrecy::SecretString;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::collections::HashMap;
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 use crate::bitwarden::BitwardenClient;
 use crate::models::{AgeSecret, BitwardenField, BitwardenItem, BitwardenLogin, BitwardenSecureNote};
 use crate::nix_eval::NixEvaluator;
 
+/// How long the key may sit untouched before we ask the human whether they
+/// are ready again. The FIDO plugin waits only a short while for a touch; if
+/// the last interaction was longer ago than this, they have probably walked off
+/// (the first prompt comes after minutes of Nix evaluation), and a touch
+/// request they miss fails the whole secret.
+const READY_GRACE: Duration = Duration::from_secs(5);
+
 pub struct SecretSyncer {
     bitwarden: BitwardenClient,
     evaluator: NixEvaluator,
-    folder_id: String,
+    /// Use the master identities declared in the flake.
+    fido: bool,
     age_identities: Vec<String>,
-    host_filter: Vec<String>,
+    /// Every vault item, listed once per run. Listing makes `bw serve` decrypt
+    /// the whole vault, which used to happen once per secret.
+    items: Mutex<Vec<BitwardenItem>>,
+    /// Folder name -> id, so each folder is looked up (or created) once.
+    folders: Mutex<HashMap<String, String>>,
+    /// When the human last did something (entered a PIN, touched the key,
+    /// confirmed they were ready). `None` until the first time.
+    last_interaction: Mutex<Option<Instant>>,
     /// FIDO PIN cached for the duration of a run. It is prompted for lazily (only
     /// when the plugin actually asks) and reused across every secret, so the user
     /// types it at most once per run and never when no decryption is needed.
@@ -106,20 +123,23 @@ fn merge_fields(existing: &[BitwardenField], next: Vec<BitwardenField>) -> Vec<B
 }
 
 impl SecretSyncer {
-    pub async fn new(flake_path: String, age_identities: Vec<String>) -> Result<Self> {
-        Self::new_with_filter(flake_path, age_identities, Vec::new()).await
-    }
-    
-    pub async fn new_with_filter(flake_path: String, age_identities: Vec<String>, host_filter: Vec<String>) -> Result<Self> {
+    pub async fn new(
+        flake_path: String,
+        fido: bool,
+        age_identities: Vec<String>,
+        host_filter: Vec<String>,
+    ) -> Result<Self> {
         let bitwarden = BitwardenClient::new().await?;
-        let evaluator = NixEvaluator::new_with_filter(flake_path, host_filter.clone());
-        
+        let evaluator = NixEvaluator::new_with_filter(flake_path, host_filter);
+
         Ok(Self {
             bitwarden,
             evaluator,
-            folder_id: String::new(),
+            fido,
             age_identities,
-            host_filter,
+            items: Mutex::new(Vec::new()),
+            folders: Mutex::new(HashMap::new()),
+            last_interaction: Mutex::new(None),
             pin: Arc::new(Mutex::new(None)),
         })
     }
@@ -143,16 +163,23 @@ impl SecretSyncer {
         // Sync vault first
         self.bitwarden.sync().await?;
 
-        // We'll use per-secret folder configuration, so don't set a default folder here
-        // self.folder_id will remain empty unless we need a default
+        // One evaluation for everything (secrets and master identities).
+        let evaluation = self.evaluator.evaluate()?;
+        let secrets = evaluation.secrets;
+        if self.fido {
+            if evaluation.master_identities.is_empty() {
+                warn!("No master identity files found in the flake");
+            }
+            self.age_identities = evaluation.master_identities;
+        }
 
-        // Get all secrets from Nix configurations (already filtered if host filter is set)
-        let secrets = self.evaluator.get_all_secrets().await?;
-        
         if secrets.is_empty() {
             warn!("No secrets with bitwarden configuration found");
             return Ok(());
         }
+
+        // Each age_path is unique per run, so one listing serves every lookup.
+        *self.items.lock().unwrap() = self.bitwarden.search_items("").await?;
 
         info!("Processing {} secrets", secrets.len());
 
@@ -215,13 +242,10 @@ impl SecretSyncer {
 
         // Get or create the folder for this secret
         let folder_name = secret.bitwarden.folder.as_deref().unwrap_or("NixOS Secrets");
-        let folder_id = self.bitwarden.get_or_create_folder(folder_name).await?;
+        let folder_id = self.folder_id(folder_name).await?;
 
         // Check if item already exists
-        let existing_item = self
-            .bitwarden
-            .find_item_by_field("age_path", &age_path, &folder_id)
-            .await?;
+        let existing_item = self.take_item("age_path", &age_path, &folder_id);
 
         // If the encrypted source is unchanged, skip without decrypting (no FIDO prompt).
         if let Some(existing) = &existing_item {
@@ -380,6 +404,66 @@ impl SecretSyncer {
         }
     }
 
+    async fn folder_id(&self, name: &str) -> Result<String> {
+        if let Some(id) = self.folders.lock().unwrap().get(name) {
+            return Ok(id.clone());
+        }
+        let id = self.bitwarden.get_or_create_folder(name).await?;
+        self.folders.lock().unwrap().insert(name.to_string(), id.clone());
+        Ok(id)
+    }
+
+    /// Remove and return the cached item carrying `field_name = field_value` in
+    /// `folder_id` (items with no folder when `folder_id` is empty). Same
+    /// matching as `BitwardenClient::find_item_by_field`, minus the listing.
+    fn take_item(&self, field_name: &str, field_value: &str, folder_id: &str) -> Option<BitwardenItem> {
+        let mut items = self.items.lock().unwrap();
+        let index = items.iter().position(|item| {
+            let in_folder = if folder_id.is_empty() {
+                item.folder_id.is_none()
+            } else {
+                item.folder_id.as_deref() == Some(folder_id)
+            };
+            in_folder
+                && item.fields.as_deref().is_some_and(|fields| {
+                    fields.iter().any(|f| {
+                        f.name.as_deref() == Some(field_name) && f.value.as_deref() == Some(field_value)
+                    })
+                })
+        })?;
+        Some(items.swap_remove(index))
+    }
+
+    /// Before asking for a touch, make sure someone is there to give it. Skipped
+    /// when the human interacted within READY_GRACE (back-to-back secrets) or
+    /// when stdin is not a terminal.
+    fn wait_until_ready(&self, path: &str) -> Result<()> {
+        let stale = self
+            .last_interaction
+            .lock()
+            .unwrap()
+            .map_or(true, |t| t.elapsed() > READY_GRACE);
+        if !stale || !std::io::stdin().is_terminal() {
+            return Ok(());
+        }
+        eprint!(
+            "\n🔑 Next: decrypt {}\n   Press Enter when you're ready to touch your FIDO key... ",
+            path
+        );
+        std::io::stderr().flush().ok();
+        let mut line = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("Failed to read confirmation from stdin")?;
+        self.touch_interaction();
+        Ok(())
+    }
+
+    fn touch_interaction(&self) {
+        *self.last_interaction.lock().unwrap() = Some(Instant::now());
+    }
+
     fn build_fields(
         &self,
         secret: &AgeSecret,
@@ -530,6 +614,7 @@ impl SecretSyncer {
             plugins.push(plugin);
         }
 
+        self.wait_until_ready(path)?;
         info!("Decrypting {} (touch your FIDO key when prompted)...", path);
 
         let file =
@@ -556,6 +641,7 @@ impl SecretSyncer {
         // Reaching here means the plugin completed its FIDO2 assertion, i.e. the
         // touch was accepted. Confirm it immediately.
         eprintln!("  ✅ Touch confirmed.");
+        self.touch_interaction();
 
         let mut plaintext = String::new();
         reader

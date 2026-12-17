@@ -329,41 +329,6 @@ impl BitwardenClient {
         Ok(items)
     }
 
-    pub async fn find_item_by_field(
-        &self,
-        field_name: &str,
-        field_value: &str,
-        folder_id: &str,
-    ) -> Result<Option<BitwardenItem>> {
-        // Get all items in folder
-        let items = self.search_items("").await?;
-        
-        for item in items {
-            // Check if item is in the right folder (or no folder if folder_id is empty)
-            if !folder_id.is_empty() {
-                if item.folder_id.as_ref() != Some(&folder_id.to_string()) {
-                    continue;
-                }
-            } else {
-                // If we couldn't create a folder, only match items without a folder
-                if item.folder_id.is_some() {
-                    continue;
-                }
-            }
-
-            // Check fields
-            if let Some(fields) = &item.fields {
-                for field in fields {
-                    if field.name.as_deref() == Some(field_name) && field.value.as_deref() == Some(field_value) {
-                        return Ok(Some(item));
-                    }
-                }
-            }
-        }
-
-        Ok(None)
-    }
-
     pub async fn create_item(&self, item: &BitwardenItem) -> Result<BitwardenItem> {
         let response = self
             .client
