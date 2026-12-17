@@ -249,8 +249,13 @@ in
   # in nixos/whiskey/services/cadence.nix; this is the consuming end. Both sides
   # must land together -- a rekeyFile pointing at a secret that does not exist
   # yet breaks `agenix rekey -a`, which evaluates every host.
-  age.secrets.cadence_check_kobodl_romeo.rekeyFile =
-    ../../../secrets/store/cadence/checks/kobodl-romeo.age;
+  #
+  # Owned by kobodl because ExecStartPre/ExecStopPost run as User=kobodl and
+  # cat the UUID; root-only left the ping URL empty (/ping//start).
+  age.secrets.cadence_check_kobodl_romeo = {
+    rekeyFile = ../../../secrets/store/cadence/checks/kobodl-romeo.age;
+    owner = "kobodl";
+  };
 
   systemd.tmpfiles.rules = [
     "d ${configDir} 0700 kobodl kobodl -"
