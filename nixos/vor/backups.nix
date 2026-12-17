@@ -72,9 +72,11 @@ in
       #
       # capacity_warn: sanoid takes the vault pool's capacity limits from any
       # of its dataset sections (there is no [vault] one), so all three carry
-      # it. vault holds steady at 84% (Time Machine, CK Nelson, NelsonData);
-      # warning at 80% kept SanoidCapacityFailing firing for weeks. Critical
-      # stays at sanoid's 95%.
+      # it. vault is at 85% and grows about a point a month (Time Machine, CK
+      # Nelson, NelsonData); warning at 80%, then 85%, kept
+      # SanoidCapacityFailing firing. 90 is deliberate headroom: review
+      # retention on the replicated vault/Backups/* datasets before it gets
+      # there. Critical stays at sanoid's 95%.
       "vault/Backups/NelsonData" = {
         hourly = 72;
         daily = 31;
@@ -84,7 +86,7 @@ in
         useTemplate = [ "common" ];
         recursive = true;
         autosnap = false;
-        capacity_warn = 85;
+        capacity_warn = 90;
       };
       "vault/Backups/bcnelson/level1" = {
         hourly = 72;
@@ -95,7 +97,7 @@ in
         useTemplate = [ "common" ];
         recursive = true;
         autosnap = false;
-        capacity_warn = 85;
+        capacity_warn = 90;
       };
       "vault/Backups/bcnelson/level2" = {
         hourly = 72;
@@ -106,7 +108,7 @@ in
         useTemplate = [ "common" ];
         recursive = true;
         autosnap = false;
-        capacity_warn = 85;
+        capacity_warn = 90;
       };
     };
     templates = {
