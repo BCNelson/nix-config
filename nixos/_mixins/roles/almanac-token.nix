@@ -2,7 +2,8 @@ _: {
   # The bearer token for almanac, the personal knowledge graph on romeo
   # (nixos/romeo/services/almanac.nix declares the same rekeyFile).
   #
-  # Consumed by ../../../home-manager/bcnelson/_mixins/mcp/almanac.nix, which
+  # Consumed by ../../../home-manager/bcnelson/_mixins/mcp/almanac.nix (read by
+  # the mcpproxy user service at start; restart it after rotating), which
   # hardcodes the default agenix path (/run/agenix/almanac-token): it is a
   # home-manager module and cannot see config.age.secrets. Keep the name in sync.
   #

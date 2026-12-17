@@ -37,6 +37,24 @@ let
     ' "$previous" ${base} > "$temporary"
     ${pkgs.coreutils}/bin/mv "$temporary" "$live"
   '';
+  # Upstream credentials that live in files (agenix secrets) are read into the
+  # environment here, at start, and referenced from upstream config as
+  # ${env:NAME}. mcpproxy resolves those references at runtime, so neither the
+  # Nix store nor mcp_config.json ever holds the value. A missing file only
+  # leaves its variable unset: that upstream then fails to authenticate, which
+  # is better than taking every other upstream down with it.
+  serve = pkgs.writeShellScript "mcpproxy-serve" ''
+    ${lib.concatStrings (lib.mapAttrsToList (name: path: ''
+      if [ -r ${lib.escapeShellArg path} ]; then
+        ${name}="$(${pkgs.coreutils}/bin/tr -d '\n' < ${lib.escapeShellArg path})"
+        export ${name}
+      else
+        echo "mcpproxy: "${lib.escapeShellArg path}" is unreadable; ${name} is unset" >&2
+      fi
+    '') cfg.secretFiles)}
+    exec ${lib.escapeShellArgs [ (lib.getExe cfg.package) "serve"
+      "--config" "${cfg.stateDirectory}/mcp_config.json" "--data-dir" cfg.stateDirectory ]}
+  '';
   cli = pkgs.writeShellScriptBin "mcpproxy" ''
     exec ${lib.getExe cfg.package} --config ${lib.escapeShellArg "${cfg.stateDirectory}/mcp_config.json"} \
       --data-dir ${lib.escapeShellArg cfg.stateDirectory} "$@"
@@ -73,7 +91,21 @@ in
     upstreams = lib.mkOption {
       type = lib.types.attrsOf json.type;
       default = { };
-      description = "Upstream MCPProxy server definitions keyed by stable name. Never embed secrets here.";
+      description = ''
+        Upstream MCPProxy server definitions keyed by stable name. Never embed
+        secrets here: put the file in `secretFiles` and reference it as
+        `''${env:NAME}` (e.g. in `headers`).
+      '';
+    };
+    secretFiles = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = { ALMANAC_TOKEN = "/run/agenix/almanac-token"; };
+      description = ''
+        Environment variables read from files when the service starts, for
+        `''${env:NAME}` references in upstream config. Unreadable files are
+        skipped with a warning. Restart the service after rotating one.
+      '';
     };
     profiles = lib.mkOption {
       type = lib.types.attrsOf (lib.types.listOf lib.types.str);
@@ -89,7 +121,10 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = lib.mapAttrsToList (name: servers: {
+    assertions = lib.mapAttrsToList (name: _: {
+      assertion = builtins.match "[A-Z_][A-Z0-9_]*" name != null;
+      message = "services.mcpproxy.secretFiles.${name}: use an upper-case environment variable name.";
+    }) cfg.secretFiles ++ lib.mapAttrsToList (name: servers: {
       assertion = builtins.match "[a-z0-9][a-z0-9_-]{0,62}" name != null
         && !(builtins.elem name [ "all" "code" "call" "p" ])
         && builtins.all (s: builtins.hasAttr s cfg.upstreams) servers;
@@ -129,8 +164,7 @@ in
       };
       Service = {
         ExecStartPre = "${prepare}";
-        ExecStart = lib.escapeShellArgs [ (lib.getExe cfg.package) "serve"
-          "--config" "${cfg.stateDirectory}/mcp_config.json" "--data-dir" cfg.stateDirectory ];
+        ExecStart = "${serve}";
         # xdg-open delegates to desktop helpers (e.g. KDE's kde-open), and
         # browser desktop entries may resolve executables from the user profile.
         # /usr/bin is where those helpers live on non-NixOS hosts (redo-3).
