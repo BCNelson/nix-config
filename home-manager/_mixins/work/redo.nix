@@ -4,7 +4,11 @@
   home.packages = [
     pkgs.distrobox
     pkgs.awscli2
-    pkgs.glab # GitLab CLI: merge requests, issues, pipelines, and authentication
+    # GitLab CLI, behind Redo's glab-shim: `glab mr view` and single-MR
+    # `glab api` reads go through the list endpoint so they don't trigger
+    # GitLab's mergeability re-check (see ../../../pkgs/glab-shim). Swap back
+    # to pkgs.glab to remove it; GLAB_SHIM_OFF=1 bypasses it per command.
+    pkgs.glab-shim
     (config.lib.nixGL.wrap pkgs.slack)
     # pkgs.distrobox-bazel # provides bazel/bazelisk wrappers that call into distrobox container
     (config.lib.nixGL.wrap pkgs.mongodb-compass)

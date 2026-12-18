@@ -52,6 +52,7 @@ pkgs: rec {
   cli-proxy-api = pkgs.callPackage ./cli-proxy-api { };
   cockroachdb = pkgs.callPackage ./cockroachdb.nix { };
   upwindctl = pkgs.callPackage ./upwindctl.nix { };
+  glab-shim = pkgs.callPackage ./glab-shim { };
   herdr-mirror = pkgs.callPackage ./herdr-mirror { };
   herdr-web-ui = pkgs.callPackage ./herdr-web-ui { };
   herdr-busybar = pkgs.callPackage ./herdr-busybar { };
