@@ -62,7 +62,7 @@ steps:
     kind: kv.get
     needs: [comments]
     with:
-      key: "{{ input.pr }}"
+      key: "{{ input.pr | string }}"
       default: {comment: 0, review: 0}
 
   # The owner's comments not answered yet (both lists come oldest first).
@@ -277,7 +277,7 @@ steps:
     needs: [reply]
     if: "steps.respond.status == 'completed' && steps.reply.status != 'failed'"
     with:
-      key: "{{ input.pr }}"
+      key: "{{ input.pr | string }}"
       value:
         comment: "{{ (steps.inbox.output.comments | last).id if steps.inbox.output.comments else steps.seen.output.value.comment }}"
         review: "{{ (steps.inbox.output.reviews | last).id if steps.inbox.output.reviews else steps.seen.output.value.review }}"
