@@ -442,9 +442,9 @@ class Provisioner:
 
     def runner(self, name, rn):
         secret = self.cred(rn["secretCredential"])
-        # --secret-stdin is a *string* flag (only its presence matters); bare,
-        # it would swallow the next argument as its value.
-        args = ["forgejo-cli", "actions", "register", "--secret-stdin=-", "--name", name]
+        # --secret-stdin is a boolean flag in current Forgejo; `=-` fails to
+        # parse ("invalid value "-" for flag -secret-stdin").
+        args = ["forgejo-cli", "actions", "register", "--secret-stdin", "--name", name]
         if rn.get("scope"):
             args += ["--scope", rn["scope"]]
         if rn.get("labels") is None:
