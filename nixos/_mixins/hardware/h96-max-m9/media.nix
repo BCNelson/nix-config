@@ -103,7 +103,7 @@ let
   }).overrideAttrs (o: {
     patches = (o.patches or [ ]) ++ [
       # PR 14690: hwdec=v4l2request with drmprime / dmabuf-wayland output.
-      (mpvPr "1800573999b29a145de3eb303a0b51d840a6b3de" "sha256-CECMzV79pUftXww/hBqC+WCjrItf6lAnxXV4kxctPLc=")
+      (mpvPr "1800573999b29a145de3eb303a0b51d840a6b3de" "sha256-3Ov78qB+37/UWGaWrlHmZt4Bxj9YDxb1DkW4cEw2+EU=")
       (mpvPr "beb3771179b45096702c0b15704bf5b0ca5f9d61" "sha256-0onIgpPMQKbgv7MjH/E2X8GMTgPwZ/rsbVzKlNaVxsM=")
       ./patches/mpv-hwdec-auto-v4l2request.patch
       # Ours: NV15 (10-bit) frames through the OpenGL interop, for libmpv
