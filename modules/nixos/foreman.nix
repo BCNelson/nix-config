@@ -558,7 +558,18 @@ in {
               FOREMAN_LISTEN = "127.0.0.1:${toString cfg.port}";
             }
             // lib.optionalAttrs (cfg.workflows != []) {
-              FOREMAN_WORKFLOWS = lib.concatMapStringsSep ":" toString cfg.workflows;
+              # Interpolate path values rather than toString them: "${p}" copies
+              # the directory into the store and gives the string context, so it
+              # lands in the system closure. toString yields a bare string; the
+              # flake-source path it names existed only while something else
+              # (flake-utils-plus's registry pin of `self`) happened to keep the
+              # source alive, and foreman crash-looped once that went away.
+              FOREMAN_WORKFLOWS =
+                lib.concatMapStringsSep ":" (p:
+                  if builtins.isPath p
+                  then "${p}"
+                  else p)
+                cfg.workflows;
             };
           serviceConfig =
             hardening
