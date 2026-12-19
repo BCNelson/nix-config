@@ -126,6 +126,9 @@
       nix-direnv = {
         enable = true;
       };
+      # `use devenv_shared`: devenv shells on the system's nixpkgs pin, so
+      # common tools are shared across projects. See the script for fallbacks.
+      stdlib = builtins.replaceStrings [ "@jq@" ] [ "${pkgs.jq}/bin/jq" ] (builtins.readFile ./devenv-shared.sh);
     };
     # exa = {
     #   enable = true;

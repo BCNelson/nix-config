@@ -118,6 +118,14 @@ in
         ({ lib, pkgs, ... }: {
           nixpkgs.hostPlatform = lib.mkDefault system;
           nixpkgs.flake.source = channel.input.outPath;
+          # Published for direnv's `use devenv_shared` (home-manager console
+          # mixin): dev shells build on this stable nixpkgs, and devenv's
+          # rust-overlay on this snapshot, so projects share one copy of each
+          # tool and Rust toolchain.
+          nix.registry = {
+            nixpkgs-stable.flake = inputs.nixpkgs-stable;
+            rust-overlay.flake = inputs.rust-overlay;
+          };
           nix.package = lib.mkDefault pkgs.nixVersions.latest;
         } // (if outputs ? rev then { system.configurationRevision = outputs.rev; } else { }))
         inputs.agenix.nixosModules.default

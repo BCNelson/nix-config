@@ -9,6 +9,10 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable";
     nixpkgs-unstable-small.url = "github:nixos/nixpkgs/nixos-unstable-small";
+    # Not used by any host: published in the registry as `nixpkgs-stable` for
+    # direnv's `use devenv_shared`, so every dev shell builds on one stable
+    # release (lib/default.nix). Bump the release here when a new one lands.
+    nixpkgs-stable.url = "github:nixos/nixpkgs/nixos-26.11";
 
     # Pinned to the last nixos-unstable rev with patchelf 0.15, for the
     # trilium-server workaround in overlays/default.nix (nixpkgs#576412).
