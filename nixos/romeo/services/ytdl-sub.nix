@@ -25,10 +25,14 @@ let
   cfg = config.services.ytdl-sub;
   instance = cfg.instances.${name};
 
-  showsDir = "${mediaDir}/youtube-tv";
-  # On the same dataset as showsDir, so finished files are renamed into
-  # place rather than copied. The module's default is /run (RAM).
-  workDir = "${mediaDir}/.ytdl-sub-work";
+  # Shows and the working directory share one parent, which is the unit's
+  # only ReadWritePaths entry: each entry is its own bind mount, and a
+  # rename across two of them is EXDEV, so ytdl-sub would copy every file
+  # instead of moving it. (The module's default working directory is /run,
+  # i.e. RAM.) Silo's library is showsDir alone.
+  baseDir = "${mediaDir}/youtube-tv";
+  showsDir = "${baseDir}/shows";
+  workDir = "${baseDir}/.work";
   stateDir = "/var/lib/ytdl-sub/${name}";
 
   # Channel name (the show's folder) -> URL, grouped by genre and rating.
@@ -87,8 +91,9 @@ let
     chmod +x $out/bin/ytdl-sub-import $out/bin/.ytdl-sub-import-wrapped
   '';
 
-  # As root (protected_hardlinks keeps ytdl-sub from linking root's files):
-  # hardlink the old files into each subscription's working directory.
+  # As root (protected_hardlinks keeps ytdl-sub from linking root's files),
+  # outside the main unit's sandbox (see ${unit}-seed below): hardlink the
+  # old files into each subscription's working directory.
   seed = pkgs.writeShellScript "${unit}-seed" ''
     set -eu
     [ -e ${importedMarker} ] && exit 0
@@ -126,10 +131,7 @@ in
     instances.${name} = {
       enable = true;
       schedule = "0/6:00";
-      readWritePaths = [
-        showsDir
-        workDir
-      ];
+      readWritePaths = [ baseDir ];
       config.configuration.working_directory = lib.mkForce workDir;
       subscriptions = {
         __preset__ = {
@@ -145,18 +147,32 @@ in
   };
 
   systemd.tmpfiles.rules = [
+    "d ${baseDir}  2775 ${cfg.user} ${cfg.group} - -"
     "d ${showsDir} 2775 ${cfg.user} ${cfg.group} - -"
     "d ${workDir}  0750 ${cfg.user} ${cfg.group} - -"
   ];
 
   systemd.services.${unit} = {
+    # Required, so a failed seed stops the run instead of letting it
+    # download every imported video again.
+    requires = [ "${unit}-seed.service" ];
+    after = [ "${unit}-seed.service" ];
+    unitConfig.RequiresMountsFor = [ baseDir ];
+    serviceConfig.ExecStart = lib.mkForce run;
+  };
+
+  # Its own unit, not a `+` ExecStartPre: that still runs in the main unit's
+  # mount namespace, where ReadWritePaths makes workDir a separate bind
+  # mount, and ln across mounts fails with EXDEV even on one dataset.
+  systemd.services."${unit}-seed" = {
+    description = "Seed ytdl-sub's working directory with Tube Archivist's files";
     unitConfig.RequiresMountsFor = [
-      showsDir
+      tubeArchivistDir
       workDir
     ];
     serviceConfig = {
-      ExecStartPre = [ "+${seed}" ];
-      ExecStart = lib.mkForce run;
+      Type = "oneshot";
+      ExecStart = seed;
     };
   };
 }

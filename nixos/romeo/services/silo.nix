@@ -106,7 +106,7 @@ in
         # Each channel's NFO carries the content rating its tier cap reads.
         YouTube = {
           type = "series";
-          paths = [ "${mediaDir}/youtube-tv" ];
+          paths = [ "${mediaDir}/youtube-tv/shows" ];
           providers.series = [ "nfo" ];
         };
         Audiobooks = {
