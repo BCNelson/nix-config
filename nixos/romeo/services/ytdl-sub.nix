@@ -58,10 +58,20 @@ let
   # SciShow Kids video before this went in: no media request, the file kept
   # (remuxed locally to add chapters), TV-Y in both NFOs.
   #
-  # Once ${importedMarker} exists the unit runs plain ytdl-sub. Delete the
-  # marker to import again (e.g. after adding a channel Tube Archivist had).
-  # Videos since removed from YouTube are not imported; their files stay in
-  # ${tubeArchivistDir} until that folder is removed by hand.
+  # The import takes several runs if YouTube rate-limits it (the first try,
+  # at 0.75 s between requests, was cut off after ~200 videos), so each
+  # import run seeds only the videos not yet in a show's download archive,
+  # lists the whole channel (break_on_existing off: the newest videos are
+  # already archived after the first run) and counts the seeds left over.
+  # Import ends -- ${importedMarker} is written and the unit runs plain
+  # ytdl-sub -- when none are left, or after ${toString maxStalls} runs in a row that
+  # imported nothing (videos since removed from YouTube never import; their
+  # files stay in ${tubeArchivistDir} until that folder is removed by hand).
+  # A video the import never reaches is not downloaded again later either:
+  # normal runs stop at the newest archived video.
+  #
+  # Delete the marker (and ${stateDir}/import-*) to import again, e.g.
+  # after adding a channel Tube Archivist had.
   ##########################################################################
   tubeArchivistDir = "${mediaDir}/youtube";
   importFrom = {
@@ -69,10 +79,17 @@ let
     "SciShow Kids" = "UCRFIPG2u1DxKLNuE3y2SjHA";
   };
   importedMarker = "${stateDir}/tubearchivist-imported";
+  maxStalls = 3;
+  archiveOf = show: "${showsDir}/${show}/.ytdl-sub-${show}-download-archive.json";
 
   yaml = pkgs.formats.yaml { };
   configFile = yaml.generate "config.yaml" instance.config;
   subscriptionsFile = yaml.generate "subscriptions.yaml" instance.subscriptions;
+  importSubscriptionsFile = yaml.generate "subscriptions-import.yaml" (
+    lib.recursiveUpdate instance.subscriptions {
+      __preset__.ytdl_options.break_on_existing = false;
+    }
+  );
 
   # ytdl-sub with SubscriptionDownload._delete_working_directory a no-op.
   # The build fails if upstream renames the method or the wrapper changes
@@ -93,7 +110,7 @@ let
 
   # As root (protected_hardlinks keeps ytdl-sub from linking root's files),
   # outside the main unit's sandbox (see ${unit}-seed below): hardlink the
-  # old files into each subscription's working directory.
+  # old files not yet imported into each subscription's working directory.
   seed = pkgs.writeShellScript "${unit}-seed" ''
     set -eu
     [ -e ${importedMarker} ] && exit 0
@@ -101,24 +118,46 @@ let
       lib.mapAttrsToList (show: channelId: ''
         src=${lib.escapeShellArg "${tubeArchivistDir}/${channelId}"}
         dst=${lib.escapeShellArg "${workDir}/${show}"}
+        archive=${lib.escapeShellArg (archiveOf show)}
         rm -rf "$dst"
         if [ -d "$src" ]; then
           install -d -o ${cfg.user} -g ${cfg.group} "$dst"
-          find "$src" -maxdepth 1 -name '*.mp4' -exec ln -t "$dst" {} +
-          echo "seeded $(find "$dst" -name '*.mp4' | wc -l) videos for ${show}"
+          done_ids=$(mktemp)
+          if [ -e "$archive" ]; then ${lib.getExe pkgs.jq} -r 'keys[]' "$archive" > "$done_ids"; fi
+          for f in "$src"/*.mp4; do
+            [ -e "$f" ] || continue
+            id=$(basename "$f" .mp4)
+            grep -qxF -- "$id" "$done_ids" || ln -t "$dst" -- "$f"
+          done
+          rm -f "$done_ids"
+          echo "seeded $(find "$dst" -name '*.mp4' | wc -l) videos for ${show} ($(find "$src" -maxdepth 1 -name '*.mp4' | wc -l) in Tube Archivist)"
         fi
       '') importFrom
     )}
   '';
 
+  seedDirs = lib.concatMapStringsSep " " (show: lib.escapeShellArg "${workDir}/${show}") (
+    lib.attrNames importFrom
+  );
   run = pkgs.writeShellScript unit ''
     set -eu
     if [ ! -e ${importedMarker} ]; then
-      ${importer}/bin/ytdl-sub-import --config ${configFile} sub ${subscriptionsFile}
-      touch ${importedMarker}
-      rm -rf ${lib.concatMapStringsSep " " (show: lib.escapeShellArg "${workDir}/${show}") (
-        lib.attrNames importFrom
-      )}
+      rc=0
+      ${importer}/bin/ytdl-sub-import --config ${configFile} sub ${importSubscriptionsFile} || rc=$?
+      # Seeds yt-dlp used were moved into the shows; the rest are left.
+      left=$(find ${seedDirs} -name '*.mp4' 2>/dev/null | wc -l)
+      prev=$(cat ${stateDir}/import-left 2>/dev/null || echo -1)
+      stalls=$(cat ${stateDir}/import-stalls 2>/dev/null || echo 0)
+      if [ "$left" = "$prev" ]; then stalls=$((stalls + 1)); else stalls=0; fi
+      echo "$left" > ${stateDir}/import-left
+      echo "$stalls" > ${stateDir}/import-stalls
+      echo "import: $left seeded videos not imported yet ($stalls runs in a row without progress)"
+      if [ "$left" -eq 0 ] || [ "$stalls" -ge ${toString maxStalls} ]; then
+        echo "import: done"
+        touch ${importedMarker}
+        rm -rf ${seedDirs}
+      fi
+      exit "$rc"
     else
       exec ${lib.getExe cfg.package} --config ${configFile} sub ${subscriptionsFile}
     fi
@@ -139,7 +178,19 @@ in
           # The Jellyfin preset leaves the container to yt-dlp (often
           # webm). mp4 is what the imported files are, and what yt-dlp
           # must expect for the import to match them.
-          ytdl_options.merge_output_format = "mp4";
+          ytdl_options = {
+            merge_output_format = "mp4";
+            # $HOME is /var/empty.
+            cachedir = "${stateDir}/yt-dlp-cache";
+          };
+          # YouTube rate-limited the import at the preset's 0.75 s between
+          # requests (~6 requests a video, ~300 videos an hour). yt-dlp's
+          # sleep_interval_requests takes one value, the max: 4 s, ~150
+          # videos an hour. Normal runs only fetch a channel's new videos.
+          throttle_protection.sleep_per_request_s = {
+            min = 2.0;
+            max = 4.0;
+          };
         };
         "Jellyfin TV Show by Date" = channels;
       };
