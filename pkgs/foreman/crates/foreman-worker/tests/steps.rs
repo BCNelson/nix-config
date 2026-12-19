@@ -430,6 +430,35 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
 echo '{"type":"turn.completed"}'
 "#;
 
+// Current Claude Code on a --resume it can't find: "No conversation found"
+// on stderr *and* an error result event (turns 0), then exit 1.
+const CLAUDE_GONE_SESSION: &str = r#"
+cat >/dev/null
+if [[ " $* " == *" --resume "* ]]; then
+  echo "No conversation found with session ID: gone" >&2
+  echo '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"total_cost_usd":0,"session_id":"other"}'
+  exit 1
+fi
+echo '{"type":"system","subtype":"init","session_id":"fresh","model":"fake"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"fresh","total_cost_usd":0.01,"num_turns":1}'
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_error_result_on_missing_session_falls_back_to_fresh() {
+    let h = harness!(|dir, cfg| {
+        std::fs::write(dir.join("key"), "sk-test").unwrap();
+        cfg.connections = serde_json::from_value(json!({"anthropic": {"kind": "anthropic", "token_file": dir.join("key")}})).unwrap();
+    });
+    h.script("claude", CLAUDE_GONE_SESSION);
+    h.register("name: gone\nsteps:\n  - {id: a, kind: agent.run, with: {prompt: go, session_key: k, foreman_tools: false}}\n").await;
+    sqlx::query("INSERT INTO agent_sessions (key, driver, session_id) VALUES ('k', 'claude', 'gone')").execute(&h.pool).await.unwrap();
+    let r = h.start("gone", json!({})).await;
+    assert_eq!(h.finish(r).await, "succeeded", "{}", h.log(r).await);
+    assert!(h.log(r).await.contains("starting a fresh one"), "{}", h.log(r).await);
+    assert_eq!(h.step(r, "a").await["output"]["session_id"], "fresh");
+    h.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn session_key_resumes_across_runs_and_falls_back_when_gone() {
     let h = harness!(|dir, cfg| {

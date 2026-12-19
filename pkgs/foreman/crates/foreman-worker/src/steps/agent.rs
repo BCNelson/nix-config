@@ -571,7 +571,16 @@ async fn run_inner(ctx: &StepCtx, input: &Value, allow_resume: bool) -> StepResu
         "exit_code": out.code,
     });
     if out.code != 0 || st.is_error {
-        let why = st.error.clone().unwrap_or_else(|| format!("{driver} exited {}: {}", out.code, out.tail(20)));
+        // Keep the CLI's own output even when a result event named the error:
+        // Claude Code reports a missing --resume session as a bare
+        // `error_during_execution` result, with "No conversation found" only
+        // on stderr, and resume_not_found() needs that text to fall back.
+        let exited = format!("{driver} exited {}: {}", out.code, out.tail(20));
+        let why = match st.error.clone() {
+            Some(e) if out.code != 0 => format!("{e} ({exited})"),
+            Some(e) => e,
+            None => exited,
+        };
         // The session survives, so a retry resumes it.
         return Err(StepError::retryable(format!("agent failed: {why}")).with_data(output));
     }
