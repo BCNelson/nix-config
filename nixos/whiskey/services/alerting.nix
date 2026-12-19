@@ -25,6 +25,14 @@ let
     (job: map (sc: sc.labels.host or null) (job.static_configs or [ ]))
     config.services.prometheus.scrapeConfigs;
 
+  # Hosts whose auto-update reboots them. A planned reboot can take 10-15
+  # minutes (vor-2: ZFS pools, slow reactivation), so these get a longer
+  # HostDown window instead of paging on every kernel-changing update.
+  rebootHosts = lib.attrNames (lib.filterAttrs
+    (_: host: host.config.services.bcnelson.autoUpdate.reboot or false)
+    (otherHosts // { ${hostname} = { inherit config; }; }));
+  rebootHostRegex = lib.concatStringsSep "|" rebootHosts;
+
   # Not 9095: that is Loki's gRPC port.
   ntfyPort = 9098;
 
@@ -83,12 +91,23 @@ let
   coreRules = [
     {
       alert = "HostDown";
-      expr = ''up{host!=""} == 0'';
+      expr = ''up{host!="", host!~"${rebootHostRegex}"} == 0'';
       for = "5m";
       labels.severity = "critical";
       annotations = {
         summary = "Host is not answering Prometheus";
         description = "node-exporter at {{ $labels.instance }} has been unreachable for 5 minutes: the host is down, off the tailnet, or node-exporter has stopped. Its checks will go stale too.";
+      };
+    }
+    {
+      # Same as HostDown, for hosts that reboot themselves after an update.
+      alert = "HostDown";
+      expr = ''up{host=~"${rebootHostRegex}"} == 0'';
+      for = "20m";
+      labels.severity = "critical";
+      annotations = {
+        summary = "Host is not answering Prometheus";
+        description = "node-exporter at {{ $labels.instance }} has been unreachable for 20 minutes (longer than an auto-update reboot takes): the host is down, off the tailnet, or node-exporter has stopped. Its checks will go stale too.";
       };
     }
     {
