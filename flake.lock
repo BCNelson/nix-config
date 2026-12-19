@@ -9,11 +9,11 @@
         "rust-overlay": "rust-overlay_2"
       },
       "locked": {
-        "lastModified": 1795680690,
-        "narHash": "sha256-Wr8aAScA6ealfWvAcpynUznekx79WafXLW/lcIg2vbM=",
+        "lastModified": 1797659226,
+        "narHash": "sha256-ixmBuxu2dDEKChJRTRB/sEg3TfovgoAi60AlyO7P8yQ=",
         "ref": "refs/heads/main",
-        "rev": "18a800dc8aa676f5ffa353d661eef5f17277085e",
-        "revCount": 19,
+        "rev": "3277750194aa56c35d84deaca10f0f27d78b7887",
+        "revCount": 20,
         "type": "git",
         "url": "https://git.bcnelson.dev/bcnelson/ABSync"
       },
@@ -1270,11 +1270,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796167054,
-        "narHash": "sha256-7WHKmHkq+uKcW5HFizUoIDCEp3Ef7c8GYOa7GAOQhag=",
+        "lastModified": 1797659226,
+        "narHash": "sha256-4G6F9XM1ep6yKe92n7Bi4woJDDUffE9RdWx9L2jm/s4=",
         "ref": "refs/heads/main",
-        "rev": "cb39e523f1671010f9b2623a1dc3e8935fb4c6a4",
-        "revCount": 92,
+        "rev": "111d18c6e8153284f21f650a820fd673374ff1fe",
+        "revCount": 93,
         "type": "git",
         "url": "https://git.bcnelson.dev/bcnelson/herdr-android"
       },
@@ -1290,11 +1290,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797414674,
-        "narHash": "sha256-thQ5ByiHf5zinfMJowaRq2KdJ9BIi/bqYUQ6l2/ZwkY=",
+        "lastModified": 1797631142,
+        "narHash": "sha256-c9rrvbLgGgexQwot/5DPVymKy+qTZk0YuGo+g38OV9I=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "e101d9a9c6366e12006d2e540d8491b6396fe568",
+        "rev": "6249d08823f93dc35cb6fdfaeab58acce9de216a",
         "type": "github"
       },
       "original": {
@@ -1312,11 +1312,11 @@
         "rust-overlay": "rust-overlay_6"
       },
       "locked": {
-        "lastModified": 1797264777,
-        "narHash": "sha256-pahI8+aclgeE/903SiA+eC+lkd4R2Luj0tAGmwOY5SQ=",
+        "lastModified": 1797659226,
+        "narHash": "sha256-fJa5nfqRoegVgp2RMiDlj1qcmXKd1UY883wzCL4wwTM=",
         "ref": "refs/heads/main",
-        "rev": "7062c740165464fd5b6077378748056617e7a43d",
-        "revCount": 316,
+        "rev": "6e4f133568397f2288ef33d5d9cbd50968756db4",
+        "revCount": 317,
         "type": "git",
         "url": "https://git.bcnelson.dev/home-first/homefirst"
       },
@@ -2044,11 +2044,11 @@
     },
     "nixpkgs-unstable-small": {
       "locked": {
-        "lastModified": 1797573681,
-        "narHash": "sha256-1QkglwJGirVwQPpnfA7wUu94YxgSuf2DrDp+mCcZ+YM=",
+        "lastModified": 1797663613,
+        "narHash": "sha256-9jjnD44CEUNjsmiDa2a8KeN1Z9ZrAhy3U7OP/SA0Aro=",
         "owner": "nixos",
         "repo": "nixpkgs",
-        "rev": "2aba0900fca9fc9945e1326c1547be52fbb93410",
+        "rev": "65f9a5f6d425dbe305d68d05b38ed47e2d852511",
         "type": "github"
       },
       "original": {
@@ -2262,11 +2262,11 @@
         "nixpkgs": "nixpkgs_9"
       },
       "locked": {
-        "lastModified": 1797583462,
-        "narHash": "sha256-6PrGMLJgBxQ2HuqbuVccR2KJy42udGqn4fK7ZiXelBY=",
+        "lastModified": 1797670798,
+        "narHash": "sha256-+tv2zdxoG1kLmwQ+Tp1RdNnEpPH4kStGnNHyOTpIutY=",
         "owner": "nix-community",
         "repo": "NUR",
-        "rev": "86c85ee1a9ff8d36f3b492766c2b2320b35bc6e2",
+        "rev": "d759809cbac83233d1afcf16719ecbf4767285e1",
         "type": "github"
       },
       "original": {
@@ -2697,11 +2697,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797580610,
-        "narHash": "sha256-yTvztENzFoHl44aZNdsOdNxVQ5RQfOhcO7C7+hGAviA=",
+        "lastModified": 1797666009,
+        "narHash": "sha256-gPhZtT84P9Pfr4iiGoQPn3jgxgXrdl/mejqc9wBjgiU=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "7fa794cf6ea35b7d64455be9972fdd967d5748d5",
+        "rev": "de366177c8e99842f0abb5cc74fcff8dadda5e9e",
         "type": "github"
       },
       "original": {
@@ -3069,11 +3069,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797556629,
-        "narHash": "sha256-orxftB6R2Y8RGMtcNyvl6rDz81o6MlTXODvMnaL+CqM=",
+        "lastModified": 1797653390,
+        "narHash": "sha256-mJpY8usW1BSEApaM87T8qPTCXXkeQBxUvCUh9eKEnhg=",
         "owner": "0xc000022070",
         "repo": "zen-browser-flake",
-        "rev": "39d32b6d85a017ded83395cf74b350c4589cdf1b",
+        "rev": "1c7bcb5438d054a4b617b4ec66243a1f74fa1b20",
         "type": "github"
       },
       "original": {
