@@ -206,17 +206,22 @@ if ! nixos-rebuild switch --flake ".#$(hostname -s)" |& tee -a "$tempfile" "$reb
             cleanup_and_exit 1
         fi
         rebootRequired=1
-    elif failed_units=$(grep -F 'warning: the following units failed:' "$rebuild_output" | sed 's/.*units failed: *//') &&
-         [ -n "$failed_units" ] &&
-         ! printf '%s\n' "$failed_units" | tr -d '\r' | tr ' ' '\n' | grep -v '^$' | grep -qvE '^session-[0-9]+\.scope$' &&
-         grep -qF 'failed (status 4)' "$rebuild_output"; then
+    elif grep -qF 'failed (status 4)' "$rebuild_output" &&
+         ! grep -qE '^error:|builder for .* failed' "$rebuild_output" &&
+         target_system=$(grep -oE '/nix/store/[^ ]+-nixos-system-[^ ]+' "$rebuild_output" | tail -n1 | tr -d "'\r") &&
+         [ -n "$target_system" ] &&
+         [ "$(readlink -f "$target_system")" == "$(readlink -f /run/current-system)" ]; then
         # switch-to-configuration exits 4 when *any* unit is failed after
-        # activation. A transient login session scope (an ssh probe that exits
-        # while systemd is still moving its PID into the cgroup: "No PIDs left
-        # to attach to the scope's control group") is a race unrelated to the
-        # new generation, which was fully activated. Treat it as success rather
-        # than burning a retry and reporting a failed deploy.
-        log "Switch only reported failed session scope(s) ($failed_units); activation completed, treating as success"
+        # activation (e.g. a login session scope losing the "No PIDs left to
+        # attach" race, or an unrelated runtime/provisioning unit), and when
+        # user activation hits a user-manager/dbus "Connection is closed"
+        # race. None of that says the new generation is bad: /run/current-system
+        # already points at it, so it was activated. Treat it as success rather
+        # than burning a retry and reporting a failed deploy, but log the
+        # failures loudly so they stay visible in Loki.
+        failed_units=$(grep -F 'the following units failed:' "$rebuild_output" | sed 's/.*units failed: *//' | tr -d '\r')
+        user_activation=$(grep -F 'user activation for' "$rebuild_output" | tr -d '\r' | tr '\n' ';')
+        log "WARNING: switch exited with status 4 but $target_system is live; treating as success (failed units: ${failed_units:-none listed}; user activation: ${user_activation:-ok})"
     else
         log "Failed to rebuild"
         rm -f "$rebuild_output"
