@@ -114,6 +114,14 @@ let
   seed = pkgs.writeShellScript "${unit}-seed" ''
     set -eu
     [ -e ${importedMarker} ] && exit 0
+    # The timer starting ${unit} while it is already running is a no-op for
+    # ${unit} but still starts this unit (Requires=), and reseeding wipes the
+    # metadata the running import has fetched so far. (It did, at 00:00 on
+    # 2026-12-19: four hours of Latter Day Kids metadata.)
+    if ${config.systemd.package}/bin/systemctl is-active --quiet ${unit}.service; then
+      echo "${unit} is running; not reseeding"
+      exit 0
+    fi
     ${lib.concatStrings (
       lib.mapAttrsToList (show: channelId: ''
         src=${lib.escapeShellArg "${tubeArchivistDir}/${channelId}"}
@@ -204,6 +212,9 @@ in
   ];
 
   systemd.services.${unit} = {
+    # An import run takes hours; a deploy must not kill it halfway (the next
+    # run picks up the new configuration).
+    restartIfChanged = false;
     # Required, so a failed seed stops the run instead of letting it
     # download every imported video again.
     requires = [ "${unit}-seed.service" ];
