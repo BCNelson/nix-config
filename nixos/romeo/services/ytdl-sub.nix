@@ -6,7 +6,7 @@
 }:
 # YouTube channels as TV shows for Silo (./silo.nix, library "YouTube"),
 # downloaded by ytdl-sub (nixpkgs' services.ytdl-sub). It replaces Tube
-# Archivist (../docker-services/defs/tubearchivist.nix), whose ID-named files
+# Archivist (a docker-compose stack, removed 2026-12-20), whose ID-named files
 # and Elasticsearch-only metadata no media server can read.
 #
 # Each channel is a show (`<show>/Season YYYY/sYYYY.eMMDDNN - <title>.mp4`)

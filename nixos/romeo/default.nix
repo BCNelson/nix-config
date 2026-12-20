@@ -257,19 +257,6 @@ in
           };
         };
       };
-      "tube.romeo.b.nel.family" = {
-        forceSSL = true;
-        enableACME = true;
-        acmeRoot = null;
-        extraConfig = ''
-          client_max_body_size 0;
-        '';
-        locations = {
-          "/" = {
-            proxyPass = "http://localhost:8001";
-          };
-        };
-      };
       "homeassistant.h.b.nel.family" = {
         forceSSL = true;
         enableACME = true;

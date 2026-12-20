@@ -5,7 +5,6 @@ let
     inherit dataDirs libx;
     envFile = paperlessEnvFile;
   };
-  tubearchivist = import ./defs/tubearchivist.nix { inherit dataDirs libx; };
 in
 {
   networkBacked = libx.createDockerComposeStackPackage {
@@ -15,7 +14,6 @@ in
       services = builtins.foldl' (a: b: a // b) { } [
         nextcloud
         paperless
-        tubearchivist
       ];
     };
   };
