@@ -9,11 +9,18 @@ in {
     ./actual.nix
     ./audiobookshelf.nix
     ./calibre-web-automated.nix
-    ./livetv.nix
+    # Off for now (2026-12-20): Silo has taken over media.nel.family. Live TV
+    # only fed Jellyfin, so it goes too. Their data is untouched -- Jellyfin's
+    # config in level5/jellyfin and cache in level7/jellyfin, live TV's sign-ins
+    # in level3/{fastchannels,prismcast} -- so importing these again (and
+    # pointing media.nel.family back at port 8096 in ../default.nix) brings
+    # them back as they were, once media.nel.family's Jellyfin vhost (removed
+    # from ../default.nix in the same commit) is restored and Silo moved off it.
+    # ./livetv.nix
+    # ./jellyfin.nix
     ./fastenhealth.nix
     ./foundryvtt.nix
     ./homebox.nix
-    ./jellyfin.nix
     ./kobodl.nix
     ./libation.nix
     ./mealie.nix

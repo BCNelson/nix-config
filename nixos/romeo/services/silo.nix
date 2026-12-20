@@ -4,9 +4,10 @@
   pkgs,
   ...
 }:
-# Silo (modules/nixos/silo.nix, pkgs/silo) -- the media server we are trying
-# next to Jellyfin (./jellyfin.nix, media.nel.family), at silo.nel.family
-# with authentik sign-in through Silo's OIDC plugin.
+# Silo (modules/nixos/silo.nix, pkgs/silo) -- the media server, at
+# media.nel.family (Jellyfin's old address; Jellyfin is off, see
+# ./default.nix) with authentik sign-in through Silo's OIDC plugin.
+# silo.nel.family, where it started, redirects there.
 #
 # Setup, libraries and settings are declared (`provision`): silo-provision
 # owns the local owner account, and people sign in through authentik --
@@ -18,7 +19,8 @@ let
 
   dataDirs = config.data.dirs;
   inherit (config.nixarr) mediaDir;
-  host = "silo.nel.family";
+  host = "media.nel.family";
+  oldHost = "silo.nel.family";
   cfg = config.services.silo;
   creds = "/run/credentials/silo.service";
   dumpDir = "${dataDirs.level2}/silo/database";
@@ -271,6 +273,14 @@ in
   ##########################################################################
   # nginx (ACME via the host's Porkbun DNS-01 for nel.family)
   ##########################################################################
+  # Apps and bookmarks set up while Silo lived here.
+  services.nginx.virtualHosts.${oldHost} = {
+    forceSSL = true;
+    enableACME = true;
+    acmeRoot = null;
+    globalRedirect = host;
+  };
+
   services.nginx.virtualHosts.${host} = {
     forceSSL = true;
     enableACME = true;
@@ -282,7 +292,7 @@ in
       ${lib.optionalString (!public) ''
         # Not public yet (see PUBLIC above): LAN and Tailscale only. The h.b
         # ingress keeps client addresses, so internet clients are refused.
-        # (LAN clients resolve silo.nel.family to 192.168.3.7 via unbound.)
+        # (LAN clients resolve media.nel.family to 192.168.3.7 via unbound.)
         allow 192.168.0.0/16;
         allow 100.64.0.0/10;
         allow fd7a:115c:a1e0::/48;

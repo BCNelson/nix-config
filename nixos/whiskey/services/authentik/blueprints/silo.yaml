@@ -31,8 +31,14 @@ entries:
       # romeo binds the plugin with callback = "stable": the fixed
       # /api/v2/auth/oauth/callback, which survives a reinstall of the plugin.
       # The per-installation form, .../oauth/<installation id>/callback, is
-      # kept for a binding without it.
+      # kept for a binding without it. Silo lives at media.nel.family; the
+      # silo.nel.family entries cover its old address (it redirects now)
+      # while romeo and whiskey deploy the move at different moments.
       redirect_uris:
+        - matching_mode: strict
+          url: https://media.nel.family/api/v2/auth/oauth/callback
+        - matching_mode: regex
+          url: '^https://media\.nel\.family/api/v2/auth/oauth/[A-Za-z0-9_-]+/callback$'
         - matching_mode: strict
           url: https://silo.nel.family/api/v2/auth/oauth/callback
         - matching_mode: regex
@@ -52,7 +58,7 @@ entries:
       name: Silo
       slug: silo
       provider: !KeyOf provider-silo
-      meta_launch_url: https://silo.nel.family/
+      meta_launch_url: https://media.nel.family/
       policy_engine_mode: any
 
   # The household and extended family may sign in; Silo makes

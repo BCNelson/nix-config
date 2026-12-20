@@ -116,27 +116,8 @@ in
   services.nginx = {
     enable = true;
     virtualHosts = {
-      "media.nel.family" = {
-        forceSSL = true;
-        enableACME = true;
-        acmeRoot = null;
-        extraConfig = ''
-          client_max_body_size 0;
-        '';
-        locations = {
-          "/" = {
-            proxyPass = "http://localhost:8096";
-            extraConfig = ''
-              proxy_set_header Range $http_range;
-              proxy_set_header If-Range $http_if_range;
-            '';
-          };
-          "~ (/jellyfin)?/socket" = {
-            proxyWebsockets = true;
-            proxyPass = "http://localhost:8096";
-          };
-        };
-      };
+      # media.nel.family is Silo's now (services/silo.nix); Jellyfin is off
+      # (see services/default.nix).
       "nextcloud.h.b.nel.family" = {
         forceSSL = true;
         enableACME = true;

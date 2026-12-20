@@ -322,16 +322,9 @@ in
         Watch = [
           {
             Silo = {
-              description = "Stream the library (new)";
-              href = "https://silo.nel.family/";
-              icon = "mdi-filmstrip";
-            };
-          }
-          {
-            Jellyfin = {
               description = "Stream the library";
               href = "https://media.nel.family/";
-              icon = "jellyfin.svg";
+              icon = "mdi-filmstrip";
             };
           }
         ];
