@@ -12,10 +12,11 @@
 # Setup, libraries and settings are declared (`provision`): silo-provision
 # owns the local owner account, and people sign in through authentik --
 # service_admins as Silo admins. Signup is off, so authentik is the only way
-# in for anyone new. PUBLIC stays false until the libraries have been seen
-# to scan.
+# in for anyone new. Public since 2026-12-20, when it took over
+# media.nel.family from Jellyfin (which was public too); set `public` false
+# to go back to LAN and Tailscale only.
 let
-  public = false;
+  public = true;
 
   dataDirs = config.data.dirs;
   inherit (config.nixarr) mediaDir;
