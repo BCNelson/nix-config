@@ -9,7 +9,7 @@
 # Archivist (a docker-compose stack, removed 2026-12-20), whose ID-named files
 # and Elasticsearch-only metadata no media server can read.
 #
-# Each channel is a show (`<show>/Season YYYY/sYYYY.eMMDDNN - <title>.mp4`)
+# Each channel is a show (`<show>/Season YYYY/sYYYY.eMMDDN - <title>.mp4`)
 # with tvshow.nfo and episode NFOs, which Silo's nfo provider reads. Silo's
 # tiers hide anything unrated, so every channel carries a content rating
 # (written as <mpaa>): group channels under `"= <genre> | = <rating>"`.
@@ -182,7 +182,17 @@ in
       config.configuration.working_directory = lib.mkForce workDir;
       subscriptions = {
         __preset__ = {
-          overrides.tv_show_directory = showsDir;
+          overrides = {
+            tv_show_directory = showsDir;
+            # Episode = MMDD then the day's upload count, one digit:
+            # s2016.e01161 is the first video of Jan 16. The preset's MMDDNN
+            # is six digits, and Silo takes at most five as an episode
+            # number (internal/naming: maxEpisodeNumberDigits), so it made
+            # no episodes at all. A 10th upload on one day carries into the
+            # next day's number with a final 0, which no real upload has.
+            episode_number = "{ %add( %mul( %int( %concat(upload_month, upload_day_padded) ), 10 ), upload_date_index ) }";
+            episode_number_padded = "{ %pad_zero( %int(episode_number), 5 ) }";
+          };
           # The Jellyfin preset leaves the container to yt-dlp (often
           # webm). mp4 is what the imported files are, and what yt-dlp
           # must expect for the import to match them.
