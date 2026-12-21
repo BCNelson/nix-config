@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// HolyArrs' ask API, as the owner key sees it. The person an ask is for is
-// named by the subject of their OIDC sign-in (forOIDCSubject), which needs
-// pkgs/holyarrs/key-for-person.patch until HolyArrs#2514 lands.
+// HolyArrs' API, as the owner key sees it. People are named by the subject
+// of their OIDC sign-in, on asks (forOIDCSubject) and when their account is
+// made or updated (ensurePerson); both need pkgs/holyarrs/key-for-person.patch
+// until HolyArrs#2514 lands.
 const (
 	forOIDCSubject = "X-Holyarrs-For-Oidc-Subject"
 	// The patch's answer when nobody signs in with that subject.
@@ -121,6 +124,56 @@ func (h *holyarrs) makeAsk(ctx context.Context, sub string, b askBody) (ask, err
 	}
 	err := h.do(ctx, http.MethodPost, "/api/v1/asks", hdr, b, &out)
 	return out.Ask, err
+}
+
+// profile is what a person's HolyArrs account is set to. Silo decides who
+// may ask, approves and counts requests, so a request reaches HolyArrs only
+// once Silo has let it through: the person asks, is approved at once, and
+// has no HolyArrs limit. Everyone is a member: nobody signs in to HolyArrs,
+// so an admin role would only widen what the key must be allowed to do.
+type profile struct {
+	Name          string   `json:"name"`
+	Role          string   `json:"role"`
+	Perms         []string `json:"perms"`
+	MaxRating     *string  `json:"max_rating,omitempty"`
+	RatingCountry string   `json:"rating_country,omitempty"`
+}
+
+func profileFor(p person, fourK bool) profile {
+	perms := []string{"ask", "auto_approve", "auto_approve_shows"}
+	if fourK {
+		perms = append(perms, "ask_four_k", "auto_approve_four_k")
+	}
+	rating := p.maxRating
+	return profile{Name: p.name, Role: "member", Perms: perms, MaxRating: &rating, RatingCountry: "US"}
+}
+
+// ensurePerson makes or updates the HolyArrs account of the person with OIDC
+// subject sub (pkgs/holyarrs/key-for-person.patch: PUT /api/v1/users/oidc:
+// <sub>), then takes off their HolyArrs ask limit. The owner comes back
+// unchanged. An age limit HolyArrs refuses (an unknown rating, or sign-in
+// skipped on the local network) is left off rather than failing the ask.
+func (h *holyarrs) ensurePerson(ctx context.Context, sub string, pr profile) error {
+	var out struct {
+		ID   int64  `json:"id"`
+		Role string `json:"role"`
+	}
+	path := "/api/v1/users/oidc:" + url.PathEscape(sub)
+	err := h.do(ctx, http.MethodPut, path, nil, pr, &out)
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && pr.MaxRating != nil && *pr.MaxRating != "" {
+		pr.MaxRating = nil
+		err = h.do(ctx, http.MethodPut, path, nil, pr, &out)
+	}
+	if err != nil {
+		return err
+	}
+	if out.Role == "owner" {
+		return nil
+	}
+	noLimit := 0
+	return h.do(ctx, http.MethodPut, "/api/v1/ask-limits/"+strconv.FormatInt(out.ID, 10), nil,
+		map[string]*int{"movies_per_week": &noLimit, "shows_per_week": &noLimit, "music_per_week": &noLimit}, nil)
 }
 
 // getAsk reads an ask as the owner, which includes its download progress.

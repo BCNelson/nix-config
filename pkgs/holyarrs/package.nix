@@ -14,12 +14,19 @@
 # ./key-for-person.patch. Built like deploy/Dockerfile: the web app with npm,
 # then one static Go program (CGO_ENABLED=0) that embeds it.
 #
+# The patch lets the owner's API key (the Silo plugin's) act for a person
+# named by their OIDC subject: ask as them (a header), and make or update
+# their account before they ever sign in (PUT /api/v1/users/oidc:<subject>),
+# so nobody needs to sign in to HolyArrs at all.
+#
 # TODO(holyarrs#2514): drop ./key-for-person.patch once upstream closes
 # https://github.com/HolyArrs/HolyArrs/issues/2514 with an implementation (an
 # API key asking for the media-server person who asked). Switch the Silo
-# plugin (pkgs/silo-holyarrs) to upstream's header, and go back to the
-# release binary (git log this file for the old package.nix and update.sh)
-# if nothing else is patched. ./update.sh reminds you while the issue is open.
+# plugin (pkgs/silo-holyarrs) to upstream's way; making people ahead of
+# sign-in is not part of #2514, so check whether upstream covers it too
+# before dropping that half. Go back to the release binary (git log this
+# file for the old package.nix and update.sh) if nothing else is patched.
+# ./update.sh reminds you while the issue is open.
 let
   pin = lib.importJSON ./source.json;
   inherit (pin) version;
@@ -93,7 +100,7 @@ in
   # test, so a release that breaks it fails here and not on romeo.
   checkPhase = ''
     runHook preCheck
-    go test ./app/backend/internal/accounts/ -run '^TestKeyActsForLinkedPerson$' -count=1
+    go test ./app/backend/internal/accounts/ -run '^(TestKeyActsForLinkedPerson|TestEditUserByOIDCSubject)$' -count=1
     runHook postCheck
   '';
 

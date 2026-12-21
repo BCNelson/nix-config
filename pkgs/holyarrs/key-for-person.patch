@@ -1,16 +1,18 @@
 diff --git a/app/backend/internal/accounts/key_for_person.go b/app/backend/internal/accounts/key_for_person.go
 new file mode 100644
-index 00000000..633c1f71
+index 00000000..39a11117
 --- /dev/null
 +++ b/app/backend/internal/accounts/key_for_person.go
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,185 @@
 +package accounts
 +
 +import (
 +	"context"
 +	"database/sql"
 +	"errors"
++	"log"
 +	"net/http"
++	"strconv"
 +	"strings"
 +
 +	"github.com/HolyArrs/holyarrs/app/backend/internal/core/webserver"
@@ -113,17 +115,92 @@ index 00000000..633c1f71
 +	}
 +	return pluginForPerson(r.Method + " " + path)
 +}
++
++// OIDCUserPrefix starts a PUT /api/v1/users/{id} address that names a person
++// by the subject of their OIDC sign-in instead of by id: "oidc:<subject>".
++// For an owner caller, someone with no account yet is made one first,
++// exactly as their first OIDC sign-in would make it (named by the body's
++// "name"), so a request app can give people a whole account (rights, age
++// limit) before they ever sign in, or without them ever signing in. If they
++// do sign in later, they land on that account.
++const OIDCUserPrefix = "oidc:"
++
++// editUserID is the person editUser changes: the {id} in the address, or the
++// one an "oidc:" address names (made when missing). done means the answer
++// has been written: a refusal, or the owner, who is never changed here.
++func (a *Auth) editUserID(w http.ResponseWriter, r *http.Request, by webserver.Caller, name *string) (id int64, created, done bool) {
++	raw := r.PathValue("id")
++	sub, isOIDC := strings.CutPrefix(raw, OIDCUserPrefix)
++	if !isOIDC {
++		id, err := strconv.ParseInt(raw, 10, 64)
++		if err != nil {
++			fail(w, http.StatusNotFound, "no such user")
++			return 0, false, true
++		}
++		return id, false, false
++	}
++	if by.Role != webserver.RoleOwner {
++		fail(w, http.StatusForbidden, "only the owner may name a person by their OIDC sign-in")
++		return 0, false, true
++	}
++	o := a.ssoNow().oidc
++	if o == nil {
++		fail(w, http.StatusConflict, "OIDC sign-in is not enabled, so an oidc: address names nobody")
++		return 0, false, true
++	}
++	if !ssoText(sub, 255) {
++		fail(w, http.StatusBadRequest, "an oidc: address needs the subject after it")
++		return 0, false, true
++	}
++	display := sub
++	if name != nil && ssoText(strings.TrimSpace(*name), 200) {
++		display = strings.TrimSpace(*name)
++	}
++	ctx := r.Context()
++	_, _, _, err := ssoLinkedUser(ctx, a.s.Read(), "oidc", o.opt.Issuer, sub)
++	created = errors.Is(err, sql.ErrNoRows)
++	if err != nil && !created {
++		serverError(w, "edit user", err)
++		return 0, false, true
++	}
++	// No group role: a new person is a member with the new-people rights,
++	// and someone who has an account keeps their role.
++	id, _, err = a.ssoIdentityRole(ctx, "oidc", o.opt.Issuer, sub, display, true, "")
++	switch {
++	case errors.Is(err, errDisabled):
++		fail(w, http.StatusForbidden, "that person's HolyArrs account is turned off")
++		return 0, false, true
++	case err != nil:
++		serverError(w, "edit user", err)
++		return 0, false, true
++	}
++	if created {
++		log.Printf("auth: user %d made for an OIDC subject by user %d", id, by.UserID)
++	}
++	var role string
++	if err := a.s.Read().QueryRowContext(ctx, "SELECT role FROM users WHERE id = ?", id).Scan(&role); err != nil {
++		serverError(w, "edit user", err)
++		return 0, false, true
++	}
++	if role == webserver.RoleOwner {
++		// The owner has every right and no limit; nothing to change.
++		writeJSON(w, http.StatusOK, map[string]any{"id": id, "role": role, "created": false})
++		return 0, false, true
++	}
++	return id, created, false
++}
 diff --git a/app/backend/internal/accounts/key_for_person_test.go b/app/backend/internal/accounts/key_for_person_test.go
 new file mode 100644
-index 00000000..52a123b3
+index 00000000..5845b5b3
 --- /dev/null
 +++ b/app/backend/internal/accounts/key_for_person_test.go
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,242 @@
 +package accounts
 +
 +import (
 +	"context"
 +	"database/sql"
++	"encoding/json"
 +	"fmt"
 +	"net/http"
 +	"net/http/httptest"
@@ -274,6 +351,92 @@ index 00000000..52a123b3
 +		t.Fatalf("oidc off: %d %s", code, out)
 +	}
 +}
++
++func TestEditUserByOIDCSubject(t *testing.T) {
++	const iss = "https://auth.example.test/application/o/holyarrs/"
++	f := keyPersonFixture(t)
++	ctx := context.Background()
++	own := ownerOf(t, f)
++	key := ownerKey(t, f, own, `["all"]`)
++	put := func(key, sub, body string) (int, map[string]any) {
++		t.Helper()
++		resp, out := call(t, client(t), "PUT", f.srv.URL+"/api/v1/users/"+OIDCUserPrefix+sub, body, map[string]string{"X-Api-Key": key})
++		var v map[string]any
++		_ = json.Unmarshal([]byte(out), &v)
++		if v == nil {
++			v = map[string]any{"raw": out}
++		}
++		return resp.StatusCode, v
++	}
++
++	// OIDC off: an oidc: address names nobody.
++	if code, v := put(key, "uuid-cy", `{"name":"cy"}`); code != 409 {
++		t.Fatalf("oidc off: %d %v", code, v)
++	}
++	f.a.sso.Store(&ssoState{oidc: &oidcRuntime{opt: OIDCOptions{Issuer: iss}}})
++
++	// Made on first use, with the whole profile in the same call.
++	profile := `{"name":"cy","perms":["ask","auto_approve","auto_approve_shows"],"max_rating":"PG-13","rating_country":"US"}`
++	code, v := put(key, "uuid-cy", profile)
++	if code != 200 || v["created"] != true || v["max_rating"] != "PG-13" {
++		t.Fatalf("make: %d %v", code, v)
++	}
++	id := int64(v["id"].(float64))
++	var name, perms, rating string
++	if err := f.s.Read().QueryRow("SELECT name, perms, max_rating FROM users WHERE id = ?", id).Scan(&name, &perms, &rating); err != nil {
++		t.Fatal(err)
++	}
++	if name != "cy" || perms != `["ask","auto_approve","auto_approve_shows"]` || rating != "PG-13" {
++		t.Fatalf("stored: %s %s %s", name, perms, rating)
++	}
++	// Then found by the same subject: asks run as them, and a repeat edits
++	// the same account.
++	if resp, out := call(t, client(t), "POST", f.srv.URL+"/api/v1/asks", `{}`, map[string]string{"X-Api-Key": key, KeyForOIDCSubjectHeader: "uuid-cy"}); resp.StatusCode != 200 || out != fmt.Sprintf("%d cy api_key", id) {
++		t.Fatalf("ask as cy: %d %s", resp.StatusCode, out)
++	}
++	if code, v := put(key, "uuid-cy", `{"name":"someone else","max_rating":""}`); code != 200 || v["created"] != false || int64(v["id"].(float64)) != id || v["max_rating"] != "" {
++		t.Fatalf("again: %d %v", code, v)
++	}
++
++	// The owner is found but never changed.
++	if err := f.s.WriteCore(ctx, func(tx *sql.Tx) error {
++		return insertSSOLink(ctx, tx, "oidc", iss, "uuid-owner", 1, "luis", "")
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if code, v := put(key, "uuid-owner", profile); code != 200 || v["role"] != "owner" || v["created"] != false {
++		t.Fatalf("owner: %d %v", code, v)
++	}
++
++	// Refusals: a bad subject, someone turned off, and anyone but the owner.
++	if code, v := put(key, "%20", profile); code != 400 {
++		t.Fatalf("blank subject: %d %v", code, v)
++	}
++	if err := f.s.WriteCore(ctx, func(tx *sql.Tx) error {
++		_, err := tx.Exec("UPDATE users SET state = 'disabled' WHERE id = ?", id)
++		return err
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if code, v := put(key, "uuid-cy", profile); code != 403 {
++		t.Fatalf("turned off: %d %v", code, v)
++	}
++	adm := join(t, f, invite(t, f, own, `{"role":"admin"}`), "ada")
++	if err := f.s.WriteCore(ctx, func(tx *sql.Tx) error {
++		_, err := tx.Exec(`UPDATE users SET perms = '["settings","users"]' WHERE name = 'ada'`)
++		return err
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if code, v := put(ownerKey(t, f, adm, `["all"]`), "uuid-dot", profile); code != 403 {
++		t.Fatalf("admin key: %d %v", code, v)
++	}
++	var n int
++	_ = f.s.Read().QueryRow("SELECT count(*) FROM sso_links WHERE subject = 'uuid-dot'").Scan(&n)
++	if n != 0 {
++		t.Fatal("an admin key made a person")
++	}
++}
 diff --git a/app/backend/internal/accounts/middleware.go b/app/backend/internal/accounts/middleware.go
 index 35851d92..bb30b27e 100644
 --- a/app/backend/internal/accounts/middleware.go
@@ -290,3 +453,47 @@ index 35851d92..bb30b27e 100644
  			next.ServeHTTP(w, r.WithContext(webserver.ContextWith(r.Context(), who)))
  			return
  		}
+diff --git a/app/backend/internal/accounts/users.go b/app/backend/internal/accounts/users.go
+index 69401677..245051cc 100644
+--- a/app/backend/internal/accounts/users.go
++++ b/app/backend/internal/accounts/users.go
+@@ -205,11 +205,6 @@ func (a *Auth) editUser(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	by, _ := webserver.From(r.Context())
+-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+-	if err != nil {
+-		fail(w, http.StatusNotFound, "no such user")
+-		return
+-	}
+ 	var body struct {
+ 		Role          *string   `json:"role"`
+ 		Perms         *[]string `json:"perms"`
+@@ -218,11 +213,17 @@ func (a *Auth) editUser(w http.ResponseWriter, r *http.Request) {
+ 		RatingCountry *string   `json:"rating_country"`
+ 		HiddenParts   *[]string `json:"hidden_parts"`
+ 		PersonalView  *bool     `json:"personal_view"`
++		// Name is for a person made by an "oidc:<subject>" address.
++		Name *string `json:"name"`
+ 	}
+ 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+ 		fail(w, http.StatusBadRequest, `send {"role": "...", "perms": [...], "state": "active|disabled"}`)
+ 		return
+ 	}
++	id, created, done := a.editUserID(w, r, by, body.Name)
++	if done {
++		return
++	}
+ 	role, state, permsRaw, maxRating, country, err := userForEdit(r.Context(), a.s.Read(), id)
+ 	if errors.Is(err, sql.ErrNoRows) {
+ 		fail(w, http.StatusNotFound, "no such user")
+@@ -346,7 +347,8 @@ func (a *Auth) editUser(w http.ResponseWriter, r *http.Request) {
+ 			map[string]any{"role": newRole, "state": newState})
+ 	}
+ 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "role": newRole, "state": newState,
+-		"perms": webserver.Caller{Role: newRole, Perms: perms}.Effective(), "max_rating": maxRating, "rating_country": country})
++		"perms": webserver.Caller{Role: newRole, Perms: perms}.Effective(), "max_rating": maxRating, "rating_country": country,
++		"created": created})
+ }
+ 
+ func (a *Auth) resetUserTwoFactor(w http.ResponseWriter, r *http.Request) {

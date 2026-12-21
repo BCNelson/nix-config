@@ -80,7 +80,7 @@
               {
                 "key": "unlinked",
                 "label": "Requests from people HolyArrs doesn't know",
-                "description": "People who have never signed in to HolyArrs, or whose Silo account has no sign-in identity. Fail: the request fails and tells them to sign in to HolyArrs. Ask as the owner: the ask is the HolyArrs owner's.",
+                "description": "People whose Silo account has no identity at the shared sign-in, so HolyArrs can't be given an account for them. Everyone else gets a HolyArrs account made from their Silo one on their first request. Fail: the request fails and says why. Ask as the owner: the ask is the HolyArrs owner's.",
                 "control": "ADMIN_FORM_CONTROL_SELECT",
                 "default_value": "fail",
                 "options": [

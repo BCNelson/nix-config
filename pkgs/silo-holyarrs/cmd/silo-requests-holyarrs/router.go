@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,7 +27,19 @@ type router struct {
 	pluginv1.UnimplementedRequestRouterServer
 	silo atomic.Pointer[silo]
 	now  func() time.Time
+
+	mu     sync.Mutex
+	synced map[string]syncEntry // by OIDC subject
 }
+
+type syncEntry struct {
+	mark string
+	at   time.Time
+}
+
+// syncEvery is how long an account just brought up to date is trusted to
+// stay so; a changed Silo profile is sent at once.
+const syncEvery = 10 * time.Minute
 
 type connection struct {
 	id         string
@@ -80,10 +94,11 @@ func askFor(d *pluginv1.RequestDescriptor) (askBody, error) {
 	return askBody{}, fmt.Errorf("HolyArrs does not take %q requests here", d.GetMediaType())
 }
 
-// Fulfill makes one HolyArrs ask per quality, in the requester's own name
-// when HolyArrs knows them, so their limits, auto-approve and 4K rights
-// apply. HolyArrs takes movies and shows alike, so it is one connection;
-// with routes, Silo hands over only the chosen one anyway.
+// Fulfill makes one HolyArrs ask per quality, in the requester's own name:
+// their HolyArrs account is made (or brought up to date) from their Silo
+// account first, so they never need to sign in to HolyArrs. HolyArrs takes
+// movies and shows alike, so it is one connection; with routes, Silo hands
+// over only the chosen one anyway.
 func (r *router) Fulfill(ctx context.Context, req *pluginv1.FulfillRequest) (*pluginv1.FulfillResponse, error) {
 	if len(req.GetConnections()) == 0 {
 		return &pluginv1.FulfillResponse{Message: "no HolyArrs connection"}, nil
@@ -93,11 +108,15 @@ func (r *router) Fulfill(ctx context.Context, req *pluginv1.FulfillRequest) (*pl
 	if err != nil {
 		return &pluginv1.FulfillResponse{Message: err.Error()}, nil
 	}
-	sub, err := r.silo.Load().subject(ctx, req.GetRequest().GetRequesterUserId())
+	p, err := r.silo.Load().person(ctx, req.GetRequest().GetRequesterUserId())
+	if err == nil && p.sub != "" {
+		err = r.ensure(ctx, conn, p)
+	}
 	if err != nil {
 		// Silo tries a failed fulfilment again later.
 		return &pluginv1.FulfillResponse{Message: err.Error()}, nil
 	}
+	sub := p.sub
 	out := &pluginv1.FulfillResponse{}
 	for _, q := range req.GetQualities() {
 		if q.GetIs4K() && !conn.supports4K {
@@ -126,8 +145,34 @@ func (r *router) Fulfill(ctx context.Context, req *pluginv1.FulfillRequest) (*pl
 	return out, nil
 }
 
-// ask asks as the person with subject sub, falling back to the owner only
-// when the connection says so.
+// ensure brings the person's HolyArrs account in line with their Silo one,
+// at most every syncEvery for an unchanged profile.
+func (r *router) ensure(ctx context.Context, conn connection, p person) error {
+	pr := profileFor(p, conn.supports4K)
+	raw, _ := json.Marshal(pr)
+	mark := conn.holyarrs.base + "\x00" + string(raw)
+	now := r.now()
+	r.mu.Lock()
+	e, ok := r.synced[p.sub]
+	r.mu.Unlock()
+	if ok && e.mark == mark && now.Sub(e.at) < syncEvery {
+		return nil
+	}
+	if err := conn.holyarrs.ensurePerson(ctx, p.sub, pr); err != nil {
+		return fmt.Errorf("making your HolyArrs account: %w", err)
+	}
+	r.mu.Lock()
+	if r.synced == nil {
+		r.synced = map[string]syncEntry{}
+	}
+	r.synced[p.sub] = syncEntry{mark, now}
+	r.mu.Unlock()
+	return nil
+}
+
+// ask asks as the person with subject sub. Someone without one (a Silo
+// account with no sign-in through the provider) is asked for as the owner
+// only when the connection says so.
 func (r *router) ask(ctx context.Context, conn connection, sub string, b askBody) (ask, error) {
 	if sub != "" {
 		a, err := conn.holyarrs.makeAsk(ctx, sub, b)
@@ -137,7 +182,7 @@ func (r *router) ask(ctx context.Context, conn connection, sub string, b askBody
 		}
 	}
 	if conn.unlinked != unlinkedOwner {
-		return ask{}, errors.New("HolyArrs has no account for you yet: sign in to HolyArrs once, then request again")
+		return ask{}, errors.New("your Silo account doesn't sign in through the shared sign-in, so HolyArrs can't tell who you are")
 	}
 	return conn.holyarrs.makeAsk(ctx, "", b)
 }

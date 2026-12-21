@@ -138,6 +138,10 @@ testers.runNixOSTest {
         assert out.endswith(" 403") and "OIDC sign-in is not enabled" in out, out
         out = ask(hkey, "X-Holyarrs-For-Silo-User: 7")
         assert out.endswith(" 403") and "no HolyArrs account" in out, out
+        out = machine.succeed(
+            f"curl -s -w ' %{{http_code}}' -X PUT -H 'X-Api-Key: {hkey}' -H 'content-type: application/json' "
+            f"-d '{{\"name\":\"ana\"}}' http://127.0.0.1:{port}/api/v1/users/oidc:uuid-ana")
+        assert out.endswith(" 409") and "OIDC sign-in is not enabled" in out, out
 
     with subtest("provisioning again changes nothing"):
         cursor = machine.succeed("journalctl -n0 --show-cursor | sed -n 's/^-- cursor: //p'").strip()
