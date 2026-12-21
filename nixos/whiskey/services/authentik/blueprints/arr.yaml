@@ -48,6 +48,59 @@ entries:
     attrs:
       enabled: true
 
+  # Board games at games.nel.family on romeo (nixos/romeo/services/boardgames.nix).
+  # Its own forward_single provider, because the family plays too and the
+  # shared provider above admits service_admins only. Defined in this file
+  # because the outpost entry below must list it, and !KeyOf only reaches
+  # entries in the same blueprint. romeo names the vhost in X-Forwarded-Host,
+  # which is how the outpost picks this provider (see the
+  # /outpost.goauthentik.io location in ../../authentik.nix).
+  - model: authentik_providers_proxy.proxyprovider
+    id: provider-boardgames
+    identifiers:
+      name: boardgames
+    attrs:
+      name: boardgames
+      mode: forward_single
+      external_host: https://games.nel.family
+      authorization_flow:
+        !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow:
+        !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+  - model: authentik_core.application
+    id: app-boardgames
+    identifiers:
+      slug: boardgames
+    attrs:
+      name: Board Games
+      slug: boardgames
+      provider: !KeyOf provider-boardgames
+      meta_launch_url: https://games.nel.family/
+      policy_engine_mode: any
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-boardgames
+      group: !Find [authentik_core.group, [name, household]]
+      order: 0
+    attrs:
+      enabled: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-boardgames
+      group: !Find [authentik_core.group, [name, extended_family]]
+      order: 1
+    attrs:
+      enabled: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-boardgames
+      group: !Find [authentik_core.group, [name, service_admins]]
+      order: 2
+    attrs:
+      enabled: true
+
   # Forward auth is answered by an outpost. The embedded one inside authentik
   # on whiskey serves /outpost.goauthentik.io on auth.nel.family, so romeo just
   # proxies there; no separate outpost service or API token to manage.
@@ -61,3 +114,4 @@ entries:
     attrs:
       providers:
         - !KeyOf provider-arr
+        - !KeyOf provider-boardgames

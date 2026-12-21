@@ -56,6 +56,7 @@ in {
     ./graphene-ota.nix
     ./silo.nix
     ./ytdl-sub.nix
+    ./boardgames.nix
   ];
 
   systemd.timers.podman-auto-update = {

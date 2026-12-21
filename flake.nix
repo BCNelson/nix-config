@@ -124,6 +124,13 @@
       inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
 
+    # Board games web server + wasm client, at games.nel.family on romeo
+    # (nixos/romeo/services/boardgames.nix). Must stay public. Not following
+    # our nixpkgs: its Rust toolchain comes from rust-toolchain.toml via
+    # devenv's rust-overlay, and its own nixpkgs is the one its builds were
+    # checked against.
+    boardgames.url = "git+https://git.bcnelson.dev/bcnelson/boardgames";
+
     system-manager = {
       url = "github:numtide/system-manager";
       inputs.nixpkgs.follows = "nixpkgs-unstable";

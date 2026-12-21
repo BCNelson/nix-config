@@ -295,6 +295,26 @@ in {
       proxyPass = "https://localhost:9443";
       proxyWebsockets = true;
     };
+    # The embedded outpost picks its provider by X-Forwarded-Host, falling
+    # back to Host. romeo's forward-auth vhosts all reach it here as
+    # Host: auth.nel.family; one with its own forward_single provider says
+    # which vhost it is in X-Forwarded-Host (`outpostHost` in
+    # nixos/romeo/authentik-forward-auth.nix). recommendedProxySettings would
+    # overwrite that with $host, so the headers are set here instead. A
+    # browser that comes here directly sends none, and nginx drops the empty
+    # value, so it lands on the shared forward_domain provider as before.
+    locations."/outpost.goauthentik.io" = {
+      proxyPass = "https://localhost:9443";
+      recommendedProxySettings = false;
+      extraConfig = ''
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_x_forwarded_host;
+        proxy_http_version 1.1;
+      '';
+    };
   };
 
   # Idle timeout for authentik sessions, which authentik doesn't have: its

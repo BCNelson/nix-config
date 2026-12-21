@@ -17,10 +17,20 @@
 # The outpost is reached by name at request time (resolver + variable) rather
 # than resolved at config load, so nginx still starts if unbound is not up yet
 # or whiskey is unreachable; only the gated vhosts fail until it is.
+#
+# `outpostHost = "<vhost>";` (optional, removed before the locations are used)
+# answers this vhost from its own forward_single provider instead, whose
+# external_host is that vhost -- for apps that need a different policy than
+# the shared one (e.g. ./services/boardgames.nix). The outpost finds the
+# provider by X-Forwarded-Host, which whiskey's auth.nel.family passes through
+# on /outpost.goauthentik.io for this reason.
 let
   authentikHost = "auth.nel.family";
 in
-  locations:
+  args: let
+    outpostHost = args.outpostHost or null;
+    locations = builtins.removeAttrs args ["outpostHost"];
+  in
     locations
     // {
       "/" =
@@ -51,6 +61,11 @@ in
           proxy_ssl_server_name on;
           proxy_set_header Host ${authentikHost};
           proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+          ${
+            if outpostHost == null
+            then ""
+            else "proxy_set_header X-Forwarded-Host ${outpostHost};"
+          }
           proxy_pass_request_body off;
           proxy_set_header Content-Length "";
           auth_request_set $auth_cookie $upstream_http_set_cookie;
