@@ -1,0 +1,10 @@
+{
+  "version": "1.4.12",
+  "hash": "sha256-m1wbyn+JL+HHzJfcAnXJyzGHkvcNB4vX6V++5o+1cU4=",
+  "npmDepsHash": "sha256-yUaFA4Bfc8Udk9x8nn8e9tbJI6umxwP1uIgKIiwYejI=",
+  "vendorHash": "sha256-VN+q26F1dmnSBbqvkHFIwehcT7tw7MUXdgUUP2Mju6M=",
+  "go": {
+    "version": "1.27.5",
+    "hash": "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k="
+  }
+}

@@ -1,0 +1,292 @@
+diff --git a/app/backend/internal/accounts/key_for_person.go b/app/backend/internal/accounts/key_for_person.go
+new file mode 100644
+index 00000000..633c1f71
+--- /dev/null
++++ b/app/backend/internal/accounts/key_for_person.go
+@@ -0,0 +1,109 @@
++package accounts
++
++import (
++	"context"
++	"database/sql"
++	"errors"
++	"net/http"
++	"strings"
++
++	"github.com/HolyArrs/holyarrs/app/backend/internal/core/webserver"
++)
++
++// A request app on the media server (Silo, or anything that knows who asked)
++// holds one owner API key, yet each ask should be the asker's own: their
++// limits, auto-approve and 4K rights, and their name on it. These headers
++// name that person by an account HolyArrs already links to them:
++//
++//   - KeyForSiloUserHeader: a Silo account id, linked by Sign in with Silo or
++//     a Silo media link (#2514).
++//   - KeyForOIDCSubjectHeader: the subject ("sub") of the OIDC sign-in
++//     HolyArrs uses now, for a media server that signs people in through the
++//     same identity provider. It counts only when that provider gives each
++//     person one subject across apps (authentik's user_uuid, Keycloak), which
++//     is the owner's to know when they set it up.
++//
++// Only an owner key may name someone, and only on the routes a plugin may act
++// for a person on (requests, limits, follows). The call then runs as that
++// person, with the key's scopes on top. Nobody found is a 403, never a quiet
++// fall back to the owner, so the app can choose what to do.
++const (
++	KeyForSiloUserHeader    = "X-Holyarrs-For-Silo-User"
++	KeyForOIDCSubjectHeader = "X-Holyarrs-For-Oidc-Subject"
++)
++
++var errKeyForPerson = errors.New("no HolyArrs account is linked to that person")
++
++// keyForPerson turns an owner key's call into the named person's, when the
++// request names one; who is returned unchanged otherwise.
++func (a *Auth) keyForPerson(ctx context.Context, r *http.Request, who webserver.Caller) (webserver.Caller, error) {
++	silo := strings.TrimSpace(r.Header.Get(KeyForSiloUserHeader))
++	sub := strings.TrimSpace(r.Header.Get(KeyForOIDCSubjectHeader))
++	if silo == "" && sub == "" {
++		return who, nil
++	}
++	switch {
++	case silo != "" && sub != "":
++		return who, errors.New("send " + KeyForSiloUserHeader + " or " + KeyForOIDCSubjectHeader + ", not both")
++	case who.Role != webserver.RoleOwner || isApp(who) || len(who.MCPGroups) > 0 || who.HasScope(webserver.ScopeMCP):
++		return who, errors.New("only an owner API key may act for a person")
++	case !keyForPersonRoute(r):
++		return who, errors.New("an API key acts for a person only on requests, limits and follows")
++	case len(silo) > 200 || len(sub) > 1000:
++		return who, errKeyForPerson
++	}
++	id, err := a.keyPersonID(ctx, silo, sub)
++	if err != nil {
++		return who, err
++	}
++	var p webserver.Caller
++	perms, err := activeCaller(ctx, a.s.Read(), id, &p)
++	if err != nil {
++		return who, errKeyForPerson
++	}
++	a.fill(&p, perms)
++	p.Via, p.KeyID, p.Scopes = "api_key", who.KeyID, who.Scopes
++	return p, nil
++}
++
++// keyPersonID finds the active person a Silo id or OIDC subject is linked to.
++func (a *Auth) keyPersonID(ctx context.Context, silo, sub string) (int64, error) {
++	var (
++		id    int64
++		state string
++		err   error
++	)
++	// Removed people keep their links until the purge; they name nobody.
++	const pick = `SELECT u.id, u.state FROM users u WHERE u.removed_at = '' AND u.id = `
++	if silo != "" {
++		err = a.s.Read().QueryRowContext(ctx, pick+`(SELECT user_id FROM user_links WHERE provider = ? AND external_id = ?)`,
++			ProviderSilo, silo).Scan(&id, &state)
++	} else {
++		o := a.ssoNow().oidc
++		if o == nil {
++			return 0, errors.New("OIDC sign-in is not enabled, so " + KeyForOIDCSubjectHeader + " names nobody")
++		}
++		err = a.s.Read().QueryRowContext(ctx, pick+`(SELECT user_id FROM sso_links WHERE kind = 'oidc' AND issuer = ? AND subject = ?)`,
++			o.opt.Issuer, sub).Scan(&id, &state)
++	}
++	switch {
++	case errors.Is(err, sql.ErrNoRows):
++		return 0, errKeyForPerson
++	case err != nil:
++		return 0, err
++	case state != "active":
++		return 0, errors.New("that person's HolyArrs account is turned off")
++	}
++	return id, nil
++}
++
++// keyForPersonRoute says whether r is on a route a plugin may act for a
++// person on. The mux has not matched yet, so this reads the path (the URL
++// base is already off); an odd path is simply refused.
++func keyForPersonRoute(r *http.Request) bool {
++	path := r.URL.Path
++	if strings.Contains(path, "..") || strings.Contains(path, "//") {
++		return false
++	}
++	return pluginForPerson(r.Method + " " + path)
++}
+diff --git a/app/backend/internal/accounts/key_for_person_test.go b/app/backend/internal/accounts/key_for_person_test.go
+new file mode 100644
+index 00000000..52a123b3
+--- /dev/null
++++ b/app/backend/internal/accounts/key_for_person_test.go
+@@ -0,0 +1,155 @@
++package accounts
++
++import (
++	"context"
++	"database/sql"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"github.com/HolyArrs/holyarrs/app/backend/internal/core/database"
++	"github.com/HolyArrs/holyarrs/app/backend/internal/core/secrets"
++	"github.com/HolyArrs/holyarrs/app/backend/internal/core/webserver"
++)
++
++// keyPersonFixture is gated() with routes that say who the call ran as.
++func keyPersonFixture(t *testing.T) *fixture {
++	t.Helper()
++	s, err := database.Open(t.TempDir(), database.Options{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = s.Close() })
++	v, err := secrets.Open(context.Background(), s, make([]byte, secrets.KeySize))
++	if err != nil {
++		t.Fatal(err)
++	}
++	c := newClock()
++	a := New(s, Options{Now: c.now, Vault: v, fastHash: true})
++	whoAmI := func(w http.ResponseWriter, r *http.Request) {
++		who, _ := webserver.From(r.Context())
++		fmt.Fprintf(w, "%d %s %s", who.UserID, who.Name, who.Via)
++	}
++	m := http.NewServeMux()
++	m.HandleFunc("POST /api/v1/asks", whoAmI)
++	m.HandleFunc("GET /api/v1/asks", whoAmI)
++	m.HandleFunc("POST /api/v1/titles", whoAmI)
++	a.Routes(m)
++	srv := httptest.NewServer(a.Middleware(webserver.RecordRouteHits(Gate(m))))
++	t.Cleanup(srv.Close)
++	return &fixture{srv: srv, a: a, s: s, clock: c}
++}
++
++func ownerKey(t *testing.T, f *fixture, own person, scopes string) string {
++	t.Helper()
++	resp, out := own.do(t, f, "POST", "/api/v1/auth/keys", `{"label":"silo","scopes":`+scopes+`}`)
++	if resp.StatusCode != http.StatusCreated {
++		t.Fatalf("new key: %d %s", resp.StatusCode, out)
++	}
++	var k struct {
++		Key string `json:"key"`
++	}
++	jsonOf(t, out, &k)
++	return k.Key
++}
++
++func TestKeyActsForLinkedPerson(t *testing.T) {
++	const iss = "https://auth.example.test/application/o/holyarrs/"
++	f := keyPersonFixture(t)
++	ctx := context.Background()
++	own := ownerOf(t, f)
++	key := ownerKey(t, f, own, `["all"]`)
++
++	// ana signs in through OIDC; bo has a Silo link; cy is a member who
++	// never asks; dee is turned off.
++	ana, _, err := f.a.ssoIdentityRole(ctx, "oidc", iss, "uuid-ana", "ana", true, webserver.RoleMember)
++	if err != nil {
++		t.Fatal(err)
++	}
++	dee, _, err := f.a.ssoIdentityRole(ctx, "oidc", iss, "uuid-dee", "dee", true, webserver.RoleMember)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, _, err := f.a.ssoIdentityRole(ctx, "oidc", "https://elsewhere.test/", "uuid-ana-elsewhere", "ana2", true, webserver.RoleMember); err != nil {
++		t.Fatal(err)
++	}
++	if err := f.s.WriteCore(ctx, func(tx *sql.Tx) error {
++		if _, err := tx.Exec(`INSERT INTO users (created_at, created_by, updated_at, updated_by, name, role, password_hash, perms)
++			VALUES ('', '', '', '', 'bo', 'member', '', '["ask"]')`); err != nil {
++			return err
++		}
++		if _, err := tx.Exec(`INSERT INTO user_links (user_id, provider, external_id, external_name, created_at)
++			VALUES ((SELECT id FROM users WHERE name = 'bo'), 'silo', '7', 'bo', '')`); err != nil {
++			return err
++		}
++		_, err := tx.Exec("UPDATE users SET state = 'disabled' WHERE id = ?", dee)
++		return err
++	}); err != nil {
++		t.Fatal(err)
++	}
++	f.a.sso.Store(&ssoState{oidc: &oidcRuntime{opt: OIDCOptions{Issuer: iss}}})
++
++	ask := func(method, path, key string, hdr map[string]string) (int, string) {
++		t.Helper()
++		h := map[string]string{"X-Api-Key": key}
++		for k, v := range hdr {
++			h[k] = v
++		}
++		resp, out := call(t, client(t), method, f.srv.URL+path, `{}`, h)
++		return resp.StatusCode, out
++	}
++	sub := func(s string) map[string]string { return map[string]string{KeyForOIDCSubjectHeader: s} }
++
++	// No header: the owner, as before.
++	if code, out := ask("POST", "/api/v1/asks", key, nil); code != 200 || !strings.HasSuffix(out, "luis api_key") {
++		t.Fatalf("plain key: %d %s", code, out)
++	}
++	// By OIDC subject, and by Silo id.
++	if code, out := ask("POST", "/api/v1/asks", key, sub("uuid-ana")); code != 200 || out != fmt.Sprintf("%d ana api_key", ana) {
++		t.Fatalf("for ana: %d %s", code, out)
++	}
++	if code, out := ask("POST", "/api/v1/asks", key, map[string]string{KeyForSiloUserHeader: "7"}); code != 200 || !strings.HasSuffix(out, " bo api_key") {
++		t.Fatalf("for bo: %d %s", code, out)
++	}
++	// Refusals, never a fall back to the owner.
++	for name, tc := range map[string]struct {
++		method, path string
++		hdr          map[string]string
++		want         string
++	}{
++		"unknown subject":       {"POST", "/api/v1/asks", sub("uuid-nobody"), "no HolyArrs account"},
++		"another issuer":        {"POST", "/api/v1/asks", sub("uuid-ana-elsewhere"), "no HolyArrs account"},
++		"turned off":            {"POST", "/api/v1/asks", sub("uuid-dee"), "turned off"},
++		"unknown silo id":       {"POST", "/api/v1/asks", map[string]string{KeyForSiloUserHeader: "8"}, "no HolyArrs account"},
++		"both headers":          {"POST", "/api/v1/asks", map[string]string{KeyForSiloUserHeader: "7", KeyForOIDCSubjectHeader: "uuid-ana"}, "not both"},
++		"not a person route":    {"POST", "/api/v1/titles", sub("uuid-ana"), "only on requests"},
++		"reading is not acting": {"GET", "/api/v1/asks", sub("uuid-ana"), "only on requests"},
++		"sneaky path":           {"POST", "/api/v1/asks/../titles", sub("uuid-ana"), "only on requests"},
++	} {
++		if code, out := ask(tc.method, tc.path, key, tc.hdr); code != 403 || !strings.Contains(out, tc.want) {
++			t.Errorf("%s: %d %s", name, code, out)
++		}
++	}
++
++	// A non-owner's key may not name anyone.
++	tok := invite(t, f, own, `{"role":"admin"}`)
++	adm := join(t, f, tok, "ada")
++	if err := f.s.WriteCore(ctx, func(tx *sql.Tx) error {
++		_, err := tx.Exec(`UPDATE users SET perms = '["settings"]' WHERE name = 'ada'`)
++		return err
++	}); err != nil {
++		t.Fatal(err)
++	}
++	admKey := ownerKey(t, f, adm, `["all"]`)
++	if code, out := ask("POST", "/api/v1/asks", admKey, sub("uuid-ana")); code != 403 || !strings.Contains(out, "only an owner API key") {
++		t.Fatalf("admin key: %d %s", code, out)
++	}
++
++	// OIDC off: the subject names nobody.
++	f.a.sso.Store(&ssoState{})
++	if code, out := ask("POST", "/api/v1/asks", key, sub("uuid-ana")); code != 403 || !strings.Contains(out, "not enabled") {
++		t.Fatalf("oidc off: %d %s", code, out)
++	}
++}
+diff --git a/app/backend/internal/accounts/middleware.go b/app/backend/internal/accounts/middleware.go
+index 35851d92..bb30b27e 100644
+--- a/app/backend/internal/accounts/middleware.go
++++ b/app/backend/internal/accounts/middleware.go
+@@ -131,6 +131,11 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
+ 				fail(w, http.StatusUnauthorized, "API key not accepted")
+ 				return
+ 			}
++			var err error
++			if who, err = a.keyForPerson(r.Context(), r, who); err != nil {
++				fail(w, http.StatusForbidden, err.Error())
++				return
++			}
+ 			next.ServeHTTP(w, r.WithContext(webserver.ContextWith(r.Context(), who)))
+ 			return
+ 		}

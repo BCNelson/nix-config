@@ -1,0 +1,106 @@
+{
+  "plugin_id": "bcnelson.requests.holyarrs",
+  "version": "0.2.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "presentation": {
+    "display_name": "HolyArrs Requests",
+    "summary": "Send Silo movie and series requests to HolyArrs, asked in each requester's own name.",
+    "description_markdown": "Turns Silo requests into HolyArrs asks. When Silo and HolyArrs both sign people in through the same OIDC provider, and it gives each person one subject in every app (authentik's user UUID, Keycloak), each ask is made as the person who requested it, with their own HolyArrs limits, auto-approve and 4K rights. Needs a HolyArrs that accepts `X-Holyarrs-For-Oidc-Subject` on an owner API key.",
+    "setup_markdown": "Under Silo, set this Silo's own address, a Silo admin API key (to read who requesters are) and the OIDC issuer Silo signs people in with. Then add a request connection with HolyArrs' address and an owner API key from HolyArrs.",
+    "publisher_name": "bcnelson",
+    "license_spdx": "MIT"
+  },
+  "supported_platforms": [
+    { "os": "linux", "arch": "amd64" },
+    { "os": "linux", "arch": "arm64" }
+  ],
+  "global_config_schema": [
+    {
+      "key": "silo",
+      "title": "Silo",
+      "description": "How the plugin learns which OIDC subject a requester signs in with.",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"silo_url\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"oidc_issuer\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+      "required": true,
+      "admin_form": {
+        "submit_label": "Save",
+        "fields": [
+          {
+            "key": "silo_url",
+            "label": "Silo address",
+            "description": "This Silo's own address as the plugin reaches it, such as http://127.0.0.1:8096.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "required": true
+          },
+          {
+            "key": "api_key",
+            "label": "Silo admin API key",
+            "description": "Reads requesters' sign-in identities. Scoped keys can't, so make a full admin key.",
+            "control": "ADMIN_FORM_CONTROL_PASSWORD",
+            "secret": true,
+            "required": true
+          },
+          {
+            "key": "oidc_issuer",
+            "label": "OIDC issuer",
+            "description": "The issuer of the sign-in identities to pass on, as Silo shows it on a person's identities.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "placeholder": "https://auth.example.com/application/o/silo/",
+            "required": true
+          }
+        ]
+      }
+    }
+  ],
+  "capabilities": [
+    {
+      "type": "request_router.v1",
+      "id": "holyarrs",
+      "display_name": "HolyArrs",
+      "description": "Fulfills movie and series requests as HolyArrs asks, in the requester's name.",
+      "request_router": {
+        "supports_seasons": true,
+        "reports_download_progress": true
+      },
+      "config_schema": [
+        {
+          "key": "connection",
+          "title": "HolyArrs",
+          "json_schema": "{\"type\":\"object\",\"properties\":{\"supports_4k\":{\"type\":\"boolean\"},\"unlinked\":{\"type\":\"string\"},\"quality\":{\"type\":\"string\"}}}",
+          "admin_form": {
+            "submit_label": "Save connection",
+            "fields": [
+              {
+                "key": "supports_4k",
+                "label": "Send 4K requests",
+                "description": "4K tiers become HolyArrs 4K asks (the person needs HolyArrs' 4K right). Off: 2160p requests are not sent here.",
+                "control": "ADMIN_FORM_CONTROL_SWITCH",
+                "default_value": false
+              },
+              {
+                "key": "unlinked",
+                "label": "Requests from people HolyArrs doesn't know",
+                "description": "People who have never signed in to HolyArrs, or whose Silo account has no sign-in identity. Fail: the request fails and tells them to sign in to HolyArrs. Ask as the owner: the ask is the HolyArrs owner's.",
+                "control": "ADMIN_FORM_CONTROL_SELECT",
+                "default_value": "fail",
+                "options": [
+                  { "value": "fail", "label": "Fail and tell them" },
+                  { "value": "owner", "label": "Ask as the owner" }
+                ]
+              },
+              {
+                "key": "quality",
+                "label": "HolyArrs ask line (HD)",
+                "description": "The HolyArrs line HD asks use. Default: each person's first line.",
+                "control": "ADMIN_FORM_CONTROL_SELECT",
+                "dynamic_options": true,
+                "default_value": "",
+                "options": [{ "value": "", "label": "Person's default" }]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

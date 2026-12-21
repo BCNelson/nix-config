@@ -233,6 +233,10 @@ in
 
     credentials.oidc-client-secret = config.age.secrets.holyarrs-oauth-client-secret.path;
 
+    # For Silo's HolyArrs request plugin (./services/silo.nix), which asks
+    # as each requester through pkgs/holyarrs/key-for-person.patch.
+    apiKeys.silo-requests.scopes = [ "all" ];
+
     environment = {
       HOLYARRS_ALLOWED_HOSTS = "holyarrs.arr.b.nel.family";
       HOLYARRS_TRUSTED_PROXIES = "127.0.0.1/32,::1/128";

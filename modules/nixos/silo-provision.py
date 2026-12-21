@@ -14,6 +14,7 @@ provider's group mapping is set; and every profile of a non-admin account in
 a tiered access group is held to that tier's limits.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -399,6 +400,219 @@ def apply_tiers(token, tiers, groups, users):
                 print(f"held {user['username']}/{prof['name']} to {tier_name}: {', '.join(sorted(patch))}")
 
 
+CREDS_FROM = os.environ.get("SILO_CREDS_FROM", "")
+CREDS = os.environ.get("CREDENTIALS_DIRECTORY", "")
+
+
+def read_file(path):
+    """A secret file's contents. Paths under silo.service's credentials are
+    read from this unit's own credentials directory, which has the same
+    files."""
+    if CREDS_FROM and CREDS and path.startswith(CREDS_FROM + "/"):
+        path = CREDS + path[len(CREDS_FROM):]
+    with open(path) as f:
+        return f.read().strip()
+
+
+def resolve_files(value):
+    """Replace {"fromFile": path} with the file's contents and
+    {"siloApiKey": name} with the key apply_api_keys made, anywhere in
+    value."""
+    if isinstance(value, dict):
+        if set(value) == {"fromFile"}:
+            return read_file(value["fromFile"])
+        if set(value) == {"siloApiKey"}:
+            return read_file(os.path.join(KEYS_DIR, value["siloApiKey"]))
+        return {k: resolve_files(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [resolve_files(v) for v in value]
+    return value
+
+
+KEYS_DIR = os.path.join(os.path.dirname(PASSWORD_FILE), "api-keys")
+KEY_LABEL = "nixos: "
+
+
+def apply_api_keys(token, names):
+    """Owner API keys, labelled "nixos: <name>", each kept in KEYS_DIR/<name>.
+
+    Silo shows a key only when it makes it, so a key is made again when its
+    file is gone or Silo no longer has it; keys of names no longer declared
+    are removed. Keys made in the app are left alone.
+    """
+    os.makedirs(KEYS_DIR, mode=0o700, exist_ok=True)
+    have = {}
+    for k in paged("/api/v2/admin/api-keys", token):
+        if k.get("label", "").startswith(KEY_LABEL):
+            have.setdefault(k["label"][len(KEY_LABEL):], []).append(k)
+    for name in names:
+        path = os.path.join(KEYS_DIR, name)
+        try:
+            with open(path) as f:
+                saved = f.read().strip()
+        except FileNotFoundError:
+            saved = ""
+        cur = have.pop(name, [])
+        if saved and len(cur) == 1 and cur[0].get("key_prefix") and saved.startswith(cur[0]["key_prefix"]):
+            continue
+        for k in cur:
+            call("DELETE", f"/api/v2/admin/api-keys/{k['id']}", token=token, if_match="*")
+        made = call("POST", "/api/v2/admin/api-keys", {"label": KEY_LABEL + name}, token=token)
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(made["key"])
+        os.replace(tmp, path)
+        print(f"made API key {name}")
+    for name, keys in have.items():
+        for k in keys:
+            call("DELETE", f"/api/v2/admin/api-keys/{k['id']}", token=token, if_match="*")
+        try:
+            os.remove(os.path.join(KEYS_DIR, name))
+        except FileNotFoundError:
+            pass
+        print(f"removed API key {name}")
+
+
+def config_mark(kind, name, key):
+    return os.path.join(os.path.dirname(PASSWORD_FILE), f"{kind}-{name}-{key}.sha256")
+
+
+def changed(mark, value):
+    """Whether value differs from what this provisioner last wrote under
+    mark (Silo hands secrets back redacted, so it can't be asked)."""
+    digest = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    try:
+        with open(mark) as f:
+            return f.read().strip() != digest, digest
+    except FileNotFoundError:
+        return True, digest
+
+
+def remember(mark, digest):
+    with open(mark, "w") as f:
+        f.write(digest)
+
+
+def upload_plugin(token, path):
+    """POST the binary as multipart/form-data; returns the installation."""
+    boundary = "silo-provision-" + secrets.token_hex(12)
+    with open(path, "rb") as f:
+        data = f.read()
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="archive"; filename="plugin"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode() + data + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        URL + "/api/v2/admin/plugins/uploads",
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")[:400]
+        raise RuntimeError(f"upload {path}: {e.code} {detail}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise RuntimeError(f"upload {path}: {e}") from None
+
+
+def apply_uploaded_plugin(token, plugin_id, want):
+    installs = {
+        i["plugin_id"]: i
+        for i in paged("/api/v2/admin/plugins/installations", token)
+    }
+    inst = installs.get(plugin_id)
+    uploaded = False
+    if inst is None or inst.get("version") != want["version"]:
+        inst = upload_plugin(token, want["file"])
+        uploaded = True
+        print(f"uploaded plugin {plugin_id} {want['version']}")
+        if inst.get("plugin_id") != plugin_id:
+            raise RuntimeError(f"{want['file']} is plugin {inst.get('plugin_id')}, not {plugin_id}")
+    inst_id = inst["id"]
+    if not inst.get("enabled", True):
+        call("PUT", f"/api/v2/admin/plugins/installations/{inst_id}", {"enabled": True}, token=token)
+    # Saving config restarts the plugin, so only on a change.
+    for key, value in want["config"].items():
+        resolved = resolve_files(value)
+        mark = config_mark("plugin-config", plugin_id, key)
+        differs, digest = changed(mark, [inst_id, key, resolved])
+        if not differs and not uploaded:
+            continue
+        call(
+            "PUT",
+            f"/api/v2/admin/plugins/installations/{inst_id}/config",
+            {"key": key, "value": resolved},
+            token=token,
+        )
+        remember(mark, digest)
+        print(f"set plugin {plugin_id} config {key}")
+    return inst_id
+
+
+def apply_request_integrations(token, wanted):
+    if not wanted:
+        return
+    installs = {
+        i["plugin_id"]: i["id"]
+        for i in paged("/api/v2/admin/plugins/installations", token)
+    }
+    have = {
+        i["name"]: i
+        for i in paged("/api/v2/admin/request-integrations", token)
+    }
+    for name, w in wanted.items():
+        if w["plugin"] not in installs:
+            raise RuntimeError(f"request integration {name}: plugin {w['plugin']} is not installed")
+        body = {
+            "name": name,
+            "capability_id": w["capability"],
+            "installation_id": str(installs[w["plugin"]]),
+            "supported_media_types": w["media_types"],
+            "plugin_config": w["config"],
+            "enabled": w["enabled"],
+            "base_url": w["base_url"],
+        }
+        cur = have.get(name)
+        # The key is write-only: sent when made, and again when it changes.
+        mark = config_mark("request-integration", name, "api-key")
+        key_differs, digest = False, None
+        if w["api_key_file"]:
+            key = read_file(w["api_key_file"])
+            key_differs, digest = changed(mark, [cur and cur["id"], key])
+            if cur is None or key_differs or not cur.get("has_api_key"):
+                body["api_key_ref"] = key
+        if cur is None:
+            made = call("POST", "/api/v2/admin/request-integrations", body, token=token)
+            if digest:
+                remember(mark, changed(mark, [made["id"], body["api_key_ref"]])[1])
+            print(f"added request integration {name}")
+            continue
+        saved = cur.get("plugin_config") or {}
+        differs = any([
+            cur.get("capability_id") != body["capability_id"],
+            str(cur.get("installation_id")) != body["installation_id"],
+            sorted(cur.get("supported_media_types") or []) != sorted(body["supported_media_types"]),
+            cur.get("enabled") != body["enabled"],
+            (cur.get("base_url") or "") != body["base_url"],
+            any(saved.get(k) != v for k, v in body["plugin_config"].items()),
+        ])
+        if differs or "api_key_ref" in body:
+            # A guarded route: "*" takes whatever is saved now.
+            call("PUT", f"/api/v2/admin/request-integrations/{cur['id']}", body, token=token, if_match="*")
+            if digest:
+                remember(mark, digest)
+            print(f"changed request integration {name}")
+
+
 def step(failed, what, fn, *args):
     try:
         return fn(*args)
@@ -414,6 +628,10 @@ def main():
     token = sign_in(spec)
     failed = []
     step(failed, "settings", apply_settings, token, spec["settings"])
+    step(failed, "API keys", apply_api_keys, token, spec["api_keys"])
+    for plugin_id, want in spec["uploaded_plugins"].items():
+        step(failed, f"plugin {plugin_id}", apply_uploaded_plugin, token, plugin_id, want)
+    step(failed, "request integrations", apply_request_integrations, token, spec["request_integrations"])
     failed += apply_libraries(token, spec["libraries"])
     groups = step(failed, "access groups", apply_access_groups, token, spec["access_groups"])
     if groups is not None:

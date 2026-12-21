@@ -173,6 +173,37 @@ in
           max_advisory_age = 14;
         };
       };
+
+      # Requests go to HolyArrs (../nixarr.nix) as asks in the requester's
+      # own HolyArrs name, so their HolyArrs limits and auto-approve apply.
+      # Both apps sign people in through authentik with sub_mode user_uuid
+      # (the silo and holyarrs blueprints on whiskey), so a person has the
+      # same OIDC subject in each: the plugin reads it from Silo with
+      # `apiKeys.requests-holyarrs` and HolyArrs finds them by it
+      # (pkgs/holyarrs/key-for-person.patch). Someone who has never signed
+      # in to HolyArrs gets a failed request saying to do that first.
+      apiKeys = [ "requests-holyarrs" ];
+      uploadedPlugins."bcnelson.requests.holyarrs" = {
+        file = lib.getExe pkgs.silo-requests-holyarrs;
+        inherit (pkgs.silo-requests-holyarrs) version;
+        config.silo = {
+          silo_url = "http://127.0.0.1:${toString cfg.port}";
+          api_key.siloApiKey = "requests-holyarrs";
+          # As the silo.auth.oidc plugin above has it.
+          oidc_issuer = "https://auth.nel.family/application/o/silo/";
+        };
+      };
+      requestIntegrations.HolyArrs = {
+        plugin = "bcnelson.requests.holyarrs";
+        capability = "holyarrs";
+        baseUrl = "http://127.0.0.1:${toString config.services.holyarrs.port}";
+        # Made by holyarrs-provision (ordered first, below).
+        apiKeyFile = "${config.services.holyarrs.dataDir}/api-keys/silo-requests";
+        config = {
+          supports_4k = false;
+          unlinked = "fail";
+        };
+      };
     };
 
     # A known type's capabilities are fixed (Ollama: chat and embeddings);
@@ -244,6 +275,10 @@ in
       "d ${dataDirs.level2}/silo 0750 postgres postgres - -"
       "d ${dumpDir}              0750 postgres postgres - -"
     ];
+    # silo-provision loads the HolyArrs key holyarrs-provision makes, and
+    # fails to start while it is missing. Ordering only: Wants= would run
+    # HolyArrs' provisioning again on every Silo restart.
+    services.silo-provision.after = [ "holyarrs-provision.service" ];
     services.silo-db-backup = {
       description = "Dump the Silo postgres DB for backup";
       after = [ "postgresql.target" "silo.service" ];

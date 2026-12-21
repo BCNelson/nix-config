@@ -42,12 +42,19 @@ let
 
   provisionDir = "${stateDir}/provision";
   pcfg = cfg.provision;
+  # Request integrations' key files, loaded by silo-provision alone: they
+  # may belong to another service and only appear once it has run, which
+  # must not keep Silo itself from starting.
+  integrationKey = name: "request-integration-${name}";
+  integrationKeys = lib.filterAttrs (_: i: i.apiKeyFile != null) pcfg.requestIntegrations;
   provisioning = lib.any (x: x != { }) [
     pcfg.libraries
     pcfg.settings
     pcfg.accessGroups
     pcfg.profiles
-  ];
+    pcfg.uploadedPlugins
+    pcfg.requestIntegrations
+  ] || pcfg.apiKeys != [ ];
   tiered = pcfg.tiers != { };
   provisionFile = json.generate "silo-provision.json" {
     inherit (pcfg)
@@ -59,6 +66,14 @@ let
       ;
     access_groups = pcfg.accessGroups;
     group_mapping = pcfg.groupMapping;
+    uploaded_plugins = lib.mapAttrs (_: p: { inherit (p) file version config; }) pcfg.uploadedPlugins;
+    request_integrations = lib.mapAttrs (name: i: {
+      inherit (i) plugin capability config enabled;
+      media_types = i.mediaTypes;
+      base_url = i.baseUrl;
+      api_key_file = if i.apiKeyFile == null then null else "${credsDir}/${integrationKey name}";
+    }) pcfg.requestIntegrations;
+    api_keys = pcfg.apiKeys;
     # The setup wizard is the provisioner's job now; marking it done keeps
     # the web app from offering it.
     settings = {
@@ -77,6 +92,9 @@ let
     environment = {
       SILO_URL = "http://127.0.0.1:${toString cfg.port}";
       SILO_PROVISION_PASSWORD_FILE = "${provisionDir}/owner-password";
+      # fromFile paths name silo.service's credentials; this unit loads the
+      # same files (and the request integrations' keys) under its own.
+      SILO_CREDS_FROM = credsDir;
     };
     serviceConfig = {
       Type = "oneshot";
@@ -84,6 +102,9 @@ let
       Group = "silo";
       ExecStart = "${provisioner} ${provisionFile}";
       UMask = "0077";
+      LoadCredential =
+        lib.mapAttrsToList (name: path: "${name}:${path}") cfg.credentials
+        ++ lib.mapAttrsToList (name: i: "${integrationKey name}:${i.apiKeyFile}") integrationKeys;
       ReadWritePaths = [ provisionDir ];
       CapabilityBoundingSet = "";
       LockPersonality = true;
@@ -378,6 +399,105 @@ in
           ProfileCreate fields. Added once the account exists (an authentik
           account appears at its first sign-in), and declared fields kept as
           given.
+        '';
+      };
+      uploadedPlugins = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              file = lib.mkOption {
+                type = lib.types.path;
+                description = "The plugin binary, uploaded as is (Silo reads its manifest by running it).";
+              };
+              version = lib.mkOption {
+                type = lib.types.str;
+                description = ''
+                  The version the binary reports. Uploaded again whenever the
+                  installed one differs, so give each build its own.
+                '';
+              };
+              config = lib.mkOption {
+                type = lib.types.attrsOf json.type;
+                default = { };
+                description = ''
+                  Global config by schema key: the entry's fields. Secrets as
+                  `{ fromFile = "${credsDir}/<name>"; }` with the file in
+                  `credentials`, or `{ siloApiKey = "<name>"; }` for a key
+                  from `apiKeys`. Written only when it changes, because Silo
+                  restarts a plugin on every config save.
+                '';
+              };
+            };
+          }
+        );
+        default = { };
+        description = ''
+          Plugins not in Silo's catalogs (the deployment document only
+          installs catalog ones), by plugin id. Installed unsigned, like an
+          admin upload.
+        '';
+      };
+      requestIntegrations = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              plugin = lib.mkOption {
+                type = lib.types.str;
+                description = "The plugin id providing the request router.";
+              };
+              capability = lib.mkOption {
+                type = lib.types.str;
+                description = "Its request_router.v1 capability id.";
+              };
+              mediaTypes = lib.mkOption {
+                type = lib.types.listOf (lib.types.enum [ "movie" "series" ]);
+                default = [ "movie" "series" ];
+                description = "What it takes.";
+              };
+              baseUrl = lib.mkOption {
+                type = lib.types.str;
+                default = "";
+                description = "The service address, for routers that call one.";
+              };
+              apiKeyFile = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = ''
+                  A file holding the service's API key. Only silo-provision
+                  loads it (as root, through LoadCredential), so it may
+                  belong to another service; order that service's key
+                  making before silo-provision.
+                '';
+              };
+              config = lib.mkOption {
+                inherit (json) type;
+                default = { };
+                description = "The connection's plugin_config.";
+              };
+              enabled = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+              };
+            };
+          }
+        );
+        default = { };
+        description = ''
+          Request integrations (Settings > Requests connections) by name,
+          added when missing and kept as declared. Undeclared ones are left
+          alone.
+        '';
+      };
+      apiKeys = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "requests-holyarrs" ];
+        description = ''
+          Owner API keys (full admin), labelled "nixos: <name>" in Silo, for
+          plugins that call Silo's own API: give one to a plugin as
+          `{ siloApiKey = "<name>"; }` in its config. A key is made again if
+          Silo loses it, and removed once no longer listed. Keys made in the
+          app are left alone.
         '';
       };
     };

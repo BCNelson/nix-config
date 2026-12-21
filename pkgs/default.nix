@@ -70,6 +70,10 @@ pkgs: rec {
   # Not `silo`: that nixpkgs attribute is an unrelated MinIO fork.
   inherit (pkgs.callPackage ./silo { }) silo-server silo-ffmpeg;
   holyarrs = pkgs.callPackage ./holyarrs/package.nix { };
+  silo-requests-holyarrs = pkgs.callPackage ./silo-holyarrs { };
+  silo-requests-holyarrs-test = pkgs.callPackage ./silo-holyarrs/nixos-test.nix {
+    inherit holyarrs silo-server silo-requests-holyarrs;
+  };
   opengym-test = pkgs.callPackage ./opengym/nixos-test.nix {
     inherit opengym-api opengym-web opengym-media;
   };
