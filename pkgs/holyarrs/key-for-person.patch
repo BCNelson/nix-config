@@ -1,9 +1,9 @@
 diff --git a/app/backend/internal/accounts/key_for_person.go b/app/backend/internal/accounts/key_for_person.go
 new file mode 100644
-index 00000000..39a11117
+index 00000000..1ced75bf
 --- /dev/null
 +++ b/app/backend/internal/accounts/key_for_person.go
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,187 @@
 +package accounts
 +
 +import (
@@ -127,7 +127,8 @@ index 00000000..39a11117
 +
 +// editUserID is the person editUser changes: the {id} in the address, or the
 +// one an "oidc:" address names (made when missing). done means the answer
-+// has been written: a refusal, or the owner, who is never changed here.
++// has been written: a refusal, or the owner or an admin, who are never
++// changed through an "oidc:" address (the request app speaks for members).
 +func (a *Auth) editUserID(w http.ResponseWriter, r *http.Request, by webserver.Caller, name *string) (id int64, created, done bool) {
 +	raw := r.PathValue("id")
 +	sub, isOIDC := strings.CutPrefix(raw, OIDCUserPrefix)
@@ -182,8 +183,9 @@ index 00000000..39a11117
 +		serverError(w, "edit user", err)
 +		return 0, false, true
 +	}
-+	if role == webserver.RoleOwner {
-+		// The owner has every right and no limit; nothing to change.
++	if role != webserver.RoleMember {
++		// The owner and admins have every right and no limit, and an
++		// admin's role comes from their sign-in groups: nothing to change.
 +		writeJSON(w, http.StatusOK, map[string]any{"id": id, "role": role, "created": false})
 +		return 0, false, true
 +	}
@@ -191,10 +193,10 @@ index 00000000..39a11117
 +}
 diff --git a/app/backend/internal/accounts/key_for_person_test.go b/app/backend/internal/accounts/key_for_person_test.go
 new file mode 100644
-index 00000000..5845b5b3
+index 00000000..af0ab0b5
 --- /dev/null
 +++ b/app/backend/internal/accounts/key_for_person_test.go
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,256 @@
 +package accounts
 +
 +import (
@@ -406,6 +408,20 @@ index 00000000..5845b5b3
 +	}
 +	if code, v := put(key, "uuid-owner", profile); code != 200 || v["role"] != "owner" || v["created"] != false {
 +		t.Fatalf("owner: %d %v", code, v)
++	}
++
++	// An admin (from their sign-in groups) is found but never changed either.
++	adminID, _, err := f.a.ssoIdentityRole(ctx, "oidc", iss, "uuid-boss", "boss", true, webserver.RoleAdmin)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if code, v := put(key, "uuid-boss", `{"name":"boss","role":"member","perms":["ask"]}`); code != 200 || v["role"] != "admin" || int64(v["id"].(float64)) != adminID {
++		t.Fatalf("admin: %d %v", code, v)
++	}
++	var bossRole string
++	_ = f.s.Read().QueryRow("SELECT role FROM users WHERE id = ?", adminID).Scan(&bossRole)
++	if bossRole != "admin" {
++		t.Fatalf("admin became %s", bossRole)
 +	}
 +
 +	// Refusals: a bad subject, someone turned off, and anyone but the owner.

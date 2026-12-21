@@ -186,7 +186,7 @@ func TestFulfillMakesThePersonAndAsksAsThem(t *testing.T) {
 		t.Fatalf("targets: %v", resp)
 	}
 	want := []string{
-		`/api/v1/users/oidc:uuid-ana {"max_rating":"PG-13","name":"ana","perms":["ask","auto_approve","auto_approve_shows","ask_four_k","auto_approve_four_k"],"rating_country":"US","role":"member"}`,
+		`/api/v1/users/oidc:uuid-ana {"max_rating":"PG-13","name":"ana","perms":["ask","auto_approve","auto_approve_shows","ask_four_k","auto_approve_four_k"],"rating_country":"US"}`,
 		`/api/v1/ask-limits/5 {"movies_per_week":0,"music_per_week":0,"shows_per_week":0}`,
 	}
 	if got := f.edited(); strings.Join(got, "\n") != strings.Join(want, "\n") {

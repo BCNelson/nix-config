@@ -129,11 +129,10 @@ func (h *holyarrs) makeAsk(ctx context.Context, sub string, b askBody) (ask, err
 // profile is what a person's HolyArrs account is set to. Silo decides who
 // may ask, approves and counts requests, so a request reaches HolyArrs only
 // once Silo has let it through: the person asks, is approved at once, and
-// has no HolyArrs limit. Everyone is a member: nobody signs in to HolyArrs,
-// so an admin role would only widen what the key must be allowed to do.
+// has no HolyArrs limit. New people are members; the owner and admins (whose
+// role comes from their sign-in groups) are never changed by the patch.
 type profile struct {
 	Name          string   `json:"name"`
-	Role          string   `json:"role"`
 	Perms         []string `json:"perms"`
 	MaxRating     *string  `json:"max_rating,omitempty"`
 	RatingCountry string   `json:"rating_country,omitempty"`
@@ -145,13 +144,13 @@ func profileFor(p person, fourK bool) profile {
 		perms = append(perms, "ask_four_k", "auto_approve_four_k")
 	}
 	rating := p.maxRating
-	return profile{Name: p.name, Role: "member", Perms: perms, MaxRating: &rating, RatingCountry: "US"}
+	return profile{Name: p.name, Perms: perms, MaxRating: &rating, RatingCountry: "US"}
 }
 
 // ensurePerson makes or updates the HolyArrs account of the person with OIDC
 // subject sub (pkgs/holyarrs/key-for-person.patch: PUT /api/v1/users/oidc:
-// <sub>), then takes off their HolyArrs ask limit. The owner comes back
-// unchanged. An age limit HolyArrs refuses (an unknown rating, or sign-in
+// <sub>), then takes off their HolyArrs ask limit. The owner and admins come
+// back unchanged. An age limit HolyArrs refuses (an unknown rating, or sign-in
 // skipped on the local network) is left off rather than failing the ask.
 func (h *holyarrs) ensurePerson(ctx context.Context, sub string, pr profile) error {
 	var out struct {
@@ -168,7 +167,7 @@ func (h *holyarrs) ensurePerson(ctx context.Context, sub string, pr profile) err
 	if err != nil {
 		return err
 	}
-	if out.Role == "owner" {
+	if out.Role != "member" {
 		return nil
 	}
 	noLimit := 0
