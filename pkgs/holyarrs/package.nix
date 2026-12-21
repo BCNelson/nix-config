@@ -16,8 +16,9 @@
 #
 # The patch lets the owner's API key (the Silo plugin's) act for a person
 # named by their OIDC subject: ask as them (a header), and make or update
-# their account before they ever sign in (PUT /api/v1/users/oidc:<subject>),
-# so nobody needs to sign in to HolyArrs at all.
+# a member's account before they ever sign in (PUT /api/v1/users/oidc:
+# <subject>; the owner and admins are left alone), so nobody needs to sign in
+# to HolyArrs at all.
 #
 # TODO(holyarrs#2514): drop ./key-for-person.patch once upstream closes
 # https://github.com/HolyArrs/HolyArrs/issues/2514 with an implementation (an
