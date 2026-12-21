@@ -1,3 +1,33 @@
+diff --git a/src/actual-api.ts b/src/actual-api.ts
+index cae1e46..f2c3fd8 100644
+--- a/src/actual-api.ts
++++ b/src/actual-api.ts
+@@ -253,6 +253,25 @@ export async function getReports(): Promise<CustomReportEntity[]> {
+   return (await send('report/get')) as CustomReportEntity[];
+ }
+ 
++/**
++ * A row of Actual's `tags` table: the tags that `#word`s in transaction notes are
++ * discovered into, with their display settings.
++ */
++export interface Tag {
++  id: string;
++  tag: string;
++  color: string | null;
++  description: string | null;
++  hidden: boolean;
++}
++
++/**
++ * Returns every tag in the loaded budget, sorted by name.
++ */
++export async function getTags(): Promise<Tag[]> {
++  return (await send('tags-get')) as Tag[];
++}
++
+ /**
+  * Creates a custom report and returns its identifier.
+  */
 diff --git a/src/actual-automation-api.ts b/src/actual-automation-api.ts
 new file mode 100644
 index 0000000..113dd41
@@ -142,6 +172,34 @@ index 0000000..113dd41
 + */
 +export async function applyBudgetCleanup(month: string): Promise<TemplateNotification> {
 +  return (await send('budget/cleanup-goal-template', { month })) as TemplateNotification;
++}
+diff --git a/src/core/tags.ts b/src/core/tags.ts
+new file mode 100644
+index 0000000..0372231
+--- /dev/null
++++ b/src/core/tags.ts
+@@ -0,0 +1,22 @@
++// Tag matching with Actual's own semantics (loot-core/src/shared/tags.ts): a tag is a `#`
++// followed by anything up to whitespace or the next `#`, a doubled `##` escapes it, and
++// matching is case sensitive. Tags can contain `/`, e.g. `#reimbursement/redo-tech`.
++
++/**
++ * Strips one leading `#`, so callers may pass tags with or without it.
++ */
++export function normalizeTag(tag: string): string {
++  return tag.trim().replace(/^#/, '');
++}
++
++/**
++ * Returns the unique tags in a note, without their `#`, in order of appearance.
++ */
++export function extractTags(notes: string | null | undefined): string[] {
++  if (!notes) return [];
++  const seen = new Set<string>();
++  for (const match of notes.matchAll(/(?<!#)#([^#\s]+)/g)) {
++    seen.add(match[1]);
++  }
++  return [...seen];
 +}
 diff --git a/src/tools/budget-templates/apply-budget-cleanup/index.ts b/src/tools/budget-templates/apply-budget-cleanup/index.ts
 new file mode 100644
@@ -429,11 +487,591 @@ index 0000000..82741f6
 +  }
 +  return result;
 +}
+diff --git a/src/tools/custom-reports/create-custom-report/index.ts b/src/tools/custom-reports/create-custom-report/index.ts
+index dde0ee5..fa6a24e 100644
+--- a/src/tools/custom-reports/create-custom-report/index.ts
++++ b/src/tools/custom-reports/create-custom-report/index.ts
+@@ -5,6 +5,7 @@
+ import { successWithJson, errorFromCatch } from '../../../utils/response.js';
+ import { createReport } from '../../../actual-api.js';
+ import { CreateReportInputSchema } from '../input-schema.js';
++import { resolveTagFields } from '../tag-scope.js';
+ import { CustomReportEntity } from '@actual-app/core/types/models';
+ 
+ export const schema = {
+@@ -17,9 +18,14 @@ export async function handler(
+   args: Record<string, unknown>
+ ): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
+   try {
+-    const id = await createReport(args as unknown as CustomReportEntity);
++    const { report, warnings } = await resolveTagFields(args);
++    const id = await createReport(report as unknown as CustomReportEntity);
+ 
+-    return successWithJson('Successfully created report ' + id);
++    return successWithJson(
++      warnings.length > 0
++        ? { message: 'Successfully created report ' + id, id, warnings }
++        : 'Successfully created report ' + id
++    );
+   } catch (err) {
+     return errorFromCatch(err);
+   }
+diff --git a/src/tools/custom-reports/input-schema.ts b/src/tools/custom-reports/input-schema.ts
+index e330924..b76b9cd 100644
+--- a/src/tools/custom-reports/input-schema.ts
++++ b/src/tools/custom-reports/input-schema.ts
+@@ -56,8 +56,39 @@ const reportProperties = {
+   mode: { type: 'string', enum: ['total', 'time'], description: 'Totals for the period, or a value per interval' },
+   groupBy: {
+     type: 'string',
+-    enum: ['Category', 'Group', 'Payee', 'Account', 'Interval'],
+-    description: 'How report rows are grouped',
++    enum: ['Category', 'Group', 'Payee', 'Account', 'Interval', 'Tag'],
++    description:
++      'How report rows are grouped. `Tag` makes one row per #tag in transaction notes (a transaction ' +
++      'with two tags counts in full under each); pick the tags with tagNames or tagScope.',
++  },
++  tagScope: {
++    description:
++      'Which tags a groupBy `Tag` report shows: `{"mode":"all"}` (every visible tag, the default) or ' +
++      '`{"mode":"selected","tagIds":[...]}` with ids from get-tags. Hidden tags are always left out.',
++    oneOf: [
++      {
++        type: 'object',
++        required: ['mode'],
++        properties: { mode: { type: 'string', enum: ['all'] } },
++        additionalProperties: false,
++      },
++      {
++        type: 'object',
++        required: ['mode', 'tagIds'],
++        properties: {
++          mode: { type: 'string', enum: ['selected'] },
++          tagIds: { type: 'array', items: { type: 'string' } },
++        },
++        additionalProperties: false,
++      },
++    ],
++  },
++  tagNames: {
++    type: 'array',
++    items: { type: 'string' },
++    description:
++      'Shortcut for tagScope `selected`: tag names, with or without the #, e.g. `reimbursement/redo-tech`. ' +
++      'Resolved to ids; unknown names are an error. Not together with tagScope.',
+   },
+   interval: {
+     type: 'string',
+@@ -67,13 +98,14 @@ const reportProperties = {
+   balanceType: {
+     type: 'string',
+     enum: ['Payment', 'Deposit', 'Net'],
+-    description: 'Which side of the ledger the report totals',
++    description:
++      'Which side of the ledger the report totals. `Net` (deposits minus payments) is not available on a DonutGraph.',
+   },
+   sortBy: { type: 'string', enum: ['asc', 'desc', 'name', 'budget'], description: 'Row sort order' },
+   graphType: {
+     type: 'string',
+     enum: ['BarGraph', 'StackedBarGraph', 'LineGraph', 'AreaGraph', 'DonutGraph', 'TableGraph'],
+-    description: 'How the report is drawn',
++    description: 'How the report is drawn. groupBy `Tag` cannot be an AreaGraph.',
+   },
+   showEmpty: { type: 'boolean', description: 'Include rows with no activity' },
+   showOffBudget: { type: 'boolean', description: 'Include off-budget accounts' },
+diff --git a/src/tools/custom-reports/tag-scope.test.ts b/src/tools/custom-reports/tag-scope.test.ts
+new file mode 100644
+index 0000000..68ded29
+--- /dev/null
++++ b/src/tools/custom-reports/tag-scope.test.ts
+@@ -0,0 +1,128 @@
++import { describe, it, expect, vi, beforeEach } from 'vitest';
++
++vi.mock('../../actual-api.js', () => ({
++  getTags: vi.fn(),
++  createReport: vi.fn(),
++  getReports: vi.fn(),
++  updateReport: vi.fn(),
++}));
++
++import { createReport, getReports, getTags, updateReport } from '../../actual-api.js';
++import { textContent } from '../../utils/response.js';
++import { handler as createHandler } from './create-custom-report/index.js';
++import { handler as updateHandler } from './update-custom-report/index.js';
++import { handler as getTagsHandler } from '../tags/get-tags/index.js';
++import { resolveTagFields } from './tag-scope.js';
++
++const tags = [
++  { id: 't1', tag: 'reimbursement/redo-tech', color: null, description: null, hidden: false },
++  { id: 't2', tag: 'reimbursement/kim-craig-nelson', color: null, description: null, hidden: false },
++  { id: 't3', tag: 'reimbursement/old', color: null, description: null, hidden: true },
++  { id: 't4', tag: 'vacation', color: null, description: null, hidden: false },
++];
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  vi.mocked(getTags).mockResolvedValue(tags);
++});
++
++describe('resolveTagFields', () => {
++  it('resolves tag names, with or without #, to a selected scope', async () => {
++    const { report, warnings } = await resolveTagFields({
++      name: 'Reimbursements',
++      groupBy: 'Tag',
++      tagNames: ['#reimbursement/redo-tech', 'reimbursement/kim-craig-nelson'],
++    });
++    expect(report).toEqual({
++      name: 'Reimbursements',
++      groupBy: 'Tag',
++      tagScope: { mode: 'selected', tagIds: ['t1', 't2'] },
++    });
++    expect(warnings).toEqual([]);
++  });
++
++  it('rejects unknown tag names', async () => {
++    await expect(resolveTagFields({ groupBy: 'Tag', tagNames: ['nope'] })).rejects.toThrow('Unknown tag(s): nope');
++  });
++
++  it('warns about hidden or missing selected tags', async () => {
++    const { warnings } = await resolveTagFields({
++      groupBy: 'Tag',
++      tagScope: { mode: 'selected', tagIds: ['t3', 'gone'] },
++    });
++    expect(warnings).toEqual([
++      '#reimbursement/old is hidden; the report ignores it until it is unhidden',
++      'Tag id gone does not exist; the report ignores it',
++    ]);
++  });
++
++  it('rejects combinations the web UI cannot draw', async () => {
++    await expect(resolveTagFields({ groupBy: 'Tag', graphType: 'AreaGraph' })).rejects.toThrow('AreaGraph');
++    await expect(resolveTagFields({ graphType: 'DonutGraph', balanceType: 'Net' })).rejects.toThrow('Net');
++    await expect(resolveTagFields({ groupBy: 'Payee', tagNames: ['vacation'] })).rejects.toThrow('groupBy "Tag"');
++    await expect(
++      resolveTagFields({ groupBy: 'Tag', tagNames: ['vacation'], tagScope: { mode: 'all' } })
++    ).rejects.toThrow('not both');
++  });
++
++  it('on update, only rejects a combination the caller touched', async () => {
++    const saved = { groupBy: 'Category', graphType: 'DonutGraph', balanceType: 'Net', name: 'Renamed' };
++    await expect(resolveTagFields(saved, new Set(['name']))).resolves.toBeDefined();
++    await expect(resolveTagFields(saved, new Set(['balanceType']))).rejects.toThrow('Net');
++  });
++});
++
++describe('create-custom-report with tags', () => {
++  it('sends the resolved scope and no tagNames', async () => {
++    vi.mocked(createReport).mockResolvedValue('r1');
++    const result = await createHandler({
++      name: 'Reimbursements by entity',
++      conditionsOp: 'and',
++      groupBy: 'Tag',
++      balanceType: 'Net',
++      graphType: 'TableGraph',
++      tagNames: ['reimbursement/redo-tech'],
++    });
++    expect(result.isError).toBeUndefined();
++    expect(createReport).toHaveBeenCalledWith({
++      name: 'Reimbursements by entity',
++      conditionsOp: 'and',
++      groupBy: 'Tag',
++      balanceType: 'Net',
++      graphType: 'TableGraph',
++      tagScope: { mode: 'selected', tagIds: ['t1'] },
++    });
++  });
++});
++
++describe('update-custom-report with tags', () => {
++  it('replaces the saved scope when tagNames is given', async () => {
++    vi.mocked(getReports).mockResolvedValue([
++      { id: 'r1', name: 'R', groupBy: 'Tag', conditionsOp: 'and', tagScope: { mode: 'all' } },
++    ] as never);
++    const result = await updateHandler({ id: 'r1', tagNames: ['reimbursement/kim-craig-nelson'] });
++    expect(result.isError).toBeUndefined();
++    expect(updateReport).toHaveBeenCalledWith({
++      id: 'r1',
++      name: 'R',
++      groupBy: 'Tag',
++      conditionsOp: 'and',
++      tagScope: { mode: 'selected', tagIds: ['t2'] },
++    });
++  });
++});
++
++describe('get-tags', () => {
++  it('filters by prefix and hides hidden tags by default', async () => {
++    const result = await getTagsHandler({ prefix: '#reimbursement/' });
++    const listed = JSON.parse(textContent(result.content[0])) as Array<{ id: string }>;
++    expect(listed.map((tag) => tag.id)).toEqual(['t1', 't2']);
++
++    const all = await getTagsHandler({ prefix: 'reimbursement/', includeHidden: true });
++    expect((JSON.parse(textContent(all.content[0])) as Array<{ id: string }>).map((tag) => tag.id)).toEqual([
++      't1',
++      't2',
++      't3',
++    ]);
++  });
++});
+diff --git a/src/tools/custom-reports/tag-scope.ts b/src/tools/custom-reports/tag-scope.ts
+new file mode 100644
+index 0000000..b527687
+--- /dev/null
++++ b/src/tools/custom-reports/tag-scope.ts
+@@ -0,0 +1,99 @@
++// Tag grouping for saved custom reports (Actual >= 26.11).
++//
++// Actual keeps a Tag report's scope in the report's `metadata` JSON and validates it
++// itself (loot-core/src/server/reports/app.ts: Tag cannot be Budgeted, and the scope must
++// be `{mode:'all'}` or `{mode:'selected', tagIds}`). The web UI also greys out some
++// combinations (desktop-client/src/components/reports/disabledList.ts) that the server
++// would store anyway, leaving a report the UI cannot draw; those are checked here so the
++// caller gets an error instead.
++
++import { getTags, type Tag } from '../../actual-api.js';
++import { normalizeTag } from '../../core/tags.js';
++
++export type TagScope = { mode: 'all' } | { mode: 'selected'; tagIds: string[] };
++
++export interface ResolvedReport {
++  report: Record<string, unknown>;
++  warnings: string[];
++}
++
++/**
++ * Turns `tagNames` into a `tagScope` and checks Tag-specific combinations.
++ *
++ * @param fields - The caller's fields (create), or the saved report merged with them (update)
++ * @param changed - On update, the keys the caller passed: a combination is only rejected when
++ *   the caller touched one of its fields, so an existing report can still be renamed
++ * @returns The report to send, without `tagNames`, plus any warnings
++ */
++export async function resolveTagFields(
++  fields: Record<string, unknown>,
++  changed?: Set<string>
++): Promise<ResolvedReport> {
++  const touched = (...keys: string[]): boolean => !changed || keys.some((key) => changed.has(key));
++  const { tagNames, ...report } = fields;
++  const warnings: string[] = [];
++
++  if (tagNames !== undefined && fields.tagScope !== undefined) {
++    throw new Error('Pass tagNames or tagScope, not both');
++  }
++
++  const isTag = report.groupBy === 'Tag';
++  if (!isTag && (tagNames !== undefined || (fields.tagScope !== undefined && touched('tagScope')))) {
++    throw new Error('tagNames and tagScope only apply to reports with groupBy "Tag"');
++  }
++  if (isTag && report.graphType === 'AreaGraph' && touched('groupBy', 'graphType')) {
++    throw new Error('Reports grouped by Tag cannot be drawn as an AreaGraph; use TableGraph, BarGraph or DonutGraph');
++  }
++  if (report.graphType === 'DonutGraph' && report.balanceType === 'Net' && touched('graphType', 'balanceType')) {
++    throw new Error('A DonutGraph cannot show a Net balance; use Payment or Deposit, or another graph type');
++  }
++
++  const needsTags = tagNames !== undefined || (isTag && isSelectedScope(report.tagScope));
++  const tags = needsTags ? await getTags() : [];
++
++  if (tagNames !== undefined) {
++    if (!Array.isArray(tagNames) || tagNames.length === 0 || tagNames.some((name) => typeof name !== 'string')) {
++      throw new Error('tagNames must be a non-empty array of tag names');
++    }
++    report.tagScope = { mode: 'selected', tagIds: idsForNames(tags, tagNames as string[]) } satisfies TagScope;
++  }
++
++  if (isTag && isSelectedScope(report.tagScope)) {
++    const byId = new Map(tags.map((tag) => [tag.id, tag]));
++    for (const id of report.tagScope.tagIds) {
++      const tag = byId.get(id);
++      if (!tag) {
++        warnings.push(`Tag id ${id} does not exist; the report ignores it`);
++      } else if (tag.hidden) {
++        warnings.push(`#${tag.tag} is hidden; the report ignores it until it is unhidden`);
++      }
++    }
++  }
++
++  return { report, warnings };
++}
++
++function isSelectedScope(scope: unknown): scope is { mode: 'selected'; tagIds: string[] } {
++  return (
++    typeof scope === 'object' &&
++    scope !== null &&
++    (scope as { mode?: unknown }).mode === 'selected' &&
++    Array.isArray((scope as { tagIds?: unknown }).tagIds)
++  );
++}
++
++function idsForNames(tags: Tag[], names: string[]): string[] {
++  const byName = new Map(tags.map((tag) => [tag.tag, tag.id]));
++  const missing: string[] = [];
++  const ids = names.map((name) => {
++    const id = byName.get(normalizeTag(name));
++    if (!id) missing.push(name);
++    return id;
++  });
++  if (missing.length > 0) {
++    throw new Error(
++      `Unknown tag(s): ${missing.join(', ')}. Tags exist once a transaction note uses them; see get-tags.`
++    );
++  }
++  return [...new Set(ids as string[])];
++}
+diff --git a/src/tools/custom-reports/update-custom-report/index.ts b/src/tools/custom-reports/update-custom-report/index.ts
+index 1a25995..ddf1705 100644
+--- a/src/tools/custom-reports/update-custom-report/index.ts
++++ b/src/tools/custom-reports/update-custom-report/index.ts
+@@ -5,6 +5,7 @@
+ import { successWithJson, errorFromCatch } from '../../../utils/response.js';
+ import { getReports, updateReport } from '../../../actual-api.js';
+ import { UpdateReportInputSchema } from '../input-schema.js';
++import { resolveTagFields } from '../tag-scope.js';
+ import { CustomReportEntity } from '@actual-app/core/types/models';
+ 
+ export const schema = {
+@@ -29,9 +30,19 @@ export async function handler(
+       throw new Error(`Report not found: ${id}`);
+     }
+ 
+-    await updateReport({ ...existing, ...fields } as CustomReportEntity);
++    const merged: Record<string, unknown> = { ...existing, ...fields };
++    // Reason: tagNames replaces the saved scope, so the old one must not count as "both".
++    if (fields.tagNames !== undefined && fields.tagScope === undefined) {
++      delete merged.tagScope;
++    }
++    const { report, warnings } = await resolveTagFields(merged, new Set(Object.keys(fields)));
++    await updateReport(report as unknown as CustomReportEntity);
+ 
+-    return successWithJson('Successfully updated report ' + id);
++    return successWithJson(
++      warnings.length > 0
++        ? { message: 'Successfully updated report ' + id, id, warnings }
++        : 'Successfully updated report ' + id
++    );
+   } catch (err) {
+     return errorFromCatch(err);
+   }
+diff --git a/src/tools/get-transactions/index.ts b/src/tools/get-transactions/index.ts
+index a0bb2fd..486693b 100644
+--- a/src/tools/get-transactions/index.ts
++++ b/src/tools/get-transactions/index.ts
+@@ -5,7 +5,8 @@ import { GetTransactionsDataFetcher } from './data-fetcher.js';
+ import { GetTransactionsMapper } from './transaction-mapper.js';
+ import { GetTransactionsReportGenerator } from './report-generator.js';
+ import { success, errorFromCatch } from '../../utils/response.js';
+-import { getDateRange } from '../../utils.js';
++import { formatAmount, getDateRange } from '../../utils.js';
++import { hasNoteFilter, matchingLegs, type NoteFilter } from './note-filter.js';
+ import { GetTransactionsArgsSchema, type GetTransactionsArgs, type ToolInput } from '../../types.js';
+ import { toJSONSchema } from 'zod';
+ 
+@@ -20,6 +21,8 @@ export async function handler(args: GetTransactionsArgs): Promise<CallToolResult
+   try {
+     const input = new GetTransactionsInputParser().parse(args);
+     const { accountId, startDate, endDate, minAmount, maxAmount, categoryName, payeeName, limit } = input;
++    const noteFilter: NoteFilter = { notes: input.notes, tags: input.tags, tagPrefix: input.tagPrefix };
++    const filteringNotes = hasNoteFilter(noteFilter);
+     const { startDate: start, endDate: end } = getDateRange(startDate, endDate);
+ 
+     // Fetch transactions
+@@ -42,6 +45,16 @@ export async function handler(args: GetTransactionsArgs): Promise<CallToolResult
+       const lowerPayee = payeeName.toLowerCase();
+       filtered = filtered.filter((t) => (t.payee_name || '').toLowerCase().includes(lowerPayee));
+     }
++    // Reason: computed before `limit`, so the total covers every match, not just the rows shown.
++    let matchedTotal = 0;
++    if (filteringNotes) {
++      filtered = filtered.filter((t) => {
++        const legs = matchingLegs(t, noteFilter);
++        matchedTotal += legs.reduce((sum, leg) => sum + leg.amount, 0);
++        return legs.length > 0;
++      });
++    }
++    const matchedCount = filtered.length;
+     if (limit && filtered.length > limit) {
+       filtered = filtered.slice(0, limit);
+     }
+@@ -56,6 +69,12 @@ export async function handler(args: GetTransactionsArgs): Promise<CallToolResult
+       maxAmount !== undefined ? `Max amount: $${maxAmount.toFixed(2)}` : null,
+       categoryName ? `Category: ${categoryName}` : null,
+       payeeName ? `Payee: ${payeeName}` : null,
++      noteFilter.notes ? `Notes contain: ${noteFilter.notes}` : null,
++      noteFilter.tags?.length ? `Tags: ${noteFilter.tags.join(' ')}` : null,
++      noteFilter.tagPrefix ? `Tag prefix: ${noteFilter.tagPrefix}` : null,
++      filteringNotes
++        ? `Total of matching amounts (only the matching lines of a split): ${formatAmount(matchedTotal)}`
++        : null,
+     ]
+       .filter(Boolean)
+       .join(', ');
+@@ -63,7 +82,7 @@ export async function handler(args: GetTransactionsArgs): Promise<CallToolResult
+     const markdown = new GetTransactionsReportGenerator().generate(
+       mapped,
+       filterDescription,
+-      filtered.length,
++      filteringNotes ? matchedCount : filtered.length,
+       transactions.length
+     );
+     return success(markdown);
+diff --git a/src/tools/get-transactions/input-parser.ts b/src/tools/get-transactions/input-parser.ts
+index a5ba025..3726139 100644
+--- a/src/tools/get-transactions/input-parser.ts
++++ b/src/tools/get-transactions/input-parser.ts
+@@ -8,7 +8,19 @@ export class GetTransactionsInputParser {
+       throw new Error('Arguments must be an object');
+     }
+     const argsObj = args as Record<string, unknown>;
+-    const { accountId, startDate, endDate, minAmount, maxAmount, categoryName, payeeName, limit } = argsObj;
++    const {
++      accountId,
++      startDate,
++      endDate,
++      minAmount,
++      maxAmount,
++      categoryName,
++      payeeName,
++      notes,
++      tags,
++      tagPrefix,
++      limit,
++    } = argsObj;
+     return {
+       accountId: typeof accountId === 'string' ? accountId : undefined,
+       startDate: typeof startDate === 'string' ? startDate : undefined,
+@@ -17,6 +29,9 @@ export class GetTransactionsInputParser {
+       maxAmount: typeof maxAmount === 'number' ? maxAmount : undefined,
+       categoryName: typeof categoryName === 'string' ? categoryName : undefined,
+       payeeName: typeof payeeName === 'string' ? payeeName : undefined,
++      notes: typeof notes === 'string' ? notes : undefined,
++      tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : undefined,
++      tagPrefix: typeof tagPrefix === 'string' ? tagPrefix : undefined,
+       limit: typeof limit === 'number' ? limit : undefined,
+     };
+   }
+diff --git a/src/tools/get-transactions/note-filter.test.ts b/src/tools/get-transactions/note-filter.test.ts
+new file mode 100644
+index 0000000..45cfc9d
+--- /dev/null
++++ b/src/tools/get-transactions/note-filter.test.ts
+@@ -0,0 +1,61 @@
++import { describe, expect, it } from 'vitest';
++import { extractTags } from '../../core/tags.js';
++import type { Transaction } from '../../core/types/domain.js';
++import { matchingLegs, notesMatch } from './note-filter.js';
++
++const tx = (id: string, amount: number, notes?: string, subtransactions?: Transaction[]): Transaction => ({
++  id,
++  account: 'checking',
++  date: '2026-12-01',
++  amount,
++  notes,
++  subtransactions,
++});
++
++describe('extractTags', () => {
++  it('follows Actual: tags end at whitespace or #, ## escapes, / is part of a tag', () => {
++    expect(extractTags('dinner #reimbursement/redo-tech#trip ##notatag #a #a')).toEqual([
++      'reimbursement/redo-tech',
++      'trip',
++      'a',
++    ]);
++    expect(extractTags(undefined)).toEqual([]);
++  });
++});
++
++describe('notesMatch', () => {
++  it('matches whole tags only, case-sensitively, with or without the #', () => {
++    expect(notesMatch('x #reimbursement/redo-tech', { tags: ['#reimbursement/redo-tech'] })).toBe(true);
++    expect(notesMatch('x #reimbursement/redo-techs', { tags: ['reimbursement/redo-tech'] })).toBe(false);
++    expect(notesMatch('x #Reimbursement/redo-tech', { tags: ['reimbursement/redo-tech'] })).toBe(false);
++    expect(notesMatch('x ##reimbursement/redo-tech', { tags: ['reimbursement/redo-tech'] })).toBe(false);
++  });
++
++  it('requires every tag, and any tag for a prefix', () => {
++    expect(notesMatch('#a #b', { tags: ['a', 'b'] })).toBe(true);
++    expect(notesMatch('#a', { tags: ['a', 'b'] })).toBe(false);
++    expect(notesMatch('#reimbursement/kim', { tagPrefix: '#reimbursement/' })).toBe(true);
++    expect(notesMatch('#other', { tagPrefix: 'reimbursement/' })).toBe(false);
++  });
++
++  it('matches notes text case-insensitively', () => {
++    expect(notesMatch('Dinner with Kim', { notes: 'kim' })).toBe(true);
++    expect(notesMatch(undefined, { notes: 'kim' })).toBe(false);
++  });
++});
++
++describe('matchingLegs', () => {
++  it('counts only the tagged lines of a split', () => {
++    const split = tx('p', -8000, 'dinner', [tx('s1', -4000, '#owed/kim'), tx('s2', -4000, 'mine')]);
++    expect(matchingLegs(split, { tags: ['owed/kim'] }).map((leg) => leg.id)).toEqual(['s1']);
++  });
++
++  it('counts the whole transaction when only the parent is tagged', () => {
++    const split = tx('p', -8000, '#owed/kim', [tx('s1', -4000), tx('s2', -4000)]);
++    expect(matchingLegs(split, { tags: ['owed/kim'] }).map((leg) => leg.id)).toEqual(['p']);
++  });
++
++  it('returns nothing for a non-match', () => {
++    expect(matchingLegs(tx('t', -100, '#other'), { tags: ['owed/kim'] })).toEqual([]);
++  });
++});
+diff --git a/src/tools/get-transactions/note-filter.ts b/src/tools/get-transactions/note-filter.ts
+new file mode 100644
+index 0000000..67c61f8
+--- /dev/null
++++ b/src/tools/get-transactions/note-filter.ts
+@@ -0,0 +1,45 @@
++// Notes and #tag filtering for get-transactions.
++import { extractTags, normalizeTag } from '../../core/tags.js';
++import type { Transaction } from '../../core/types/domain.js';
++
++export interface NoteFilter {
++  notes?: string;
++  tags?: string[];
++  tagPrefix?: string;
++}
++
++export function hasNoteFilter(filter: NoteFilter): boolean {
++  return Boolean(filter.notes) || (filter.tags?.length ?? 0) > 0 || Boolean(filter.tagPrefix);
++}
++
++/**
++ * Whether one transaction or split leg's own notes pass the filter.
++ */
++export function notesMatch(notes: string | null | undefined, filter: NoteFilter): boolean {
++  if (filter.notes && !(notes ?? '').toLowerCase().includes(filter.notes.toLowerCase())) {
++    return false;
++  }
++  const tags = extractTags(notes);
++  if (filter.tags?.length && !filter.tags.map(normalizeTag).every((tag) => tags.includes(tag))) {
++    return false;
++  }
++  if (filter.tagPrefix) {
++    const prefix = normalizeTag(filter.tagPrefix);
++    if (!tags.some((tag) => tag.startsWith(prefix))) return false;
++  }
++  return true;
++}
++
++/**
++ * The parts of a transaction that pass the filter.
++ *
++ * Reason: tagging one line of a split is how part of a transaction is marked (the $40 of an
++ * $80 dinner someone owes), so when any split line matches, only those lines count;
++ * the parent's full amount counts only when the parent itself matches and no line does.
++ * An empty result means the transaction does not match.
++ */
++export function matchingLegs(transaction: Transaction, filter: NoteFilter): Transaction[] {
++  const subs = (transaction.subtransactions ?? []).filter((sub) => notesMatch(sub.notes, filter));
++  if (subs.length > 0) return subs;
++  return notesMatch(transaction.notes, filter) ? [transaction] : [];
++}
 diff --git a/src/tools/index.ts b/src/tools/index.ts
-index d0295df..5acb340 100644
+index d0295df..a44bd4f 100644
 --- a/src/tools/index.ts
 +++ b/src/tools/index.ts
-@@ -55,6 +55,15 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
+@@ -55,6 +55,16 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
  import * as createTransaction from './create-transaction/index.js';
  import * as importTransactions from './import-transactions/index.js';
  import * as runBankSync from './run-bank-sync/index.js';
@@ -442,6 +1080,7 @@ index d0295df..5acb340 100644
 +import * as updateSchedule from './schedules/update-schedule/index.js';
 +import * as deleteSchedule from './schedules/delete-schedule/index.js';
 +import * as getNotes from './notes/get-notes/index.js';
++import * as getTags from './tags/get-tags/index.js';
 +import * as updateNote from './notes/update-note/index.js';
 +import * as checkBudgetTemplates from './budget-templates/check-budget-templates/index.js';
 +import * as applyBudgetTemplates from './budget-templates/apply-budget-templates/index.js';
@@ -449,17 +1088,18 @@ index d0295df..5acb340 100644
  
  const readTools = [
    getTransactions,
-@@ -74,6 +83,9 @@ const readTools = [
+@@ -74,6 +84,10 @@ const readTools = [
    getDashboards,
    getBudgetMonths,
    getBudgetMonth,
 +  getSchedules,
 +  getNotes,
++  getTags,
 +  checkBudgetTemplates,
  ];
  
  const writeTools = [
-@@ -109,6 +121,12 @@ const writeTools = [
+@@ -109,6 +123,12 @@ const writeTools = [
    setBudgetCarryover,
    holdBudgetForNextMonth,
    resetBudgetHold,
@@ -1115,3 +1755,70 @@ index 0000000..d4a3d20
 +    return errorFromCatch(err);
 +  }
 +}
+diff --git a/src/tools/tags/get-tags/index.ts b/src/tools/tags/get-tags/index.ts
+new file mode 100644
+index 0000000..6eae89d
+--- /dev/null
++++ b/src/tools/tags/get-tags/index.ts
+@@ -0,0 +1,41 @@
++// ----------------------------
++// GET TAGS TOOL
++// ----------------------------
++
++import { getTags } from '../../../actual-api.js';
++import { normalizeTag } from '../../../core/tags.js';
++import { successWithJson, errorFromCatch } from '../../../utils/response.js';
++
++export const schema = {
++  name: 'get-tags',
++  description:
++    'List the tags used in transaction notes (#tag), with their ids. Custom reports grouped by Tag ' +
++    'select tags by id (tagScope.tagIds). Hidden tags are left out unless includeHidden is set; ' +
++    'reports drop them either way.',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      prefix: {
++        type: 'string',
++        description: 'Only tags starting with this, with or without the #, e.g. `reimbursement/`',
++      },
++      includeHidden: { type: 'boolean', description: 'Include hidden tags (default false)' },
++    },
++    additionalProperties: false,
++  },
++};
++
++export async function handler(
++  args: Record<string, unknown> = {}
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    const prefix = typeof args.prefix === 'string' ? normalizeTag(args.prefix) : '';
++    const includeHidden = args.includeHidden === true;
++
++    const tags = (await getTags()).filter((tag) => (includeHidden || !tag.hidden) && tag.tag.startsWith(prefix));
++
++    return successWithJson(tags);
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
+diff --git a/src/types.ts b/src/types.ts
+index a0eeca7..9a05dad 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -20,6 +20,15 @@ export const GetTransactionsArgsSchema = z.object({
+   maxAmount: z.number().optional(),
+   categoryName: z.string().optional(),
+   payeeName: z.string().optional(),
++  notes: z.string().optional().describe('Only transactions whose notes contain this text (case-insensitive)'),
++  tags: z
++    .array(z.string())
++    .optional()
++    .describe('Only transactions carrying every one of these #tags (with or without the #; exact, case-sensitive)'),
++  tagPrefix: z
++    .string()
++    .optional()
++    .describe('Only transactions carrying a #tag that starts with this, e.g. `reimbursement/`'),
+   limit: z.number().optional(),
+ });
+ 

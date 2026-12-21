@@ -47,7 +47,13 @@ buildNpmPackage (finalAttrs: {
     #    rather than as errors on a successful apply;
     #  - apply-budget-templates reports per-category before/after amounts;
     #  - apply-budget-cleanup, the UI's end-of-month cleanup (#cleanup lines),
-    #    which the PR doesn't have at all.
+    #    which the PR doesn't have at all;
+    #  - tags (not in the PR either): custom reports grouped by Tag
+    #    (Actual >= 26.11; `tagScope`, or `tagNames` resolved to ids, plus the
+    #    combinations the web UI can't draw rejected up front), a get-tags
+    #    tool, and notes / tags / tagPrefix filters on get-transactions with a
+    #    total that counts only the tagged lines of a split. This is how
+    #    reimbursements are tracked: one #reimbursement/<who> tag per person.
     # Drop it once a release ships these tools.
     ./automation-tools.patch
   ];
