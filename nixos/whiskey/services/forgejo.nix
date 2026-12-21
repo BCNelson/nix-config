@@ -183,6 +183,16 @@ in
           createIfMissing = false;
           tagProtections."*-v*".users = ["bcnelson"];
         };
+        # Board games server + wasm web client, deployed on romeo as the
+        # boardgames flake input (nixos/romeo/services/boardgames.nix).
+        # Public, because CI and every host fetch flake inputs without
+        # credentials. Created empty: its history is pushed from the
+        # existing local repo.
+        "bcnelson/boardgames".create = {
+          default_branch = "main";
+          description = "Board games: Rust server and wasm web client";
+          private = false;
+        };
         # Firefox extension that writes what each Amazon order bought into
         # the matching Actual Budget transactions' notes; installed on sierra
         # from its releases (pkgs/amazon-order-exporter). Public, because
