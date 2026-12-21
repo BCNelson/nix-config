@@ -53,6 +53,15 @@ in
     services.networkBacked
   ];
 
+  # Keep bcnelson's user manager up permanently, as on vor. Without linger it
+  # only runs while an ssh session is open (agents and nixcfg wait open and
+  # close them all the time), and a switch that lands while it is starting or
+  # exiting fails its "reloading user units" step ("Connection is closed",
+  # "systemd-exit.service has 'start' job queued"), so auto-update reports the
+  # switch failed (status 4) and spends a retry: 7 times 2026-12-04..20.
+  # gamestream.nix toggles linger only for its own game-* users.
+  users.users.bcnelson.linger = true;
+
   # nix-gc at midnight (the common default, `daily`) took 21-28 min on romeo
   # and ran into late-evening oscar-os CI, auto-update and an OTA build, all
   # on the same NVMe (2026-12-03). 05:15 is clear of the daily flake bump's
