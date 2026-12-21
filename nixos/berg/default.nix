@@ -35,6 +35,25 @@
 
   time.timeZone = "America/Los_Angeles";
 
+  # berg-1 is a laptop and KDE suspends it (S3). The auto-update timer is
+  # monotonic (OnBootSec/OnUnitActiveSec), which doesn't count suspended time,
+  # so runs slipped or were skipped while it slept and Cadence went down
+  # (2026-12-07, 12-16, 12-20). Forbid sleep so the 24h run happens on time;
+  # logind refuses and PowerDevil drops the action from its timers and menus.
+  systemd.sleep.settings.Sleep = {
+    AllowSuspend = "no";
+    AllowHibernation = "no";
+    AllowHybridSleep = "no";
+    AllowSuspendThenHibernate = "no";
+  };
+  # Closing the lid or idling would otherwise try (and fail) to suspend.
+  services.logind.settings.Login = {
+    HandleLidSwitch = "ignore";
+    HandleLidSwitchExternalPower = "ignore";
+    HandleLidSwitchDocked = "ignore";
+    IdleAction = "ignore";
+  };
+
   # Enable automatic garbage collection
   nix = {
     settings = {
