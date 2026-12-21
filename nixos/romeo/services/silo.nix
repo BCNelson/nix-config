@@ -174,14 +174,25 @@ in
         };
       };
 
-      # Requests go to HolyArrs (../nixarr.nix) as asks in the requester's
-      # own HolyArrs name, so their HolyArrs limits and auto-approve apply.
-      # Both apps sign people in through authentik with sub_mode user_uuid
-      # (the silo and holyarrs blueprints on whiskey), so a person has the
-      # same OIDC subject in each: the plugin reads it from Silo with
-      # `apiKeys.requests-holyarrs` and HolyArrs finds them by it
-      # (pkgs/holyarrs/key-for-person.patch). Someone who has never signed
-      # in to HolyArrs gets a failed request saying to do that first.
+      # Requests queue in Silo: nothing is approved by itself, so every
+      # request waits as pending until an admin approves it in Silo's admin
+      # pages (Requests). Access groups inherit this, and Silo does not
+      # auto-approve admins either. The weekly cap (5 a week by default)
+      # does not apply to admins.
+      requestSettings = {
+        requests_enabled = true;
+        global_auto_approval_enabled = false;
+      };
+
+      # Approved requests go to HolyArrs (../nixarr.nix) as asks in the
+      # requester's own HolyArrs name. Both apps sign people in through
+      # authentik with sub_mode user_uuid (the silo and holyarrs blueprints
+      # on whiskey), so a person has the same OIDC subject in each: the
+      # plugin reads it from Silo with `apiKeys.requests-holyarrs`, makes or
+      # updates their HolyArrs account from their Silo one, and asks as them
+      # (pkgs/holyarrs/key-for-person.patch), so nobody signs in to
+      # HolyArrs. HolyArrs approves those asks at once: Silo's admin already
+      # did. A Silo account with no authentik identity gets a failed request.
       apiKeys = [ "requests-holyarrs" ];
       uploadedPlugins."bcnelson.requests.holyarrs" = {
         file = lib.getExe pkgs.silo-requests-holyarrs;

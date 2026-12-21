@@ -558,6 +558,24 @@ def apply_uploaded_plugin(token, plugin_id, want):
     return inst_id
 
 
+def apply_request_settings(token, wanted):
+    if not wanted:
+        return
+    # The update takes the whole document, so unmanaged keys are sent back
+    # as read. It is guarded; "*" is enough, as for integrations.
+    have = call("GET", "/api/v2/admin/request-settings", token=token)
+    changed = sorted(k for k, v in wanted.items() if have.get(k) != v)
+    if changed:
+        call(
+            "PUT",
+            "/api/v2/admin/request-settings",
+            {**have, **wanted},
+            token=token,
+            if_match="*",
+        )
+        print("changed request settings: " + ", ".join(changed))
+
+
 def apply_request_integrations(token, wanted):
     if not wanted:
         return
@@ -631,6 +649,7 @@ def main():
     step(failed, "API keys", apply_api_keys, token, spec["api_keys"])
     for plugin_id, want in spec["uploaded_plugins"].items():
         step(failed, f"plugin {plugin_id}", apply_uploaded_plugin, token, plugin_id, want)
+    step(failed, "request settings", apply_request_settings, token, spec["request_settings"])
     step(failed, "request integrations", apply_request_integrations, token, spec["request_integrations"])
     failed += apply_libraries(token, spec["libraries"])
     groups = step(failed, "access groups", apply_access_groups, token, spec["access_groups"])

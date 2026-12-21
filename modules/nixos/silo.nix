@@ -74,6 +74,7 @@ let
       api_key_file = if i.apiKeyFile == null then null else "${credsDir}/${integrationKey name}";
     }) pcfg.requestIntegrations;
     api_keys = pcfg.apiKeys;
+    request_settings = pcfg.requestSettings;
     # The setup wizard is the provisioner's job now; marking it done keeps
     # the web app from offering it.
     settings = {
@@ -435,6 +436,21 @@ in
           Plugins not in Silo's catalogs (the deployment document only
           installs catalog ones), by plugin id. Installed unsigned, like an
           admin upload.
+        '';
+      };
+      requestSettings = lib.mkOption {
+        inherit (json) type;
+        default = { };
+        example = {
+          requests_enabled = true;
+          global_auto_approval_enabled = false;
+        };
+        description = ''
+          Server-wide request settings, as PUT /api/v2/admin/request-settings
+          takes them (requests_enabled, global_max_requests,
+          global_window_days, global_auto_approval_enabled,
+          force_dual_quality, watchlist_requests). Only the keys given are
+          managed; the rest keep their stored values.
         '';
       };
       requestIntegrations = lib.mkOption {

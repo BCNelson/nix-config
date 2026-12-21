@@ -61,6 +61,10 @@ testers.runNixOSTest {
               oidc_issuer = "https://auth.example.test/application/o/silo/";
             };
           };
+          requestSettings = {
+            requests_enabled = true;
+            global_auto_approval_enabled = false;
+          };
           requestIntegrations.HolyArrs = {
             plugin = "bcnelson.requests.holyarrs";
             capability = "holyarrs";
@@ -121,6 +125,8 @@ testers.runNixOSTest {
         assert len(inst) == 1 and inst[0]["enabled"] and inst[0]["version"] == "${silo-requests-holyarrs.version}", inst
         ints = [i for i in silo("GET", "/admin/request-integrations")["items"] if i["name"] == "HolyArrs"]
         assert len(ints) == 1 and ints[0]["has_api_key"] and ints[0]["plugin_config"]["unlinked"] == "fail", ints
+        rs = silo("GET", "/admin/request-settings")
+        assert rs["requests_enabled"] and not rs["global_auto_approval_enabled"] and rs["global_max_requests"] == 5, rs
 
     with subtest("Silo reaches HolyArrs through the plugin"):
         # Options come from the plugin, which reads HolyArrs' ask settings
@@ -149,7 +155,7 @@ testers.runNixOSTest {
         machine.succeed("test $(systemctl show -P Result silo-provision.service) = success")
         plog = machine.succeed(f"journalctl -u silo-provision.service -o cat --after-cursor='{cursor}'")
         print(plog)
-        for word in ["made API key", "uploaded plugin", "set plugin", "added request", "changed request", "FAILED"]:
+        for word in ["made API key", "uploaded plugin", "set plugin", "added request", "changed request", "changed request settings", "FAILED"]:
             assert word not in plog, (word, plog)
   '';
 }
