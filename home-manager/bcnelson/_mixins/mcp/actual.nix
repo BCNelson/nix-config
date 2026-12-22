@@ -53,6 +53,16 @@ let
       (umask 077; mkdir -p "$state")
       export ACTUAL_DATA_DIR="$state"
 
+      # MCP clients keep little or none of a server's stderr (Claude Code logs
+      # only its first line), and that is where @actual-app/api reports sync
+      # failures, so keep a copy. Start over past 5 MiB rather than rotate.
+      log="$state/actual-mcp.log"
+      if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 5242880 ]; then
+        : > "$log"
+      fi
+      echo "=== $(date -Is) pid $$ started" >> "$log"
+      exec 2> >(tee -a "$log" >&2)
+
       # Write tools on: agents may create and edit transactions, categories,
       # payees, rules and budget amounts.
       export NODE_OPTIONS="--require ${stdoutGuard}''${NODE_OPTIONS:+ $NODE_OPTIONS}"

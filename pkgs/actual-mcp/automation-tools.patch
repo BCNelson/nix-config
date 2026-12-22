@@ -201,6 +201,363 @@ index 0000000..0372231
 +  }
 +  return [...seen];
 +}
+diff --git a/src/integrations/actual/connection.sync.test.ts b/src/integrations/actual/connection.sync.test.ts
+new file mode 100644
+index 0000000..704b7e1
+--- /dev/null
++++ b/src/integrations/actual/connection.sync.test.ts
+@@ -0,0 +1,138 @@
++import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
++import * as fs from 'fs';
++import * as os from 'os';
++import * as path from 'path';
++import { DatabaseSync } from 'node:sqlite';
++
++vi.mock('@actual-app/api', () => ({
++  init: vi.fn(),
++  getBudgets: vi.fn(),
++  downloadBudget: vi.fn(),
++  sync: vi.fn(),
++  shutdown: vi.fn(),
++}));
++
++import * as api from '@actual-app/api';
++import { getActualConnection, removeLocalBudgets, resetActualConnectionForTests } from './connection.js';
++
++const LAST_SYNC = '2026-12-21T17:41:28.331Z-0000-9dec8b9eeec4ac93';
++
++/** Writes a local budget directory the way Actual lays one out, with messages at the given timestamps. */
++function makeBudget(dataDir: string, id: string, groupId: string, timestamps: string[]): void {
++  const dir = path.join(dataDir, id);
++  fs.mkdirSync(dir, { recursive: true });
++  fs.writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify({ id, groupId }));
++  const db = new DatabaseSync(path.join(dir, 'db.sqlite'));
++  db.exec('CREATE TABLE messages_crdt (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL UNIQUE)');
++  const insert = db.prepare('INSERT INTO messages_crdt (timestamp) VALUES (?)');
++  for (const ts of timestamps) insert.run(ts);
++  db.close();
++}
++
++describe('forced sync and redownload', () => {
++  let dataDir: string;
++  const send = vi.fn();
++
++  beforeEach(() => {
++    resetActualConnectionForTests();
++    vi.clearAllMocks();
++    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actual-mcp-test-'));
++    process.env.ACTUAL_DATA_DIR = dataDir;
++    process.env.ACTUAL_BUDGET_SYNC_ID = 'group-1';
++    process.env.ACTUAL_SERVER_URL = 'https://example.invalid';
++    process.env.ACTUAL_PASSWORD = 'secret';
++    delete process.env.ACTUAL_SYNC_TTL_MS;
++    vi.mocked(api.init).mockResolvedValue({ send } as never);
++    vi.mocked(api.getBudgets).mockResolvedValue([{ id: 'budget-1', cloudFileId: 'cloud-1' }] as never);
++    vi.mocked(api.downloadBudget).mockResolvedValue(undefined as never);
++    vi.mocked(api.shutdown).mockResolvedValue(undefined as never);
++    vi.mocked(api.sync).mockResolvedValue(undefined as never);
++    send.mockResolvedValue({ id: 'budget-1', lastSyncedTimestamp: LAST_SYNC });
++  });
++
++  afterEach(() => {
++    resetActualConnectionForTests();
++    fs.rmSync(dataDir, { recursive: true, force: true });
++    delete process.env.ACTUAL_DATA_DIR;
++    delete process.env.ACTUAL_BUDGET_SYNC_ID;
++  });
++
++  it('forceSync syncs even inside the TTL and clears a recorded failure', async () => {
++    makeBudget(dataDir, 'budget-1', 'group-1', ['2026-12-21T17:00:00.000Z-0000-9dec8b9eeec4ac93']);
++    const conn = getActualConnection();
++    await conn.ensureReady();
++
++    vi.mocked(api.sync).mockRejectedValueOnce(new Error('network-failure'));
++    await expect(conn.forceSync()).rejects.toThrow('network-failure');
++    expect(conn.getSyncError()?.message).toBe('network-failure');
++
++    await expect(conn.forceSync()).resolves.toHaveProperty('syncedAt');
++    expect(conn.getSyncError()).toBeNull();
++  });
++
++  it('forceSync fails when a sync "succeeds" but local changes are still newer than it', async () => {
++    makeBudget(dataDir, 'budget-1', 'group-1', ['2026-12-21T23:58:18.582Z-0005-9dec8b9eeec4ac93']);
++    const conn = getActualConnection();
++    await conn.ensureReady();
++
++    await expect(conn.forceSync()).rejects.toThrow('1 local change(s) are newer than the last completed sync');
++  });
++
++  it('a failed background sync is recorded for tool results', async () => {
++    process.env.ACTUAL_SYNC_TTL_MS = '0';
++    const conn = getActualConnection();
++    await conn.ensureReady();
++
++    vi.mocked(api.sync).mockRejectedValueOnce(new Error('out-of-sync'));
++    await conn.ensureReady();
++    expect(conn.getSyncError()?.message).toBe('out-of-sync');
++  });
++
++  it('redownload refuses to delete anything while changes are unsent', async () => {
++    makeBudget(dataDir, 'budget-1', 'group-1', ['2026-12-21T23:58:18.582Z-0005-9dec8b9eeec4ac93']);
++    const conn = getActualConnection();
++    await conn.ensureReady();
++
++    await expect(conn.redownload()).rejects.toThrow('Not redownloading');
++    expect(fs.existsSync(path.join(dataDir, 'budget-1', 'db.sqlite'))).toBe(true);
++    expect(api.downloadBudget).toHaveBeenCalledTimes(1);
++  });
++
++  it('redownload refuses when pushing first fails', async () => {
++    makeBudget(dataDir, 'budget-1', 'group-1', []);
++    const conn = getActualConnection();
++    await conn.ensureReady();
++
++    vi.mocked(api.sync).mockRejectedValueOnce(new Error('network-failure'));
++    await expect(conn.redownload()).rejects.toThrow('pushing local changes to the server failed first');
++    expect(fs.existsSync(path.join(dataDir, 'budget-1'))).toBe(true);
++  });
++
++  it('redownload deletes the synced local copy and downloads again', async () => {
++    makeBudget(dataDir, 'budget-1', 'group-1', ['2026-12-21T17:00:00.000Z-0000-9dec8b9eeec4ac93']);
++    const conn = getActualConnection();
++    await conn.ensureReady();
++
++    const result = await conn.redownload();
++    expect(result).toMatchObject({ removed: ['budget-1'], pushedFirst: true });
++    expect(fs.existsSync(path.join(dataDir, 'budget-1'))).toBe(false);
++    expect(api.shutdown).toHaveBeenCalledTimes(1);
++    expect(api.downloadBudget).toHaveBeenCalledTimes(2);
++  });
++});
++
++describe('removeLocalBudgets', () => {
++  it('removes only budget directories for the given sync id', () => {
++    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actual-mcp-test-'));
++    try {
++      makeBudget(dataDir, 'mine', 'group-1', []);
++      makeBudget(dataDir, 'other', 'group-2', []);
++      fs.mkdirSync(path.join(dataDir, 'not-a-budget'));
++
++      expect(removeLocalBudgets(dataDir, 'group-1')).toEqual(['mine']);
++      expect(fs.readdirSync(dataDir).sort()).toEqual(['not-a-budget', 'other']);
++    } finally {
++      fs.rmSync(dataDir, { recursive: true, force: true });
++    }
++  });
++});
+diff --git a/src/integrations/actual/connection.ts b/src/integrations/actual/connection.ts
+index b860c57..d5d8b9b 100644
+--- a/src/integrations/actual/connection.ts
++++ b/src/integrations/actual/connection.ts
+@@ -2,6 +2,7 @@ import * as api from '@actual-app/api';
+ import * as fs from 'fs';
+ import * as path from 'path';
+ import * as os from 'os';
++import { DatabaseSync } from 'node:sqlite';
+ import { BudgetFile } from '../../types.js';
+ 
+ const DEFAULT_DATA_DIR: string = path.resolve(os.homedir() || '.', '.actual');
+@@ -41,6 +42,10 @@ export class ActualConnection {
+   private inflightInit: Promise<void> | null = null;
+   private inflightSync: Promise<void> | null = null;
+   private lastSyncAt = 0;
++  // Reason: a failed background sync used to be logged to stderr only, which MCP
++  // clients do not show, so writes could sit unsent for hours unnoticed. Keep the
++  // failure so tool results can carry it until a sync succeeds again.
++  private lastSyncError: { at: string; message: string } | null = null;
+   private queueTail: Promise<unknown> = Promise.resolve();
+   private closePromise: Promise<void> | null = null;
+   private actualLib: ActualApi | null = null;
+@@ -137,8 +142,10 @@ export class ActualConnection {
+     this.inflightSync = this.enqueue(() => api.sync())
+       .then(() => {
+         this.lastSyncAt = Date.now();
++        this.lastSyncError = null;
+       })
+       .catch((error: unknown) => {
++        this.recordSyncError(error);
+         console.error('Failed to sync with Actual server, continuing with local data:', error);
+       })
+       .finally(() => {
+@@ -147,6 +154,140 @@ export class ActualConnection {
+     return this.inflightSync;
+   }
+ 
++  /**
++   * Pull remote changes now, regardless of the sync TTL. Unlike the background
++   * sync, a failure is thrown: the caller asked for fresh data and should know
++   * it did not get it.
++   *
++   * @returns When the sync finished, as an ISO timestamp
++   */
++  async forceSync(): Promise<{ syncedAt: string }> {
++    await this.ensureReady();
++    return this.enqueue(async () => {
++      try {
++        await api.sync();
++      } catch (err) {
++        this.recordSyncError(err);
++        throw err;
++      }
++      await this.assertNothingUnsent();
++      this.lastSyncAt = Date.now();
++      this.lastSyncError = null;
++      return { syncedAt: new Date(this.lastSyncAt).toISOString() };
++    });
++  }
++
++  private recordSyncError(error: unknown): void {
++    this.lastSyncError = {
++      at: new Date().toISOString(),
++      message: error instanceof Error ? error.message : String(error),
++    };
++  }
++
++  /**
++   * The last background or forced sync failure, if no sync has succeeded since.
++   */
++  getSyncError(): { at: string; message: string } | null {
++    return this.lastSyncError;
++  }
++
++  /**
++   * Throw away the local copy of the budget (database, cache and backups) and
++   * download it again from the server.
++   *
++   * Pending local changes are pushed first when the server is reachable; if
++   * that sync fails the redownload is refused, so nothing unsent is lost.
++   * Runs on the shared queue, so no other operation sees a half-replaced budget.
++   *
++   * @returns The local budget directories that were removed, and when the fresh copy finished downloading
++   */
++  async redownload(): Promise<{ removed: string[]; pushedFirst: boolean; downloadedAt: string }> {
++    if (this.isClosingOrClosed()) {
++      throw new Error('ActualConnection is closed');
++    }
++    // Reason: a local copy that no longer opens (failed init) is exactly when a
++    // redownload is needed, so a failed init must not block it. There is then
++    // nothing open to push, which the result reports.
++    const opened = await this.ensureReady().then(
++      () => true,
++      () => false
++    );
++    return this.enqueue(async () => {
++      if (opened) {
++        try {
++          await api.sync();
++        } catch (err) {
++          throw new Error(
++            `Not redownloading: pushing local changes to the server failed first (${err instanceof Error ? err.message : String(err)})`
++          );
++        }
++        try {
++          await this.assertNothingUnsent();
++        } catch (err) {
++          throw new Error(`Not redownloading: ${err instanceof Error ? err.message : String(err)}`);
++        }
++      }
++
++      const dataDir = process.env.ACTUAL_DATA_DIR || DEFAULT_DATA_DIR;
++      if (this.apiOpened) {
++        try {
++          await api.shutdown();
++        } catch (err) {
++          console.error('Error shutting down Actual Budget API before redownload:', err);
++        }
++      }
++      this.apiOpened = false;
++      this.actualLib = null;
++
++      const removed = removeLocalBudgets(dataDir, process.env.ACTUAL_BUDGET_SYNC_ID);
++      try {
++        await this.doInit();
++        this.state = 'ready';
++      } catch (err) {
++        // Reason: the old copy is gone, so the next call must start a fresh init.
++        this.state = 'failed';
++        this.inflightInit = null;
++        throw err;
++      }
++      return { removed, pushedFirst: opened, downloadedAt: new Date(this.lastSyncAt).toISOString() };
++    });
++  }
++
++  /**
++   * Throw unless every local change has reached the server.
++   *
++   * Reason: api.sync() also "succeeds" without sending anything when syncing is
++   * offline or disabled, so it is not proof on its own. Actual records each local
++   * change as a CRDT message in the budget's messages_crdt table, and after a
++   * complete sync it sets the `lastSyncedTimestamp` pref to its clock, which is at
++   * or after every message it sent. A message newer than that has not been sent.
++   * Timestamps are fixed-width ISO strings, so they compare as strings.
++   */
++  private async assertNothingUnsent(): Promise<void> {
++    const prefs = (await (this.actualLib as ActualApi).send('load-prefs')) as {
++      id?: string;
++      lastSyncedTimestamp?: string;
++    } | null;
++    if (!prefs?.id) {
++      throw new Error("Could not read the loaded budget's sync state");
++    }
++    const dataDir = process.env.ACTUAL_DATA_DIR || DEFAULT_DATA_DIR;
++    const db = new DatabaseSync(path.join(dataDir, prefs.id, 'db.sqlite'), { readOnly: true });
++    try {
++      const { unsent } = db
++        .prepare('SELECT COUNT(*) AS unsent FROM messages_crdt WHERE timestamp > ?')
++        .get(prefs.lastSyncedTimestamp ?? '') as { unsent: number };
++      if (unsent > 0) {
++        throw new Error(
++          `${unsent} local change(s) are newer than the last completed sync ` +
++            `(${prefs.lastSyncedTimestamp ?? 'never'}) and may not be on the server. Run sync-budget again.`
++        );
++      }
++    } finally {
++      db.close();
++    }
++  }
++
+   /**
+    * Stop accepting new operations, await all in-flight work (init, sync, and
+    * the operation queue), then shut down the underlying API. Idempotent.
+@@ -225,6 +366,37 @@ export class ActualConnection {
+   }
+ }
+ 
++/**
++ * Delete the local copies of a budget from the API's data directory.
++ *
++ * Each downloaded budget is a directory holding `metadata.json` (with the
++ * budget's sync `groupId`), `db.sqlite`, `cache.sqlite` and `backups/`. Only
++ * directories with a metadata.json are touched, and with a sync id only the
++ * ones for that budget.
++ *
++ * @param dataDir - The API's data directory
++ * @param syncId - The budget's sync id, or undefined for every budget
++ * @returns The names of the removed directories
++ */
++export function removeLocalBudgets(dataDir: string, syncId: string | undefined): string[] {
++  if (!fs.existsSync(dataDir)) return [];
++  const removed: string[] = [];
++  for (const entry of fs.readdirSync(dataDir, { withFileTypes: true })) {
++    if (!entry.isDirectory()) continue;
++    const dir = path.join(dataDir, entry.name);
++    let metadata: { groupId?: string } | null = null;
++    try {
++      metadata = JSON.parse(fs.readFileSync(path.join(dir, 'metadata.json'), 'utf8')) as { groupId?: string };
++    } catch {
++      continue;
++    }
++    if (syncId && metadata.groupId !== syncId) continue;
++    fs.rmSync(dir, { recursive: true, force: true });
++    removed.push(entry.name);
++  }
++  return removed;
++}
++
+ let instance: ActualConnection | null = null;
+ 
+ /** Process-wide connection accessor. */
 diff --git a/src/tools/budget-templates/apply-budget-cleanup/index.ts b/src/tools/budget-templates/apply-budget-cleanup/index.ts
 new file mode 100644
 index 0000000..4c39b52
@@ -1068,10 +1425,18 @@ index 0000000..67c61f8
 +  return notesMatch(transaction.notes, filter) ? [transaction] : [];
 +}
 diff --git a/src/tools/index.ts b/src/tools/index.ts
-index d0295df..a44bd4f 100644
+index d0295df..29da7c4 100644
 --- a/src/tools/index.ts
 +++ b/src/tools/index.ts
-@@ -55,6 +55,16 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
+@@ -5,6 +5,7 @@
+ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+ import { error, errorFromCatch } from '../utils/response.js';
++import { getActualConnection } from '../integrations/actual/connection.js';
+ 
+ import * as balanceHistory from './balance-history/index.js';
+ import * as getCustomReports from './custom-reports/get-custom-reports/index.js';
+@@ -55,6 +56,17 @@ import * as resetBudgetHold from './budgets/reset-budget-hold/index.js';
  import * as createTransaction from './create-transaction/index.js';
  import * as importTransactions from './import-transactions/index.js';
  import * as runBankSync from './run-bank-sync/index.js';
@@ -1081,6 +1446,7 @@ index d0295df..a44bd4f 100644
 +import * as deleteSchedule from './schedules/delete-schedule/index.js';
 +import * as getNotes from './notes/get-notes/index.js';
 +import * as getTags from './tags/get-tags/index.js';
++import * as syncBudget from './sync-budget/index.js';
 +import * as updateNote from './notes/update-note/index.js';
 +import * as checkBudgetTemplates from './budget-templates/check-budget-templates/index.js';
 +import * as applyBudgetTemplates from './budget-templates/apply-budget-templates/index.js';
@@ -1088,18 +1454,19 @@ index d0295df..a44bd4f 100644
  
  const readTools = [
    getTransactions,
-@@ -74,6 +84,10 @@ const readTools = [
+@@ -74,6 +86,11 @@ const readTools = [
    getDashboards,
    getBudgetMonths,
    getBudgetMonth,
 +  getSchedules,
 +  getNotes,
 +  getTags,
++  syncBudget,
 +  checkBudgetTemplates,
  ];
  
  const writeTools = [
-@@ -109,6 +123,12 @@ const writeTools = [
+@@ -109,6 +126,12 @@ const writeTools = [
    setBudgetCarryover,
    holdBudgetForNextMonth,
    resetBudgetHold,
@@ -1112,6 +1479,44 @@ index d0295df..a44bd4f 100644
  ];
  
  export const setupTools = (server: Server, enableWrite: boolean): void => {
+@@ -137,10 +160,36 @@ export const setupTools = (server: Server, enableWrite: boolean): void => {
+       }
+ 
+       // @ts-expect-error: Argument type is handled by Zod schema validation
+-      return await tool.handler(args);
++      const result = await tool.handler(args);
++      return withSyncWarning(result);
+     } catch (err) {
+       console.error(`Error executing tool ${request.params.name}:`, err);
+       return errorFromCatch(err);
+     }
+   });
+ };
++
++/**
++ * Append a warning to a tool result while the last sync with the server has failed.
++ *
++ * Reason: background syncs fail quietly (their error only reaches stderr, which MCP
++ * clients do not show), so without this a caller reads stale data, or believes its
++ * writes reached the server, with no sign that anything is wrong.
++ */
++function withSyncWarning<T extends { content?: unknown[] }>(result: T): T {
++  const syncError = getActualConnection().getSyncError();
++  if (!syncError || !Array.isArray(result?.content)) return result;
++  return {
++    ...result,
++    content: [
++      ...result.content,
++      {
++        type: 'text',
++        text:
++          `WARNING: syncing with the Actual server has been failing since ${syncError.at} ` +
++          `(${syncError.message}). Reads may be stale and writes may not have reached the server. ` +
++          'Run sync-budget to retry.',
++      },
++    ],
++  };
++}
 diff --git a/src/tools/notes/get-notes/index.ts b/src/tools/notes/get-notes/index.ts
 new file mode 100644
 index 0000000..856803f
@@ -1751,6 +2156,53 @@ index 0000000..d4a3d20
 +    }
 +
 +    return successWithJson(`Updated schedule ${args.id}`);
++  } catch (err) {
++    return errorFromCatch(err);
++  }
++}
+diff --git a/src/tools/sync-budget/index.ts b/src/tools/sync-budget/index.ts
+new file mode 100644
+index 0000000..962b250
+--- /dev/null
++++ b/src/tools/sync-budget/index.ts
+@@ -0,0 +1,41 @@
++// ----------------------------
++// SYNC BUDGET TOOL
++// ----------------------------
++
++import { getActualConnection } from '../../integrations/actual/connection.js';
++import { successWithJson, errorFromCatch } from '../../utils/response.js';
++
++export const schema = {
++  name: 'sync-budget',
++  description:
++    'Pull the latest changes from the Actual server now. Other tools only re-sync when the local copy ' +
++    'is older than ACTUAL_SYNC_TTL_MS (default 60s), so use this after changes made in the web app or ' +
++    'elsewhere. With redownload, the local copy (database and cache) is deleted and the budget is ' +
++    'downloaded again from scratch; local changes are pushed first, and the redownload is refused if that fails.',
++  inputSchema: {
++    type: 'object',
++    properties: {
++      redownload: {
++        type: 'boolean',
++        description: 'Delete the local copy and download the whole budget again (slower; default false)',
++      },
++    },
++    additionalProperties: false,
++  },
++};
++
++export async function handler(
++  args: Record<string, unknown> = {}
++): Promise<ReturnType<typeof successWithJson> | ReturnType<typeof errorFromCatch>> {
++  try {
++    const started = Date.now();
++    const connection = getActualConnection();
++    const result =
++      args.redownload === true
++        ? { mode: 'redownload', ...(await connection.redownload()) }
++        : { mode: 'sync', ...(await connection.forceSync()) };
++    return successWithJson({ ...result, durationMs: Date.now() - started });
 +  } catch (err) {
 +    return errorFromCatch(err);
 +  }

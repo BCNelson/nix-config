@@ -53,7 +53,14 @@ buildNpmPackage (finalAttrs: {
     #    combinations the web UI can't draw rejected up front), a get-tags
     #    tool, and notes / tags / tagPrefix filters on get-transactions with a
     #    total that counts only the tagged lines of a split. This is how
-    #    reimbursements are tracked: one #reimbursement/<who> tag per person.
+    #    reimbursements are tracked: one #reimbursement/<who> tag per person;
+    #  - sync-budget: sync now regardless of ACTUAL_SYNC_TTL_MS, checking that
+    #    no local change is newer than the last completed sync (api.sync()
+    #    "succeeds" without sending anything when syncing is offline), and
+    #    `redownload` to replace the local copy, refused while anything is
+    #    unsent. A failed background sync used to go to stderr only; it is now
+    #    kept and appended as a WARNING to every tool result until a sync
+    #    succeeds (2026-12-21: writes sat unsent for 6 hours unnoticed).
     # Drop it once a release ships these tools.
     ./automation-tools.patch
   ];
