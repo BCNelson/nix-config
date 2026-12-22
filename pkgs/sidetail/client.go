@@ -33,7 +33,7 @@ func connectDaemon() (net.Conn, error) {
 	}
 	c, err := net.DialTimeout("unix", p, 5*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("the hc-tailscale daemon is not running (%v); start it with: systemctl --user start hc-tailscale", err)
+		return nil, fmt.Errorf("the sidetail daemon is not running (%v); start it with: systemctl --user start sidetail", err)
 	}
 	return c, nil
 }
@@ -53,7 +53,7 @@ func roundTrip(c net.Conn, req request) (reply, error) {
 func replyErr(slot string, r reply) error {
 	switch r.Code {
 	case codeNeedsLogin:
-		return fmt.Errorf("%s; run: hc-tailscale --slot %s login", r.Error, slot)
+		return fmt.Errorf("%s; run: sidetail --slot %s login", r.Error, slot)
 	case codeMachineAuth:
 		return fmt.Errorf("%s in the Tailscale admin console", r.Error)
 	}
@@ -102,7 +102,7 @@ const handshakeTimeout = 30 * time.Second
 
 func runSSH(slot, target string, args []string) error {
 	if len(args) == 0 {
-		return &exitError{2, "usage: hc-tailscale [--slot S] ssh [user@]host[:port] <command...> (an interactive shell is not supported)"}
+		return &exitError{2, "usage: sidetail [--slot S] ssh [user@]host[:port] <command...> (an interactive shell is not supported)"}
 	}
 	userName, addr, err := parseTarget(target)
 	if err != nil {
@@ -238,7 +238,7 @@ func runSimple(op, slot string, out io.Writer) error {
 		return replyErr(slot, r)
 	}
 	if op == "status" && len(r.Slots) == 0 {
-		fmt.Fprintln(out, "no slots yet; run: hc-tailscale login")
+		fmt.Fprintln(out, "no slots yet; run: sidetail login")
 	}
 	for _, s := range r.Slots {
 		printStatus(out, s)

@@ -17,7 +17,7 @@ pkgs: rec {
   mcpproxy = pkgs.callPackage ./mcpproxy { };
   ssh-mcp = pkgs.callPackage ./ssh-mcp { };
   actual-mcp = pkgs.callPackage ./actual-mcp { };
-  hc-tailscale = pkgs.callPackage ./hc-tailscale { };
+  sidetail = pkgs.callPackage ./sidetail { };
   nixcfg-mcp = pkgs.callPackage ./nixcfg-mcp { };
   devenv-mcp = pkgs.callPackage ./devenv-mcp { };
   spool = pkgs.callPackage ./spool { };

@@ -45,19 +45,66 @@ func newDaemon(base string, logger *log.Logger) *daemon {
 
 func (d *daemon) slotDir(slot string) string { return filepath.Join(d.base, slot) }
 
-// defaultHostname names the tsnet device: "<machine>-hc" for the default slot,
-// "<machine>-hc-<slot>" otherwise, so several slots on one tailnet stay apart
-// in the admin console.
-func defaultHostname(slot string) string {
+// defaultHostname names the tsnet device: "<machine>-sidetail" for the
+// default slot, "<machine>-sidetail-<slot>" otherwise, so several slots on one
+// tailnet stay apart in the admin console.
+func defaultHostname(slot string) string { return machineName() + "-sidetail" + slotSuffix(slot) }
+
+// legacyHostname is what hc-tailscale called a slot's device. Slots carried
+// over from it are pinned to that name (see migrateLegacyState) rather than
+// renamed under the tailnet's feet.
+func legacyHostname(slot string) string { return machineName() + "-hc" + slotSuffix(slot) }
+
+func machineName() string {
 	h, err := os.Hostname()
 	if err != nil || h == "" {
 		h = "localhost"
 	}
 	h, _, _ = strings.Cut(h, ".")
+	return h
+}
+
+func slotSuffix(slot string) string {
 	if slot == defaultSlot {
-		return h + "-hc"
+		return ""
 	}
-	return h + "-hc-" + slot
+	return "-" + slot
+}
+
+// migrateLegacyState moves hc-tailscale's slots (a sibling "hc-tailscale"
+// dir next to base) into base, so a renamed daemon keeps every login instead
+// of registering new devices. Each moved slot without a hostname file gets
+// one holding its old default name. A slot already present in base wins and
+// the old copy is left where it is.
+func migrateLegacyState(base string, logger *log.Logger) {
+	legacy := filepath.Join(filepath.Dir(base), "hc-tailscale")
+	ents, err := os.ReadDir(legacy)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.IsDir() || validSlot(e.Name()) != nil {
+			continue
+		}
+		from, to := filepath.Join(legacy, e.Name()), filepath.Join(base, e.Name())
+		if _, err := os.Stat(to); err == nil {
+			logger.Printf("[%s] not migrating %s: %s already exists", e.Name(), from, to)
+			continue
+		}
+		hn := filepath.Join(from, "hostname")
+		if _, err := os.Stat(hn); errors.Is(err, os.ErrNotExist) {
+			if err := os.WriteFile(hn, []byte(legacyHostname(e.Name())+"\n"), 0o600); err != nil {
+				logger.Printf("[%s] migrate: %v", e.Name(), err)
+				continue
+			}
+		}
+		if err := os.Rename(from, to); err != nil {
+			logger.Printf("[%s] migrate: %v", e.Name(), err)
+			continue
+		}
+		logger.Printf("[%s] migrated from %s", e.Name(), from)
+	}
+	_ = os.Remove(legacy) // only if now empty
 }
 
 // hostnameFor reads the hostname a slot was created with, so a --hostname
@@ -205,20 +252,9 @@ func (d *daemon) handle(ctx context.Context, c net.Conn) {
 			fail(c, &codedError{codeBadRequest, "dial needs addr"})
 			return
 		}
-		n, err := d.get(req.Slot, "", false)
+		up, err := d.dialSlot(ctx, req.Slot, req.Addr)
 		if err != nil {
 			fail(c, err)
-			return
-		}
-		if err := n.ready(ctx); err != nil {
-			fail(c, err)
-			return
-		}
-		dctx, dcancel := context.WithTimeout(ctx, 20*time.Second)
-		up, err := n.dial(dctx, req.Addr)
-		dcancel()
-		if err != nil {
-			fail(c, &codedError{codeDial, fmt.Sprintf("dial %s via slot %q: %v", req.Addr, req.Slot, err)})
 			return
 		}
 		if err := writeJSONLine(c, reply{OK: true, Done: true}); err != nil {
@@ -326,7 +362,7 @@ func listen(path string) (net.Listener, error) {
 	}
 	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
 		_ = c.Close()
-		return nil, fmt.Errorf("another hc-tailscale daemon is already listening on %s", path)
+		return nil, fmt.Errorf("another sidetail daemon is already listening on %s", path)
 	}
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)

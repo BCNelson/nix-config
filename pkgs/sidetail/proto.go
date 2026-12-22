@@ -105,16 +105,16 @@ func readJSONLine(r io.Reader, v any) error {
 	return json.Unmarshal(line, v)
 }
 
-// socketPath is where the daemon listens. HC_TAILSCALE_SOCKET overrides it
-// (tests, or a second daemon by hand).
+// socketPath is where the daemon listens. SIDETAIL_SOCKET (or the old
+// HC_TAILSCALE_SOCKET) overrides it: tests, or a second daemon by hand.
 func socketPath() (string, error) {
-	if p := os.Getenv("HC_TAILSCALE_SOCKET"); p != "" {
+	if p := envOr("", "SIDETAIL_SOCKET", "HC_TAILSCALE_SOCKET"); p != "" {
 		return p, nil
 	}
 	if d := os.Getenv("XDG_RUNTIME_DIR"); d != "" {
-		return filepath.Join(d, "hc-tailscale.sock"), nil
+		return filepath.Join(d, "sidetail.sock"), nil
 	}
-	return "", errors.New("XDG_RUNTIME_DIR is not set; set HC_TAILSCALE_SOCKET")
+	return "", errors.New("XDG_RUNTIME_DIR is not set; set SIDETAIL_SOCKET")
 }
 
 // stateBase holds one subdirectory per slot. systemd's StateDirectory= sets
@@ -124,11 +124,11 @@ func stateBase() (string, error) {
 		return d, nil
 	}
 	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
-		return filepath.Join(d, "hc-tailscale"), nil
+		return filepath.Join(d, "sidetail"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".local", "state", "hc-tailscale"), nil
+	return filepath.Join(home, ".local", "state", "sidetail"), nil
 }

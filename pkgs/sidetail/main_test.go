@@ -78,7 +78,7 @@ func startDaemon(t *testing.T, mk func(slot, dir, host string) (node, error)) (*
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go d.serve(ctx, ln)
-	t.Setenv("HC_TAILSCALE_SOCKET", sock)
+	t.Setenv("SIDETAIL_SOCKET", sock)
 	return d, dir
 }
 
@@ -210,7 +210,7 @@ func TestDialUnknownSlotNeedsLogin(t *testing.T) {
 	if _, err := os.Stat(d.slotDir("typo")); err == nil {
 		t.Error("a dial created state on disk")
 	}
-	if !strings.Contains(replyErr("typo", r).Error(), "hc-tailscale --slot typo login") {
+	if !strings.Contains(replyErr("typo", r).Error(), "sidetail --slot typo login") {
 		t.Errorf("hint: %v", replyErr("typo", r))
 	}
 }
@@ -245,7 +245,7 @@ func TestLoginHostnamePersistsAndSlotsList(t *testing.T) {
 	if err := runLogin("default", "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if hosts["work"] != "laptop-work" || !strings.HasSuffix(hosts["default"], "-hc") {
+	if hosts["work"] != "laptop-work" || !strings.HasSuffix(hosts["default"], "-sidetail") {
 		t.Errorf("hostnames %v", hosts)
 	}
 	if got := d.hostnameFor("work"); got != "laptop-work" {
@@ -261,10 +261,10 @@ func TestLoginHostnamePersistsAndSlotsList(t *testing.T) {
 }
 
 func TestDefaultHostname(t *testing.T) {
-	if h := defaultHostname("default"); !strings.HasSuffix(h, "-hc") || strings.Contains(h, ".") {
+	if h := defaultHostname("default"); !strings.HasSuffix(h, "-sidetail") || strings.Contains(h, ".") {
 		t.Errorf("default: %q", h)
 	}
-	if h := defaultHostname("work"); !strings.HasSuffix(h, "-hc-work") {
+	if h := defaultHostname("work"); !strings.HasSuffix(h, "-sidetail-work") {
 		t.Errorf("work: %q", h)
 	}
 }

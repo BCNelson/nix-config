@@ -115,8 +115,8 @@
 			"users":  ["autogroup:nonroot", "root"]
 		},
 		{ // An admin reaching their own untagged devices (sierra, golf-*, and the
-			// <machine>-hc tsnet nodes from pkgs/hc-tailscale that herdr-core uses as
-			// a --via transport) without the 12h browser re-check. herdr reconnects
+			// <machine>-hc / <machine>-sidetail tsnet nodes from pkgs/sidetail that
+			// herdr-core uses as a --via transport) without the 12h browser re-check. herdr reconnects
 			// to machines unattended, and a check prompt it cannot show just looks
 			// like a dead machine.
 			//

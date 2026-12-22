@@ -1,4 +1,4 @@
-module hc-tailscale
+module sidetail
 
 go 1.27.3
 
