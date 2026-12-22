@@ -60,7 +60,11 @@ buildNpmPackage (finalAttrs: {
     #    `redownload` to replace the local copy, refused while anything is
     #    unsent. A failed background sync used to go to stderr only; it is now
     #    kept and appended as a WARNING to every tool result until a sync
-    #    succeeds (2026-12-21: writes sat unsent for 6 hours unnoticed).
+    #    succeeds (2026-12-21: writes sat unsent for 6 hours unnoticed);
+    #  - the API key is set again before every operation and sync: after any
+    #    401 "token-not-found" loot-core deletes its stored token, and a sync
+    #    whose merkle trees disagree calls upload-user-file, which refuses API
+    #    keys, so one such sync left the process unable to sync at all.
     # Drop it once a release ships these tools.
     ./automation-tools.patch
   ];

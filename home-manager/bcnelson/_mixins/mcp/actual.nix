@@ -15,6 +15,31 @@ let
     for (const k of ["log", "info", "debug"]) console[k] = console.error;
   '';
 
+  # Opening a budget not uploaded for 7 days makes loot-core upload the whole
+  # file in the background (cloud-storage possiblyUpload). upload-user-file
+  # refuses API keys with 401 "token-not-found", and on that loot-core deletes
+  # its stored token, so the sync running alongside, and every later one,
+  # goes out with no token and fails as "token-expired" (2026-12-21: a
+  # session's writes stayed local for six hours). The web app keeps the
+  # server's copy of the file current anyway, so answer that one request
+  # here with a 400, which loot-core treats as a failed upload and nothing
+  # more. It has to be a preload: the API captures globalThis.fetch when its
+  # module loads.
+  uploadGuard = pkgs.writeText "actual-mcp-upload-guard.cjs" ''
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = function (input, init) {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input && input.url;
+      if (url && /\/sync\/upload-user-file(\?|$)/.test(url)) {
+        console.error("actual-mcp: skipped a budget upload (API keys cannot upload; the web app keeps the server copy)");
+        return Promise.resolve(new Response(
+          JSON.stringify({ status: "error", reason: "api-key-upload-unsupported" }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        ));
+      }
+      return realFetch.call(this, input, init);
+    };
+  '';
+
   # actual-mcp takes an Actual API key through ACTUAL_SESSION_TOKEN: the
   # server accepts `actual_...` keys wherever it accepts a session token
   # (X-ACTUAL-TOKEN), and @actual-app/api >= 26.12 passes the value through.
@@ -65,15 +90,24 @@ let
 
       # Write tools on: agents may create and edit transactions, categories,
       # payees, rules and budget amounts.
-      export NODE_OPTIONS="--require ${stdoutGuard}''${NODE_OPTIONS:+ $NODE_OPTIONS}"
+      export NODE_OPTIONS="--require ${stdoutGuard} --require ${uploadGuard}''${NODE_OPTIONS:+ $NODE_OPTIONS}"
       exec ${pkgs.actual-mcp}/bin/actual-mcp --enable-write "$@"
     '';
   };
 in
 {
-  programs.mcp.servers.actual = {
-    command = "${launcher}/bin/actual-mcp-launcher";
-    # First start downloads the whole budget.
-    startup_timeout_sec = 60;
+  # Only for agents started in the budget workspace, not user-wide through
+  # programs.mcp.servers. Every running server shares the one local copy of
+  # the budget in $state, and with it one CRDT node id and merkle trie. On
+  # 2026-12-21 that was 17 servers, one per open session, and their
+  # disagreeing tries pushed syncs into the upload path that drops the API
+  # key. Keeping the server in one directory keeps that number small.
+  # Claude Code asks once before it runs a project's .mcp.json server.
+  home.file."dev/scrachpad/budget/.mcp.json".text = builtins.toJSON {
+    mcpServers.actual = {
+      type = "stdio";
+      command = "${launcher}/bin/actual-mcp-launcher";
+      args = [ ];
+    };
   };
 }

@@ -203,10 +203,10 @@ index 0000000..0372231
 +}
 diff --git a/src/integrations/actual/connection.sync.test.ts b/src/integrations/actual/connection.sync.test.ts
 new file mode 100644
-index 0000000..704b7e1
+index 0000000..07931f2
 --- /dev/null
 +++ b/src/integrations/actual/connection.sync.test.ts
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,165 @@
 +import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 +import * as fs from 'fs';
 +import * as os from 'os';
@@ -330,6 +330,33 @@ index 0000000..704b7e1
 +  });
 +});
 +
++describe('session token', () => {
++  afterEach(() => {
++    resetActualConnectionForTests();
++    delete process.env.ACTUAL_SESSION_TOKEN;
++  });
++
++  it('is set again before each sync, so a token loot-core dropped after a 401 comes back', async () => {
++    resetActualConnectionForTests();
++    vi.clearAllMocks();
++    const send = vi.fn().mockResolvedValue(undefined);
++    process.env.ACTUAL_SESSION_TOKEN = 'actual_key';
++    process.env.ACTUAL_SYNC_TTL_MS = '0';
++    vi.mocked(api.init).mockResolvedValue({ send } as never);
++    vi.mocked(api.getBudgets).mockResolvedValue([{ id: 'budget-1', cloudFileId: 'cloud-1' }] as never);
++    vi.mocked(api.sync).mockResolvedValue(undefined as never);
++
++    const conn = getActualConnection();
++    await conn.ensureReady();
++    await conn.run(async () => undefined);
++
++    expect(send).toHaveBeenCalledWith('subscribe-set-token', { token: 'actual_key' });
++    const setTokenOrder = send.mock.invocationCallOrder[0];
++    expect(setTokenOrder).toBeLessThan(vi.mocked(api.sync).mock.invocationCallOrder[0]);
++    delete process.env.ACTUAL_SYNC_TTL_MS;
++  });
++});
++
 +describe('removeLocalBudgets', () => {
 +  it('removes only budget directories for the given sync id', () => {
 +    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actual-mcp-test-'));
@@ -346,7 +373,7 @@ index 0000000..704b7e1
 +  });
 +});
 diff --git a/src/integrations/actual/connection.ts b/src/integrations/actual/connection.ts
-index b860c57..d5d8b9b 100644
+index b860c57..4aa11ef 100644
 --- a/src/integrations/actual/connection.ts
 +++ b/src/integrations/actual/connection.ts
 @@ -2,6 +2,7 @@ import * as api from '@actual-app/api';
@@ -368,8 +395,44 @@ index b860c57..d5d8b9b 100644
    private queueTail: Promise<unknown> = Promise.resolve();
    private closePromise: Promise<void> | null = null;
    private actualLib: ActualApi | null = null;
-@@ -137,8 +142,10 @@ export class ActualConnection {
-     this.inflightSync = this.enqueue(() => api.sync())
+@@ -79,10 +84,28 @@ export class ActualConnection {
+     const ready = this.ensureReady();
+     return this.enqueue(async () => {
+       await ready;
++      await this.restoreSessionToken();
+       return operation(this.actualLib as ActualApi);
+     });
+   }
+ 
++  /**
++   * Put the session token (an API key) back into the client before talking to the server.
++   *
++   * Reason: when any request gets a 401 "token-not-found", loot-core deletes its stored
++   * token (cloud-storage.ts checkHTTPStatus). Budget-scoped API keys are refused by every
++   * endpoint except a few (/sync, /list-user-files, ...), and a sync that finds the
++   * merkle trees disagree tries upload-user-file, which is one of the refused ones. From
++   * then on every sync went out with no token and failed as "token-expired" for the life
++   * of the process (2026-12-21: six hours of writes never reached the server). The key
++   * itself is still valid, so setting it again is enough. It only sets a value in memory.
++   */
++  private async restoreSessionToken(): Promise<void> {
++    const token = process.env.ACTUAL_SESSION_TOKEN;
++    if (!token || !this.actualLib) return;
++    await this.actualLib.send('subscribe-set-token', { token });
++  }
++
+   /**
+    * Ensure the connection is initialized and (when already ready) not stale.
+    * Concurrent callers share one in-flight init; a failed attempt is not
+@@ -134,11 +157,16 @@ export class ActualConnection {
+     if (Date.now() - this.lastSyncAt < ttl) return Promise.resolve();
+     if (this.inflightSync) return this.inflightSync;
+ 
+-    this.inflightSync = this.enqueue(() => api.sync())
++    this.inflightSync = this.enqueue(async () => {
++      await this.restoreSessionToken();
++      await api.sync();
++    })
        .then(() => {
          this.lastSyncAt = Date.now();
 +        this.lastSyncError = null;
@@ -379,7 +442,7 @@ index b860c57..d5d8b9b 100644
          console.error('Failed to sync with Actual server, continuing with local data:', error);
        })
        .finally(() => {
-@@ -147,6 +154,140 @@ export class ActualConnection {
+@@ -147,6 +175,142 @@ export class ActualConnection {
      return this.inflightSync;
    }
  
@@ -394,6 +457,7 @@ index b860c57..d5d8b9b 100644
 +    await this.ensureReady();
 +    return this.enqueue(async () => {
 +      try {
++        await this.restoreSessionToken();
 +        await api.sync();
 +      } catch (err) {
 +        this.recordSyncError(err);
@@ -444,6 +508,7 @@ index b860c57..d5d8b9b 100644
 +    return this.enqueue(async () => {
 +      if (opened) {
 +        try {
++          await this.restoreSessionToken();
 +          await api.sync();
 +        } catch (err) {
 +          throw new Error(
@@ -520,7 +585,7 @@ index b860c57..d5d8b9b 100644
    /**
     * Stop accepting new operations, await all in-flight work (init, sync, and
     * the operation queue), then shut down the underlying API. Idempotent.
-@@ -225,6 +366,37 @@ export class ActualConnection {
+@@ -225,6 +389,37 @@ export class ActualConnection {
    }
  }
  
