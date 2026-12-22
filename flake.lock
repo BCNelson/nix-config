@@ -133,11 +133,11 @@
         "nixpkgs": "nixpkgs_3"
       },
       "locked": {
-        "lastModified": 1797901722,
-        "narHash": "sha256-oG0Q8XC/RoulHyqhvSsi6iBRN9rPZEv6cqLtv9cWIJ8=",
+        "lastModified": 1797904864,
+        "narHash": "sha256-VPjcqz50byCsL8GnB8AUdRUheR79SuAnCbw4XGw9uzM=",
         "ref": "refs/heads/main",
-        "rev": "b497c7a204d0b58d50edcc0fbeed406ccfac117e",
-        "revCount": 7,
+        "rev": "bf2383409c122b05cd3e8c8ed5509fca7bc38fe9",
+        "revCount": 8,
         "type": "git",
         "url": "https://git.bcnelson.dev/bcnelson/boardgames"
       },
