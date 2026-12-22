@@ -105,10 +105,25 @@ Set up a repository with direnv and devenv configuration files for reproducible 
 ```bash
 export DEVENV_ROOT="$PWD"
 
-use flake . --impure
+# On machines whose direnvrc defines `use devenv_shared` (bcnelson's
+# nix-config), share toolchains with one stable nixpkgs pin. Everyone else,
+# and CI, gets exactly what flake.lock pins.
+if declare -F use_devenv_shared >/dev/null; then
+  use devenv_shared
+else
+  use flake . --impure
+fi
 ```
 
 That is the whole file — do not add anything else to it.
+
+**Keep the guard.** `use devenv_shared` (defined in nix-config's direnv
+stdlib) points the project's nixpkgs at a shared stable pin so common
+tools are installed once across projects; on any other machine the
+function does not exist and the `else` branch loads the lock. If the
+project needs one tool at an exact version, give it its own input under
+another name (e.g. `nixpkgs-go`) and use it in `devenv.nix`; to keep the
+whole lock, write `use devenv_shared --keep nixpkgs`.
 
 **Use `.`, never `path:$PWD`.** The bare `.` flake ref resolves to
 `git+file://` inside a git repo, so nix copies only git-tracked files
