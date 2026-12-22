@@ -102,5 +102,13 @@ use_devenv_shared() {
   else
     log_status "devenv_shared: nothing to share, using flake.lock"
   fi
-  use flake . --impure "${overrides[@]}" "${extra[@]}"
+  # devenv-nixpkgs (what a devenv flake's `nixpkgs` normally is) imports
+  # nixpkgs with allowUnfree and allowUnsupportedSystem set, and projects lean
+  # on that through `nixpkgs.legacyPackages` (pulse's Android SDK, for one).
+  # Plain stable nixpkgs has no config, so grant the same two through the env
+  # vars nixpkgs reads under --impure. The prefix keeps them out of the
+  # exported shell. (devenv-nixpkgs' cudaSupport has no env var and is left
+  # off: the stable cache doesn't carry CUDA builds anyway.)
+  NIXPKGS_ALLOW_UNFREE=1 NIXPKGS_ALLOW_UNSUPPORTED_SYSTEM=1 \
+    use flake . --impure "${overrides[@]}" "${extra[@]}"
 }
