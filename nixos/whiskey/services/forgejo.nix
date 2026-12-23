@@ -193,6 +193,15 @@ in
           description = "Board games: Rust server and wasm web client";
           private = false;
         };
+        # Into the Fray (Rust server, wasm web client and mini-game plugins),
+        # deployed on romeo as the intoTheFray flake input. Public, because CI
+        # and every host fetch flake inputs without credentials. It already
+        # exists with history, so it is only managed here, never created:
+        # `create.private` would not apply, so visibility is a setting.
+        "bcnelson/intoTheFray" = {
+          createIfMissing = false;
+          settings.private = false;
+        };
         # Firefox extension that writes what each Amazon order bought into
         # the matching Actual Budget transactions' notes; installed on sierra
         # from its releases (pkgs/amazon-order-exporter). Public, because
