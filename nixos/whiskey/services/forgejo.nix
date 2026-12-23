@@ -195,11 +195,15 @@ in
         };
         # Into the Fray (Rust server, wasm web client and mini-game plugins),
         # deployed on romeo as the intoTheFray flake input. Public, because CI
-        # and every host fetch flake inputs without credentials. It already
-        # exists with history, so it is only managed here, never created:
-        # `create.private` would not apply, so visibility is a setting.
+        # and every host fetch flake inputs without credentials. Created
+        # empty: its history is pushed from the existing local repo.
+        # `settings.private` keeps it public afterwards too.
         "bcnelson/intoTheFray" = {
-          createIfMissing = false;
+          create = {
+            default_branch = "main";
+            description = "Into the Fray: conquest game with pluggable mini-game battles";
+            private = false;
+          };
           settings.private = false;
         };
         # Firefox extension that writes what each Amazon order bought into
