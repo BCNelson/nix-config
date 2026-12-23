@@ -604,6 +604,14 @@ resource "porkbun_dns_record" "games_nel_family-CNAME" {
   content = "h.b.nel.family"
 }
 
+# fray     CNAME  h.b.nel.family.   (Into the Fray on romeo; LAN answered by romeo's unbound)
+resource "porkbun_dns_record" "fray_nel_family-CNAME" {
+  domain  = "nel.family"
+  name    = "fray"
+  type    = "CNAME"
+  content = "h.b.nel.family"
+}
+
 # links    CNAME  h.b.nel.family.   (Linkwarden on romeo; LAN answered by romeo's unbound)
 resource "porkbun_dns_record" "links_nel_family-CNAME" {
   domain  = "nel.family"

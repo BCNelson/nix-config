@@ -101,6 +101,55 @@ entries:
     attrs:
       enabled: true
 
+  # Into the Fray at fray.nel.family on romeo (nixos/romeo/services/fray.nix).
+  # Its own forward_single provider for the same reason as boardgames: the
+  # family plays too.
+  - model: authentik_providers_proxy.proxyprovider
+    id: provider-intothefray
+    identifiers:
+      name: intothefray
+    attrs:
+      name: intothefray
+      mode: forward_single
+      external_host: https://fray.nel.family
+      authorization_flow:
+        !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow:
+        !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+  - model: authentik_core.application
+    id: app-intothefray
+    identifiers:
+      slug: intothefray
+    attrs:
+      name: Into the Fray
+      slug: intothefray
+      provider: !KeyOf provider-intothefray
+      meta_launch_url: https://fray.nel.family/
+      policy_engine_mode: any
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-intothefray
+      group: !Find [authentik_core.group, [name, household]]
+      order: 0
+    attrs:
+      enabled: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-intothefray
+      group: !Find [authentik_core.group, [name, extended_family]]
+      order: 1
+    attrs:
+      enabled: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-intothefray
+      group: !Find [authentik_core.group, [name, service_admins]]
+      order: 2
+    attrs:
+      enabled: true
+
   # Forward auth is answered by an outpost. The embedded one inside authentik
   # on whiskey serves /outpost.goauthentik.io on auth.nel.family, so romeo just
   # proxies there; no separate outpost service or API token to manage.
@@ -115,3 +164,4 @@ entries:
       providers:
         - !KeyOf provider-arr
         - !KeyOf provider-boardgames
+        - !KeyOf provider-intothefray

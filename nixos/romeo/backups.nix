@@ -379,7 +379,15 @@ in
       # Chromium in prismcast rewrites its BrowserMetrics *.pma files live;
       # borg's "file changed while we backed it up" is a warning (exit 1)
       # that systemd counts as a failed unit. Pure telemetry, safe to skip.
-      exclude = [ "/mnt/vault/data/level3/prismcast/chromedata/BrowserMetrics" ];
+      # Into the Fray's live SQLite db and WAL could be read at different
+      # moments (a torn pair); its hourly fray-backup.db copy is what borg
+      # keeps (services.fray.backup, ./services/fray.nix).
+      exclude = [
+        "/mnt/vault/data/level3/prismcast/chromedata/BrowserMetrics"
+        "/mnt/vault/data/level3/fray/fray.db"
+        "/mnt/vault/data/level3/fray/fray.db-wal"
+        "/mnt/vault/data/level3/fray/fray.db-shm"
+      ];
       prune.keep = {
         within = "7d";
         daily = 7;

@@ -131,6 +131,13 @@
     # checked against.
     boardgames.url = "git+https://git.bcnelson.dev/bcnelson/boardgames";
 
+    # Into the Fray server, wasm web client and mini-game plugins, at
+    # fray.nel.family on romeo (nixos/romeo/services/fray.nix). Must stay
+    # public (whiskey's forgejo provisioner keeps it so). Not following our
+    # nixpkgs, for the same reason as boardgames: its toolchain comes from
+    # rust-overlay against its own pinned nixpkgs.
+    intoTheFray.url = "git+https://git.bcnelson.dev/bcnelson/intoTheFray";
+
     system-manager = {
       url = "github:numtide/system-manager";
       inputs.nixpkgs.follows = "nixpkgs-unstable";

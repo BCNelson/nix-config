@@ -57,6 +57,7 @@ in {
     ./silo.nix
     ./ytdl-sub.nix
     ./boardgames.nix
+    ./fray.nix
   ];
 
   systemd.timers.podman-auto-update = {

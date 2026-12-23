@@ -20,6 +20,7 @@ let
       links.nel.family A 192.168.3.7
       silo.nel.family A 192.168.3.7
       games.nel.family A 192.168.3.7
+      fray.nel.family A 192.168.3.7
     '';
     destination = "/localOverride";
   };
