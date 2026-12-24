@@ -46,6 +46,7 @@ in
     # to it. Until that lands, import it here.
     ../contrib/system-manager-sysusers/module.nix
     ./_mixins/qmk.nix
+    ./_mixins/logitech.nix
     ./_mixins/uinput.nix
     ./_mixins/graphics.nix
     ./_mixins/agenix.nix

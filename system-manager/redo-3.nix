@@ -177,6 +177,11 @@
     # open them.
     hardware.keyboard.qmk.enable = true;
 
+    # Solaar for the Logitech receiver and devices: the app plus the udev rules
+    # that let the seat's user reach them without root. See
+    # ./_mixins/logitech.nix.
+    programs.solaar.enable = true;
+
     # voxtype types its transcript with dotool, which writes to /dev/uinput.
     hardware.uinput = {
       enable = true;
