@@ -20,4 +20,5 @@
   postgresqlLevel = import ./postgresqlLevel;
   silo = import ./silo.nix;
   holyarrs = import ./holyarrs.nix;
+  familyCluster = import ./familyCluster;
 }

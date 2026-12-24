@@ -37,6 +37,7 @@ pkgs: rec {
     inherit foreman;
   };
   forgejo-provision-test = pkgs.callPackage ./forgejo-provision/nixos-test.nix { };
+  family-cluster-test = pkgs.callPackage ../modules/nixos/familyCluster/nixos-test.nix { };
   gamestream-agent = pkgs.callPackage ./gamestream-agent { };
   gamestream-agent-test = pkgs.callPackage ./gamestream-agent/nixos-test.nix {
     inherit gamestream-agent;
