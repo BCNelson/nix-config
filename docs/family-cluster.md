@@ -5,9 +5,13 @@ sandboxed from romeo and from each other. They talk to it through a hosted
 MCP server and a small `fam` CLI; deploys are GitOps through Forgejo Actions
 and land in under 30 seconds.
 
-Status: **phase 1 (platform floor) is written and VM-tested; nothing is
-enabled on romeo yet.** Module: [`modules/nixos/familyCluster`](../modules/nixos/familyCluster),
-test: `nix build .#family-cluster-test -L`.
+Status: **phase 1 (platform floor) and phase 2a (FamilyApp controller) are
+written and VM-tested; nothing is enabled on romeo yet.** Module:
+[`modules/nixos/familyCluster`](../modules/nixos/familyCluster), controller:
+[`pkgs/fam`](../pkgs/fam), test: `nix build .#family-cluster-test -L`.
+
+Measured in the VM test: first deploy of an app 4.2 s from apply to live,
+an update 2.2 s, and 150/150 requests answered 200 while it rolled out.
 
 ## Why this shape
 
@@ -57,9 +61,10 @@ git push main (their repo on git.bcnelson.dev)
 1. **Platform floor** (done, VM-tested): k3s, gVisor RuntimeClass, Traefik
    behind nginx, admission policies, per-tenant namespace/quota/netpol/RBAC,
    host firewall for pod -> host.
-2. FamilyApp CRD + controller, reusable deploy workflow, template repo.
-   Also: OIDC (Authentik for humans, Forgejo Actions for CI) via structured
-   authentication config.
+2. a. **FamilyApp CRD + controller** (done, VM-tested): see below.
+   b. OIDC (Authentik for humans, Forgejo Actions for CI as
+   `tenant-<name>-deploy`) via structured authentication config; the
+   reusable deploy workflow; the template repo.
 3. famd: build service (per-tenant rootless BuildKit), local registry,
    fam-deploy, MCP server, `fam` CLI v1.
 4. Observability: a multi-tenant Loki (whiskey's has `auth_enabled = false`,
@@ -82,6 +87,34 @@ git push main (their repo on git.bcnelson.dev)
 | Traefik (internet-facing) reaches only tenant pods + API | NetworkPolicy `traefik-egress` |
 | All pods share a fixed memory budget | kubelet `systemReserved` + `enforceNodeAllocatable` |
 | Tenants read their namespace, exec/logs, delete pods; nothing else | ClusterRole `fam-tenant` bound to group `tenant-<name>` |
+
+## The FamilyApp controller
+
+`fam-controller` (pkgs/fam) runs on the host as the `fam-controller` service
+account -- not cluster admin -- and turns each FamilyApp into a Deployment,
+Service, Ingress and volume claims. Tenants never write those objects; the
+admission policies still check what the controller writes.
+
+- **Who writes FamilyApps:** only group `tenant-<name>-deploy` (CI). Humans in
+  `tenant-<name>` can read them. Git is the way to change what runs.
+- **Ready condition** (`kubectl get fa`): `RollingOut` -> `WaitingForIngress`
+  -> `Live`, or `RolloutFailed` / `Invalid` / `Paused`. Its
+  `observedGeneration` tells a waiter whether it describes the spec it just
+  applied. `status.rolloutSeconds` times each generation;
+  `fam_rollout_seconds` on 127.0.0.1:9480 is the histogram.
+- **Live** means the new pods are ready *and* the app answers 2xx/3xx at
+  `healthPath` through Traefik with its Host header. Traefik's own 404 for a
+  route it has not loaded does not count.
+- **Fails fast:** CrashLoopBackOff, image errors, OOMKilled, unschedulable and
+  quota denials surface within seconds, with the reason, while the old
+  version keeps serving (maxUnavailable 0).
+- **No 502s on rollout:** pods sleep 5 s in preStop so Traefik (throttle
+  500 ms) moves off them before they stop.
+- **Volumes:** apps with volumes use Recreate (two copies on one SQLite file
+  corrupt it), and claims are not owned: deleting an app keeps its data.
+- **Known lag:** kube-router adds a new pod to its namespace's policy sets
+  ~0.1 s after it is Ready, so a pod's very first connection to a sibling
+  (e.g. its database) can be refused. Apps should retry at start-up.
 
 ## Before enabling on romeo
 

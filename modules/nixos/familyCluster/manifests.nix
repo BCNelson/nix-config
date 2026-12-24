@@ -132,6 +132,13 @@
           resources = ["events"];
           verbs = ["get" "list" "watch"];
         }
+        {
+          # Read only: FamilyApps change through git (CI's deploy identity,
+          # crd.nix), not by hand.
+          apiGroups = ["fam.nel.family"];
+          resources = ["familyapps"];
+          verbs = ["get" "list" "watch"];
+        }
       ];
     }
   ];
@@ -226,6 +233,9 @@
                   "--providers.kubernetesingress=true"
                   "--providers.kubernetesingress.ingressclass=${ingressClass}"
                   "--providers.kubernetesingress.allowExternalNameServices=false"
+                  # Default 2s: how long a new app's route, or a rollout's
+                  # endpoint change, waits before Traefik applies it.
+                  "--providers.providersThrottleDuration=500ms"
                   "--ping=true"
                   "--accesslog=true"
                   "--log.level=INFO"
@@ -561,6 +571,26 @@
         }
       ];
     }
+    {
+      apiVersion = "rbac.authorization.k8s.io/v1";
+      kind = "RoleBinding";
+      metadata = {
+        name = "tenant-deploy";
+        namespace = ns;
+      };
+      roleRef = {
+        apiGroup = "rbac.authorization.k8s.io";
+        kind = "ClusterRole";
+        name = "fam-tenant-deploy";
+      };
+      subjects = [
+        {
+          apiGroup = "rbac.authorization.k8s.io";
+          kind = "Group";
+          name = "tenant-${name}-deploy";
+        }
+      ];
+    }
   ];
 in {
   all =
@@ -568,6 +598,7 @@ in {
       fam-platform.content = platform;
       fam-traefik.content = traefik;
       fam-admission.content = admission;
+      fam-familyapp.content = import ./crd.nix;
     }
     // lib.mapAttrs' (name: t: lib.nameValuePair "fam-tenant-${name}" {content = mkTenant name t;}) cfg.tenants;
 }

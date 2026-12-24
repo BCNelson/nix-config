@@ -16,6 +16,7 @@
   testers,
   dockerTools,
   busybox,
+  fam,
 }: let
   webImage = dockerTools.buildLayeredImage {
     name = "fam.local/web";
@@ -66,6 +67,7 @@ in
           enable = true;
           domain = "apps.test";
           nodeIP = nodes.machine.networking.primaryIPAddress;
+          package = fam;
           dnsUpstreams = ["198.51.100.10"];
           reserved = {
             memory = "1Gi";
@@ -106,12 +108,12 @@ in
     in ''
       import json, shlex
 
-      def apply(obj, user=None):
-          who = f"--as={user} --as-group=tenant-{user}" if user else ""
+      def apply(obj, user=None, group=None):
+          who = f"--as={user} --as-group={group or 'tenant-' + user}" if user else ""
           return f"echo {shlex.quote(json.dumps(obj))} | kubectl apply {who} -f - 2>&1"
 
-      def ok(obj, user=None):
-          return machine.succeed(apply(obj, user))
+      def ok(obj, user=None, group=None):
+          return machine.succeed(apply(obj, user, group))
 
       def denied(obj, needle=None):
           out = machine.fail(apply(obj))
@@ -249,7 +251,13 @@ in
           ok(pod("t-bob", "peer"))
           machine.succeed("kubectl -n t-bob wait --for=condition=Ready pod/peer --timeout=120s")
           peer = lambda cmd: from_pod("t-bob", "peer", cmd)
-          machine.succeed(peer(f"wget -qO- -T 5 http://{bob_ip}:8080/ | grep hello"))
+          # kube-router adds a new pod to its namespace's policy sets a moment
+          # after the pod is Ready, so the very first connection can be
+          # refused. Measure the lag rather than hide it.
+          import time
+          t0 = time.monotonic()
+          machine.wait_until_succeeds(peer(f"wget -qO- -T 5 http://{bob_ip}:8080/ | grep hello"), timeout=30)
+          print(f"new pod reached its sibling after {time.monotonic() - t0:.1f}s")
           machine.succeed(peer(f"wget -qO- -T 5 http://{bob_svc}/ | grep hello"))
           machine.fail(probe(f"wget -qO- -T 5 http://{bob_ip}:8080/"))
           machine.succeed("kubectl delete namespace control --wait=false")
@@ -277,6 +285,110 @@ in
           machine.succeed("systemctl restart firewall")
           jumps = machine.succeed("iptables -t mangle -S PREROUTING | grep -c fam-pod-to-host").strip()
           assert jumps == "1", jumps
+
+      # --- FamilyApp controller -------------------------------------------
+
+      def famapp(ns, name, **spec):
+          full = {"image": "fam.local/web:test"}
+          full.update(spec)
+          return {"apiVersion": "fam.nel.family/v1alpha1", "kind": "FamilyApp",
+                  "metadata": {"name": name, "namespace": ns,
+                               "annotations": {"fam.nel.family/git-sha": "abc123"}},
+                  "spec": full}
+
+      def deploy(obj):
+          # As CI: the deploy identity is the only one that writes FamilyApps.
+          return ok(obj, "ci", "tenant-bob-deploy")
+
+      def fa(ns, name):
+          return json.loads(machine.succeed(f"kubectl -n {ns} get familyapp {name} -o json"))
+
+      def ready(obj):
+          for c in obj.get("status", {}).get("conditions", []):
+              if c["type"] == "Ready":
+                  return c
+          return {}
+
+      def wait_fa(ns, name, reason, timeout=120):
+          seen = {}
+          def check(_):
+              o = fa(ns, name)
+              c = ready(o)
+              seen["last"] = c
+              return c.get("observedGeneration") == o["metadata"]["generation"] and c.get("reason") == reason
+          try:
+              retry(check, timeout)
+          except Exception:
+              print(machine.succeed(f"kubectl -n {ns} get familyapp,deploy,rs,pods,ingress -o wide; kubectl -n {ns} describe pods | tail -40; journalctl -u fam-controller --no-pager | tail -30"))
+              raise Exception(f"{ns}/{name} never reached {reason}: {seen.get('last')}")
+          return fa(ns, name)
+
+      with subtest("controller is running"):
+          machine.wait_for_unit("fam-controller.service")
+          machine.wait_until_succeeds("kubectl get crd familyapps.fam.nel.family", timeout=60)
+
+      with subtest("a FamilyApp deploys and goes live"):
+          deploy(famapp("t-bob", "blog"))
+          o = wait_fa("t-bob", "blog", "Live")
+          assert o["status"]["url"] == "https://blog-bob.apps.test", o["status"]
+          assert o["status"]["gitSha"] == "abc123"
+          print(f"first deploy: {o['status']['rolloutSeconds']}s")
+          via_nginx("blog-bob.apps.test")
+          pod_spec = json.loads(machine.succeed("kubectl -n t-bob get deploy blog -o json"))["spec"]["template"]["spec"]
+          assert pod_spec["runtimeClassName"] == "gvisor"
+
+      with subtest("an update rolls out quickly, with no errors for visitors"):
+          lan.succeed("(for i in $(seq 1 150); do curl -s -o /dev/null --max-time 2 -w '%{http_code}\\n' -H 'Host: blog-bob.apps.test' http://${machineIP}/; sleep 0.1; done > /tmp/codes) >/dev/null 2>&1 &")
+          deploy(famapp("t-bob", "blog", env={"GREETING": "v2"}))
+          o = wait_fa("t-bob", "blog", "Live")
+          lan.wait_until_succeeds("test $(wc -l < /tmp/codes) -ge 150", timeout=60)
+          codes = lan.succeed("sort /tmp/codes | uniq -c")
+          print(f"status codes during the rollout:\n{codes}")
+          assert codes.split() == ["150", "200"], codes
+          secs = float(o["status"]["rolloutSeconds"])
+          print(f"update rollout: {secs}s")
+          assert secs < 20, secs
+          out = via_nginx("blog-bob.apps.test")
+          assert "hello from blog" in out, out
+
+      with subtest("a crashing release fails fast and the old one keeps serving"):
+          deploy(famapp("t-bob", "blog", env={"GREETING": "v2"}, command=["sh", "-c", "exit 3"]))
+          o = wait_fa("t-bob", "blog", "RolloutFailed", timeout=60)
+          msg = ready(o)["message"]
+          assert "exit code 3" in msg or "CrashLoopBackOff" in msg, msg
+          via_nginx("blog-bob.apps.test")
+          deploy(famapp("t-bob", "blog", env={"GREETING": "v3"}))
+          wait_fa("t-bob", "blog", "Live")
+
+      with subtest("FamilyApp validation"):
+          denied(famapp("t-bob", "bad", env={"PORT": "1"}), "PORT is set by the platform")
+          denied(famapp("t-bob", "bad", replicas=9), "spec.replicas")
+          deploy(famapp("t-bob", "stolen", host="web-alice.apps.test"))
+          o = wait_fa("t-bob", "stolen", "Invalid", timeout=60)
+          assert "ingress hosts must look like" in ready(o)["message"], ready(o)
+
+      with subtest("humans read FamilyApps but don't write them"):
+          machine.succeed("kubectl --as=bob --as-group=tenant-bob -n t-bob get familyapp blog")
+          machine.fail(apply(famapp("t-bob", "blog", replicas=2), "bob"))
+          machine.fail(apply(famapp("t-alice", "x"), "ci", "tenant-bob-deploy"))
+
+      with subtest("private, paused, deleted"):
+          deploy(famapp("t-bob", "blog", env={"GREETING": "v3"}, access="private"))
+          wait_fa("t-bob", "blog", "Live")
+          machine.wait_until_fails("kubectl -n t-bob get ingress blog", timeout=30)
+          lan.wait_until_fails("curl -sf --max-time 5 -H 'Host: blog-bob.apps.test' http://${machineIP}/", timeout=10)
+          deploy(famapp("t-bob", "blog", env={"GREETING": "v3"}, access="private", replicas=0))
+          wait_fa("t-bob", "blog", "Paused")
+          machine.succeed("kubectl -n t-bob delete familyapp blog")
+          machine.wait_until_fails("kubectl -n t-bob get deploy blog", timeout=60)
+
+      with subtest("volumes outlive their app"):
+          deploy(famapp("t-bob", "notes", volumes=[{"name": "data", "path": "/data", "size": "100Mi"}]))
+          wait_fa("t-bob", "notes", "Live", timeout=180)
+          machine.succeed("kubectl -n t-bob exec deploy/notes -- sh -c 'echo kept > /data/f'")
+          machine.succeed("kubectl -n t-bob delete familyapp notes")
+          machine.wait_until_fails("kubectl -n t-bob get deploy notes", timeout=60)
+          machine.succeed("kubectl -n t-bob get pvc notes-data")
 
       with subtest("k3s restart does not restart pods"):
           uid = machine.succeed("kubectl -n t-alice get pod web -o jsonpath='{.metadata.uid}'")

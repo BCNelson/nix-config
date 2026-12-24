@@ -182,6 +182,19 @@ in {
       default = [];
       description = "Extra images to import into k3s (tests, platform components).";
     };
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.fam;
+      defaultText = lib.literalExpression "pkgs.fam";
+      description = "Package providing fam-controller.";
+    };
+
+    storageClass = lib.mkOption {
+      type = lib.types.str;
+      default = "local-path";
+      description = "Storage class for FamilyApp volumes.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -229,6 +242,64 @@ in {
     systemd.services.k3s.path = [pkgs.gvisor];
 
     environment.systemPackages = [pkgs.kubectl];
+
+    # The FamilyApp controller, on the host rather than in the cluster: its
+    # live check goes to Traefik's ClusterIP exactly as nginx does, and it
+    # needs no image. It acts as the fam-controller service account (crd.nix),
+    # not as cluster admin; root only fetches that account's token for it.
+    systemd.services.fam-controller = {
+      description = "FamilyApp controller";
+      after = ["k3s.service"];
+      requires = ["k3s.service"];
+      wantedBy = ["multi-user.target"];
+      path = [config.services.k3s.package];
+      serviceConfig = {
+        ExecStartPre = "+${pkgs.writeShellScript "fam-controller-credentials" ''
+          set -eu
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          dir=$RUNTIME_DIRECTORY
+          # k3s applies the token Secret shortly after the API comes up, and
+          # the token controller fills it in a moment later.
+          for _ in $(seq 1 300); do
+            token=$(k3s kubectl -n fam-system get secret fam-controller-token \
+              -o jsonpath='{.data.token}' 2>/dev/null | base64 -d) || true
+            [ -n "$token" ] && break
+            sleep 1
+          done
+          [ -n "$token" ] || { echo "no fam-controller token after 300s" >&2; exit 1; }
+          install -m 0444 /dev/null "$dir/token"
+          printf %s "$token" > "$dir/token"
+          install -m 0444 /var/lib/rancher/k3s/server/tls/server-ca.crt "$dir/ca.crt"
+        ''}";
+        ExecStart = lib.concatStringsSep " " [
+          "${cfg.package}/bin/fam-controller"
+          "--token-file=%t/fam-controller/token"
+          "--ca-file=%t/fam-controller/ca.crt"
+          "--domain=${cfg.domain}"
+          "--ingress-addr=${cfg.ingressClusterIP}:80"
+          "--storage-class=${cfg.storageClass}"
+        ];
+        DynamicUser = true;
+        RuntimeDirectory = "fam-controller";
+        RuntimeDirectoryMode = "0700";
+        Restart = "always";
+        RestartSec = 2;
+        # Hardening: it only talks to the API server and Traefik.
+        CapabilityBoundingSet = "";
+        NoNewPrivileges = true;
+        PrivateDevices = true;
+        ProtectHome = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+        RestrictNamespaces = true;
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = ["@system-service" "~@privileged"];
+      };
+    };
 
     # Pods reach the host through cni0, and a NEW connection from there would
     # otherwise be admitted by every port romeo opens to its LAN. Only the API
