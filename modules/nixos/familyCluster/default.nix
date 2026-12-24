@@ -323,6 +323,18 @@ in {
   config = lib.mkIf cfg.enable {
     assertions = [
       {
+        # kube-router (k3s's network policy) rewrites iptables by saving the
+        # whole filter table and restoring it. With the iptables firewall,
+        # a restore that overlaps a firewall start or reload writes back a
+        # half-built nixos-fw, or makes firewall-start fail mid-way: the VM
+        # test saw nixos-fw reduced to its final refuse rule, dropping ssh
+        # and loopback until the next firewall restart. iptables-nft has no
+        # lock both sides honour. The nftables firewall keeps its rules in a
+        # table kube-router never writes.
+        assertion = !config.networking.firewall.enable || config.networking.nftables.enable;
+        message = "familyCluster needs networking.nftables.enable = true: k3s's kube-router clobbers the iptables-based NixOS firewall when the two update at once.";
+      }
+      {
         assertion = lib.all (n: builtins.match "[a-z][a-z0-9]*" n != null) (lib.attrNames cfg.tenants);
         message = "familyCluster tenant names must be lowercase alphanumeric: they become namespace and hostname labels.";
       }
@@ -432,33 +444,28 @@ in {
     };
 
     # Pods reach the host through cni0, and a NEW connection from there would
-    # otherwise be admitted by every port romeo opens to its LAN. Only the API
-    # server and kubelet (both authenticated; CoreDNS, metrics-server and
+    # otherwise be admitted by every port the host opens to its LAN. Only the
+    # API server and kubelet (both authenticated; CoreDNS, metrics-server and
     # Traefik need them) are allowed. NEW only, so replies to connections the
     # host opens into pods (probes, nginx -> Traefik) pass.
     #
-    # This cannot live in nixos-fw: kube-router's KUBE-ROUTER-INPUT sits
-    # first in filter/INPUT (it re-asserts that position), and ACCEPTs pod
-    # traffic, so nixos-fw never sees a packet from cni0 -- the VM test caught
-    # exactly that. mangle/PREROUTING runs before any filter chain and before
-    # DNAT, so ClusterIP traffic (10.43.x, not yet a local address) is not
-    # matched; only connections addressed to the host itself are. A chain of
-    # our own, flushed and re-linked idempotently, survives firewall reloads
-    # without stacking duplicates.
-    networking.firewall.extraCommands = ''
-      iptables -t mangle -N fam-pod-to-host 2>/dev/null || true
-      iptables -t mangle -F fam-pod-to-host
-      iptables -t mangle -A fam-pod-to-host -m conntrack ! --ctstate NEW -j RETURN
-      iptables -t mangle -A fam-pod-to-host -p tcp -m multiport --dports 6443,10250 -j RETURN
-      iptables -t mangle -A fam-pod-to-host -j DROP
-      iptables -t mangle -C PREROUTING -i cni0 -m addrtype --dst-type LOCAL -j fam-pod-to-host 2>/dev/null \
-        || iptables -t mangle -I PREROUTING -i cni0 -m addrtype --dst-type LOCAL -j fam-pod-to-host
-    '';
-    networking.firewall.extraStopCommands = ''
-      iptables -t mangle -D PREROUTING -i cni0 -m addrtype --dst-type LOCAL -j fam-pod-to-host 2>/dev/null || true
-      iptables -t mangle -F fam-pod-to-host 2>/dev/null || true
-      iptables -t mangle -X fam-pod-to-host 2>/dev/null || true
-    '';
+    # A table of our own at prerouting/mangle priority: before DNAT, so
+    # ClusterIP traffic (10.43.x, not yet a local address) is not matched,
+    # only connections addressed to the host itself. NixOS replaces it
+    # atomically on reload and touches no other table.
+    networking.nftables.tables.fam-pod-to-host = {
+      family = "inet";
+      content = ''
+        chain prerouting {
+          type filter hook prerouting priority mangle; policy accept;
+          iifname "cni0" fib daddr type local ct state new tcp dport { 6443, 10250 } accept
+          iifname "cni0" fib daddr type local ct state new drop
+        }
+      '';
+    };
+    # ...and nixos-fw (its own nftables table, so it sees pod traffic even
+    # though kube-router's iptables rules accept it) must let those two in.
+    networking.firewall.interfaces.cni0.allowedTCPPorts = [6443 10250];
 
     services.nginx = lib.mkIf cfg.nginx.enable {
       enable = true;

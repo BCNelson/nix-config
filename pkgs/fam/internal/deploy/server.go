@@ -70,6 +70,9 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 
 	// From here on the answer is a stream; HTTP status is always 200 and
 	// the final event carries the result.
+	// Progress streams back while the upload is still being read; without
+	// this the HTTP/1 server closes the body at the first response write.
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)

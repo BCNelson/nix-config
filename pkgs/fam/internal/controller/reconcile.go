@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -46,6 +47,40 @@ type Reconciler struct {
 	IngressAddr string
 	HTTP        *http.Client
 	Metrics     *Metrics
+
+	// When each app's rollout first looked finished (generation -> time);
+	// Live waits routerSettle past it. In memory: a restart only repeats
+	// the wait.
+	mu      sync.Mutex
+	settled map[types.NamespacedName]settle
+}
+
+type settle struct {
+	gen   int64
+	since time.Time
+}
+
+// routerSettle covers Traefik's providersThrottleDuration (500ms) plus its
+// reload: until then it may still route to a pod that just went away.
+const routerSettle = time.Second
+
+// settledFor reports whether gen has looked finished for routerSettle.
+func (r *Reconciler) settledFor(key types.NamespacedName, gen int64, finished bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.settled == nil {
+		r.settled = map[types.NamespacedName]settle{}
+	}
+	s, ok := r.settled[key]
+	if !finished {
+		delete(r.settled, key)
+		return false
+	}
+	if !ok || s.gen != gen {
+		r.settled[key] = settle{gen: gen, since: time.Now()}
+		return false
+	}
+	return time.Since(s.since) >= routerSettle
 }
 
 // Status mirrors the CRD's status.
@@ -138,6 +173,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+	if !r.settledFor(key, u.GetGeneration(), reason == ReasonLive) && reason == ReasonLive {
+		reason, msg = ReasonRouting, "waiting for the router to drop the old version"
+	}
 	if reason == ReasonLive {
 		if ok, why := r.live(ctx, app); !ok {
 			reason, msg = ReasonRouting, why
@@ -184,6 +223,22 @@ func (r *Reconciler) rollout(ctx context.Context, app *App, d *appsv1.Deployment
 
 	s := d.Status
 	if s.UpdatedReplicas == want && s.AvailableReplicas == want && s.Replicas == want {
+		// The Deployment stops counting a pod the moment it starts
+		// terminating, but it keeps serving through its preStop sleep: until
+		// it is gone, visitors may still get the old version.
+		var all corev1.PodList
+		if err := r.List(ctx, &all, client.InNamespace(app.Namespace), client.MatchingLabels{AppLabel: app.Name}); err != nil {
+			return "", "", err
+		}
+		old := 0
+		for i := range all.Items {
+			if all.Items[i].Labels["pod-template-hash"] != rs.Labels["pod-template-hash"] {
+				old++
+			}
+		}
+		if old > 0 {
+			return ReasonRollingOut, fmt.Sprintf("%d/%d new pods ready, waiting for %d old to stop", want, want, old), nil
+		}
 		return ReasonLive, "", nil
 	}
 	return ReasonRollingOut, fmt.Sprintf("%d/%d new pods ready", min(s.UpdatedReplicas, s.AvailableReplicas), want), nil

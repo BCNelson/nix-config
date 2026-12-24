@@ -156,6 +156,7 @@ in
         # 80: nginx. 9000: a host service that pods must not reach even
         # though the LAN may.
         networking.firewall.allowedTCPPorts = [80 9000];
+        networking.nftables.enable = true;
         systemd.services.host-web = {
           wantedBy = ["multi-user.target"];
           script = ''
@@ -173,7 +174,7 @@ in
         networking.hosts."127.0.0.1" = ["fam.apps.test"];
 
         environment.variables.KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
-        environment.systemPackages = [pkgs.curl pkgs.jq testIssuer];
+        environment.systemPackages = [pkgs.curl pkgs.jq pkgs.conntrack-tools testIssuer];
       };
     };
 
@@ -352,14 +353,32 @@ in
           machine.fail(f"kubectl {who} -n t-alice create endpoints x")
           machine.fail(f"kubectl {who} get namespaces")
 
+      def firewall_diagnostics():
+          for cmd in ("nft list ruleset | grep -v KUBE-SEP | head -400",
+                      "curl -sk -m 3 -o /dev/null -w 'apiserver %{http_code}\\n' https://127.0.0.1:6443/livez",
+                      "kubectl -n t-alice get pod web -o jsonpath='{.status.podIP}' | xargs -I{} curl -s -m 3 -o /dev/null -w 'host->pod %{http_code}\\n' http://{}:8080/",
+                      "conntrack -C", "ss -s"):
+              print(f"### {cmd}\n" + machine.execute(cmd + " 2>&1")[1])
+
       with subtest("firewall restart keeps docker and the cluster working"):
-          machine.succeed("systemctl restart firewall")
-          lan.wait_until_succeeds("curl -sf --max-time 5 http://${machineIP}:9100/ | grep hello", timeout=30)
-          lan.wait_until_succeeds("curl -sf --max-time 5 -H 'Host: web-alice.apps.test' http://${machineIP}/ | grep hello", timeout=30)
+          # Several times, each while a pod is being created: kube-router
+          # rewrites iptables on pod events, and a restart that interleaves
+          # with that has broken the pod network before.
+          for i in range(5):
+              machine.succeed(f"({apply(pod('t-bob', f'churn{i}'))}) >/dev/null &")
+              machine.succeed("systemctl restart nftables")
+              try:
+                  lan.wait_until_succeeds("curl -sf --max-time 5 http://${machineIP}:9100/ | grep hello", timeout=30)
+                  lan.wait_until_succeeds("curl -sf --max-time 5 -H 'Host: web-alice.apps.test' http://${machineIP}/ | grep hello", timeout=30)
+              except Exception:
+                  print(f"firewall restart {i} broke serving")
+                  firewall_diagnostics()
+                  raise
+          machine.succeed("kubectl -n t-bob delete pod churn0 churn1 churn2 churn3 churn4 --wait=false")
           machine.fail(from_pod("t-alice", "web", "wget -qO- -T 5 http://${machineIP}:9000/"))
-          machine.succeed("systemctl restart firewall")
-          jumps = machine.succeed("iptables -t mangle -S PREROUTING | grep -c fam-pod-to-host").strip()
-          assert jumps == "1", jumps
+          machine.succeed("systemctl reload nftables")
+          machine.succeed("nft list table inet fam-pod-to-host")
+          machine.fail(from_pod("t-alice", "web", "wget -qO- -T 5 http://${machineIP}:9000/"))
 
       # --- FamilyApp controller -------------------------------------------
 

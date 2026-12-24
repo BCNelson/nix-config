@@ -265,9 +265,11 @@
         name = "builder";
         namespace = ns;
       };
+      # No limits.cpu/memory here: nobody but this module creates pods in a
+      # builder namespace, so the container limits below are the real cap,
+      # and a quota equal to them is always exceeded by gVisor's pod
+      # overhead (RuntimeClass, added to the pod's limits).
       spec.hard = {
-        "limits.cpu" = cfg.builder.cpu;
-        "limits.memory" = cfg.builder.memory;
         "requests.storage" = cfg.builder.cacheSize;
         pods = "2";
         "services.nodeports" = "0";
