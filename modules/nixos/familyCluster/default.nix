@@ -373,6 +373,10 @@ in {
   config = lib.mkIf cfg.enable {
     assertions = [
       {
+        assertion = cfg.nginx.acmeHost == null || cfg.nginx.enable;
+        message = "services.bcnelson.familyCluster.nginx.acmeHost is set but nginx.enable is not: nothing would serve *.${cfg.domain} or famd.";
+      }
+      {
         # kube-router (k3s's network policy) rewrites iptables by saving the
         # whole filter table and restoring it. With the iptables firewall,
         # a restore that overlaps a firewall start or reload writes back a

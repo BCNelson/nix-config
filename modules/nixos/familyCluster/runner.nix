@@ -24,6 +24,7 @@
   inherit (cfg) uid;
   podmanSocket = "/run/user/${toString uid}/podman/podman.sock";
   userManager = "user@${toString uid}.service";
+  stateDir = "/var/lib/fam-runner/runner";
 
   ciImage = pkgs.dockerTools.buildLayeredImage {
     name = "fam.local/ci";
@@ -118,10 +119,18 @@ in {
     systemd.services.forgejo-runner-family = {
       requires = [userManager];
       after = [userManager];
-      environment.DOCKER_HOST = "unix://${podmanSocket}";
+      environment = {
+        DOCKER_HOST = "unix://${podmanSocket}";
+        HOME = lib.mkForce stateDir;
+      };
       path = [pkgs.podman];
       serviceConfig = {
         DynamicUser = lib.mkForce false;
+        # The module puts every instance under /var/lib/forgejo-runner/,
+        # which on romeo is the other runner's private home: fam-runner
+        # can't even enter it. Its own home instead.
+        StateDirectory = lib.mkForce "fam-runner/runner";
+        WorkingDirectory = lib.mkForce stateDir;
         User = user;
         Group = user;
         # The image comes from the Nix store; load it into the user's

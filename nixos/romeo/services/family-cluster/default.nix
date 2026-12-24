@@ -20,7 +20,10 @@ in {
     domain = "apps.nel.family";
     nodeIP = "192.168.3.7";
     tenants = lib.mapAttrs (_: t: {inherit (t) members;}) (import ./tenants.nix);
-    nginx.acmeHost = "apps.nel.family";
+    nginx = {
+      enable = true;
+      acmeHost = "apps.nel.family";
+    };
     # Apps' volumes (and the registry and build caches) on ZFS, snapshotted
     # and replicated with the rest of level4. Images and containerd stay on
     # the NVMe root under /var/lib/rancher.

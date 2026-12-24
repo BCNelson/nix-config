@@ -205,6 +205,9 @@ in
         };
         networking.hosts."127.0.0.1" = ["fam.apps.test" "secret-bob.apps.test" "half-bob.apps.test"];
 
+        # As on romeo: another runner's private home where the module would
+        # put fam-runner's state.
+        systemd.tmpfiles.rules = ["d /var/lib/forgejo-runner 0700 root root -"];
         environment.etc."fam-runner-test-secret".text = "0000000000000000000000000000000000000000";
         virtualisation.podman.enable = true;
 
@@ -299,8 +302,10 @@ in
               ok(ingress(ns, "web", f"web-{user}.apps.test"))
           machine.succeed("kubectl -n t-alice wait --for=condition=Ready pod/web --timeout=180s")
           machine.succeed("kubectl -n t-bob wait --for=condition=Ready pod/web --timeout=180s")
-          lan.wait_until_succeeds("curl -sf --max-time 5 -H 'Host: web-alice.apps.test' http://${machineIP}/ | grep 'hello from web'", timeout=60)
-          via_nginx("web-bob.apps.test")
+          # Each route can take Traefik ~0.5 s (its throttle) after the pod
+          # is Ready: wait for both, not just the first.
+          for user in ("alice", "bob"):
+              lan.wait_until_succeeds(f"curl -sf --max-time 5 -H 'Host: web-{user}.apps.test' http://${machineIP}/ | grep 'hello from web'", timeout=60)
           ok(ingress("t-alice", "web", "shop.alice.example"))
           ok(ingress("t-alice", "web", "alice.example"))
 
@@ -711,6 +716,10 @@ in
       with subtest("the family runner's jobs reach famd and the internet, nothing else"):
           as_runner = "runuser -u fam-runner -- "
           machine.wait_for_unit("user@1011.service")
+          # The daemon gets as far as Forgejo (absent here), not stuck on its
+          # own state directory.
+          machine.wait_until_succeeds("journalctl -u forgejo-runner-family | grep -q 'Starting Forgejo Runner'", timeout=60)
+          machine.fail("journalctl -u forgejo-runner-family | grep -E 'status=200/CHDIR|fam-ci-image.*(Error|denied)'")
           # The daemon's own traffic, and anything else the user runs.
           machine.succeed(as_runner + "curl -sf -m 5 http://198.51.100.10/")
           machine.succeed(as_runner + "curl -sf -m 5 http://127.0.0.1:8490/healthz")
