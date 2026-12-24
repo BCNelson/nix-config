@@ -78,6 +78,14 @@ in
     generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
   };
 
+  # The family cluster's runner (label `family`, tenant CI only; see
+  # docs/family-cluster.md). Declared ahead of the runner itself so its one
+  # rekey can be batched; shared with whiskey like the secret above.
+  age.secrets.forgejo-runner-family = {
+    rekeyFile = ../../../secrets/store/shared/forgejo_runner_family.age;
+    generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
+  };
+
   users.users.${runnerUser} = {
     # isNormalUser for the automatic subuid/subgid range rootless Podman needs.
     isNormalUser = true;

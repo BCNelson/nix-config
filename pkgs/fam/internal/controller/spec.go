@@ -11,6 +11,7 @@ package controller
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 const (
@@ -28,6 +29,10 @@ const (
 
 	RuntimeClass = "gvisor"
 	IngressClass = "fam"
+
+	// PlatformRegistry is the cluster's own registry, where famd pushes
+	// what it builds: <tenant>/<app>.
+	PlatformRegistry = "registry.fam.internal"
 )
 
 // Spec mirrors the CRD's spec.
@@ -76,6 +81,13 @@ func (a *App) normalize(domain string) error {
 	s := &a.Spec
 	if s.Image == "" {
 		return fmt.Errorf("spec.image is required")
+	}
+	if rest, ok := strings.CutPrefix(s.Image, PlatformRegistry+"/"); ok {
+		// Another tenant's image could carry their code and whatever they
+		// baked into it.
+		if owner, _, _ := strings.Cut(rest, "/"); owner != a.Tenant || a.Tenant == "" {
+			return fmt.Errorf("spec.image: %s/%s/... belongs to another tenant", PlatformRegistry, owner)
+		}
 	}
 	if s.Port == 0 {
 		s.Port = 8080

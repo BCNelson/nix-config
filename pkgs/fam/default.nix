@@ -8,14 +8,14 @@ buildGoModule {
 
   src = ./.;
 
-  vendorHash = "sha256-pd2YAEybziWe7RUe96q71jTvtLd3NVfXlRyGpPPePiE=";
+  vendorHash = "sha256-9JB3WqUAps3oIJcc9oEP3fE1AJdAjI8nh0u4MHgDG1Y=";
 
   env.CGO_ENABLED = 0;
 
-  subPackages = ["cmd/fam-controller"];
+  subPackages = ["cmd/fam-controller" "cmd/famd" "cmd/fam-deploy"];
 
   meta = {
-    description = "Family cluster: the FamilyApp controller (later famd, fam-deploy and the fam CLI)";
+    description = "Family cluster: fam-controller (FamilyApps), famd (deploys) and fam-deploy (CI)";
     license = lib.licenses.mit;
     maintainers = [];
     mainProgram = "fam-controller";

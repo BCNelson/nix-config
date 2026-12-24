@@ -251,6 +251,13 @@ in
     generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
   };
 
+  # The family cluster runner's secret (nixos/romeo/services/forgejo-runner.nix);
+  # registered here once the family cluster is enabled.
+  age.secrets.forgejo-runner-family = {
+    rekeyFile = ../../../secrets/store/shared/forgejo_runner_family.age;
+    generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
+  };
+
   # Hand-entered (agenix edit), from AMO's API key page; read as root by
   # forgejo-provision's LoadCredential, so they stay root-owned. Rotate there
   # and re-enter both here.

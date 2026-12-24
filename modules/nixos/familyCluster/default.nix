@@ -29,6 +29,70 @@
 }: let
   cfg = config.services.bcnelson.familyCluster;
   manifests = import ./manifests.nix {inherit cfg lib pkgs traefikImage;};
+  buildManifests = import ./build.nix {inherit cfg lib buildkitImage registryImage;};
+
+  # BuildKit with runc, which it uses for RUN steps inside its (gVisor)
+  # sandbox. Root inside the pod is root inside gVisor, not on romeo.
+  buildkitImage = pkgs.dockerTools.buildLayeredImage {
+    name = "fam.local/buildkit";
+    tag = pkgs.buildkit.version;
+    contents = [pkgs.buildkit pkgs.runc pkgs.cacert pkgs.busybox];
+    extraCommands = "mkdir -p tmp run var/lib/buildkit etc/buildkit && chmod 1777 tmp";
+    config = {
+      Entrypoint = ["${pkgs.buildkit}/bin/buildkitd"];
+      Env = ["SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt" "PATH=/bin"];
+    };
+  };
+
+  registryImage = pkgs.dockerTools.buildLayeredImage {
+    name = "fam.local/registry";
+    tag = pkgs.distribution.version;
+    contents = [pkgs.distribution];
+    extraCommands = "mkdir -p var/lib/registry";
+    config.Entrypoint = ["${pkgs.distribution}/bin/registry"];
+  };
+
+  # Reads its service account token for a host-side fam service.
+  saCredentials = account:
+    pkgs.writeShellScript "${account}-credentials" ''
+      set -eu
+      export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+      dir=$RUNTIME_DIRECTORY
+      # k3s applies the token Secret shortly after the API comes up, and
+      # the token controller fills it in a moment later.
+      for _ in $(seq 1 300); do
+        token=$(k3s kubectl -n fam-system get secret ${account}-token \
+          -o jsonpath='{.data.token}' 2>/dev/null | base64 -d) || true
+        [ -n "$token" ] && break
+        sleep 1
+      done
+      [ -n "$token" ] || { echo "no ${account} token after 300s" >&2; exit 1; }
+      install -m 0444 /dev/null "$dir/token"
+      printf %s "$token" > "$dir/token"
+      install -m 0444 /var/lib/rancher/k3s/server/tls/server-ca.crt "$dir/ca.crt"
+    '';
+
+  hardening = {
+    DynamicUser = true;
+    RuntimeDirectoryMode = "0700";
+    Restart = "always";
+    RestartSec = 2;
+    CapabilityBoundingSet = "";
+    NoNewPrivileges = true;
+    PrivateDevices = true;
+    ProtectHome = true;
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectControlGroups = true;
+    RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+    RestrictNamespaces = true;
+    LockPersonality = true;
+    MemoryDenyWriteExecute = true;
+    SystemCallArchitectures = "native";
+    SystemCallFilter = ["@system-service" "~@privileged"];
+  };
+
+  famdHost = "fam.${cfg.domain}";
 
   # Traefik from nixpkgs, as an image k3s imports at start-up: no registry,
   # no pull from the internet, and the version moves with nixpkgs.
@@ -193,7 +257,66 @@ in {
     storageClass = lib.mkOption {
       type = lib.types.str;
       default = "local-path";
-      description = "Storage class for FamilyApp volumes.";
+      description = "Storage class for FamilyApp volumes, builder caches and the registry.";
+    };
+
+    registryClusterIP = lib.mkOption {
+      type = lib.types.str;
+      default = "10.43.0.81";
+      description = "Fixed ClusterIP of the platform registry.";
+    };
+
+    registrySize = lib.mkOption {
+      type = lib.types.str;
+      default = "50Gi";
+      description = "Size of the platform registry's volume.";
+    };
+
+    builder = {
+      cpu = lib.mkOption {
+        type = lib.types.str;
+        default = "4";
+        description = "CPU limit of each tenant's builder.";
+      };
+      memory = lib.mkOption {
+        type = lib.types.str;
+        default = "4Gi";
+        description = "Memory limit of each tenant's builder.";
+      };
+      cacheSize = lib.mkOption {
+        type = lib.types.str;
+        default = "30Gi";
+        description = "Size of each tenant's build cache volume.";
+      };
+      keepStorage = lib.mkOption {
+        type = lib.types.str;
+        default = "20GB";
+        description = "BuildKit garbage-collects its cache down to this.";
+      };
+      extraConfig = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+        description = "Appended to every builder's buildkitd.toml (registry mirrors, ...).";
+      };
+    };
+
+    famd = {
+      ciIssuer = lib.mkOption {
+        type = lib.types.str;
+        default = "https://git.bcnelson.dev/api/actions";
+        description = "Forgejo Actions OIDC issuer whose tokens may deploy.";
+      };
+      ciAudience = lib.mkOption {
+        type = lib.types.str;
+        default = "https://${famdHost}";
+        defaultText = lib.literalExpression ''"https://fam.''${domain}"'';
+        description = "Audience CI tokens must be minted for (famd's public URL).";
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 8490;
+        description = "famd's port on 127.0.0.1 (nginx proxies fam.<domain> to it).";
+      };
     };
   };
 
@@ -211,7 +334,7 @@ in {
       inherit (cfg) nodeIP;
       # traefik/servicelb would bind 80/443 on the host, which nginx owns.
       disable = ["traefik" "servicelb"];
-      images = [config.services.k3s.package.airgap-images traefikImage] ++ cfg.images;
+      images = [config.services.k3s.package.airgap-images traefikImage buildkitImage registryImage] ++ cfg.images;
       extraFlags = [
         "--resolv-conf=${resolvConf}"
         "--write-kubeconfig-mode=0600"
@@ -234,7 +357,7 @@ in {
           TypeUrl = "io.containerd.runsc.v1.options"
           ConfigPath = "${runscConfig}"
       '';
-      manifests = manifests.all;
+      manifests = manifests.all // buildManifests;
     };
 
     # containerd (a child of k3s) finds containerd-shim-runsc-v1 and runsc on
@@ -253,52 +376,59 @@ in {
       requires = ["k3s.service"];
       wantedBy = ["multi-user.target"];
       path = [config.services.k3s.package];
-      serviceConfig = {
-        ExecStartPre = "+${pkgs.writeShellScript "fam-controller-credentials" ''
-          set -eu
-          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-          dir=$RUNTIME_DIRECTORY
-          # k3s applies the token Secret shortly after the API comes up, and
-          # the token controller fills it in a moment later.
-          for _ in $(seq 1 300); do
-            token=$(k3s kubectl -n fam-system get secret fam-controller-token \
-              -o jsonpath='{.data.token}' 2>/dev/null | base64 -d) || true
-            [ -n "$token" ] && break
-            sleep 1
-          done
-          [ -n "$token" ] || { echo "no fam-controller token after 300s" >&2; exit 1; }
-          install -m 0444 /dev/null "$dir/token"
-          printf %s "$token" > "$dir/token"
-          install -m 0444 /var/lib/rancher/k3s/server/tls/server-ca.crt "$dir/ca.crt"
-        ''}";
-        ExecStart = lib.concatStringsSep " " [
-          "${cfg.package}/bin/fam-controller"
-          "--token-file=%t/fam-controller/token"
-          "--ca-file=%t/fam-controller/ca.crt"
-          "--domain=${cfg.domain}"
-          "--ingress-addr=${cfg.ingressClusterIP}:80"
-          "--storage-class=${cfg.storageClass}"
-        ];
-        DynamicUser = true;
-        RuntimeDirectory = "fam-controller";
-        RuntimeDirectoryMode = "0700";
-        Restart = "always";
-        RestartSec = 2;
-        # Hardening: it only talks to the API server and Traefik.
-        CapabilityBoundingSet = "";
-        NoNewPrivileges = true;
-        PrivateDevices = true;
-        ProtectHome = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
-        RestrictNamespaces = true;
-        LockPersonality = true;
-        MemoryDenyWriteExecute = true;
-        SystemCallArchitectures = "native";
-        SystemCallFilter = ["@system-service" "~@privileged"];
-      };
+      serviceConfig =
+        hardening
+        // {
+          ExecStartPre = "+${saCredentials "fam-controller"}";
+          ExecStart = lib.concatStringsSep " " [
+            "${cfg.package}/bin/fam-controller"
+            "--token-file=%t/fam-controller/token"
+            "--ca-file=%t/fam-controller/ca.crt"
+            "--domain=${cfg.domain}"
+            "--ingress-addr=${cfg.ingressClusterIP}:80"
+            "--storage-class=${cfg.storageClass}"
+          ];
+          RuntimeDirectory = "fam-controller";
+        };
+    };
+
+    # famd: CI deploys (and, next, the MCP server). Same shape as the
+    # controller: on the host, as its own service account (build.nix), whose
+    # one real power is impersonating fam-ci in a tenant's deploy group.
+    systemd.services.famd = {
+      description = "Family cluster front door (CI deploys)";
+      after = ["k3s.service"];
+      requires = ["k3s.service"];
+      wantedBy = ["multi-user.target"];
+      path = [config.services.k3s.package];
+      serviceConfig =
+        hardening
+        // {
+          ExecStartPre = "+${saCredentials "famd"}";
+          ExecStart = lib.concatStringsSep " " [
+            "${cfg.package}/bin/famd"
+            "--listen=127.0.0.1:${toString cfg.famd.port}"
+            "--token-file=%t/famd/token"
+            "--ca-file=%t/famd/ca.crt"
+            "--ci-issuer=${cfg.famd.ciIssuer}"
+            "--ci-audience=${cfg.famd.ciAudience}"
+            "--tenants=${lib.concatStringsSep "," (lib.attrNames cfg.tenants)}"
+            "--registry=${cfg.registryClusterIP}:5000"
+            "--work-dir=/var/lib/famd/work"
+            "--fam-deploy=${cfg.package}/bin/fam-deploy"
+          ];
+          RuntimeDirectory = "famd";
+          StateDirectory = "famd";
+          # Uploaded repositories are unpacked here; nothing in it outlives
+          # a deploy.
+          StateDirectoryMode = "0700";
+        };
+    };
+
+    # Pods pull famd's images through containerd on the host, which reaches
+    # the registry's ClusterIP like any host process.
+    environment.etc."rancher/k3s/registries.yaml".text = builtins.toJSON {
+      mirrors."registry.fam.internal".endpoint = ["http://${cfg.registryClusterIP}:5000"];
     };
 
     # Pods reach the host through cni0, and a NEW connection from there would
@@ -332,6 +462,27 @@ in {
 
     services.nginx = lib.mkIf cfg.nginx.enable {
       enable = true;
+      # famd: an exact name, so it wins over the wildcard below.
+      virtualHosts.${famdHost} =
+        {
+          extraConfig = ''
+            client_max_body_size 512m;
+          '';
+          locations."/" = {
+            proxyPass = "http://127.0.0.1:${toString cfg.famd.port}";
+            extraConfig = ''
+              # Deploy progress streams back line by line.
+              proxy_buffering off;
+              proxy_request_buffering off;
+              proxy_read_timeout 900s;
+              proxy_send_timeout 900s;
+            '';
+          };
+        }
+        // lib.optionalAttrs (cfg.nginx.acmeHost != null) {
+          useACMEHost = cfg.nginx.acmeHost;
+          forceSSL = true;
+        };
       virtualHosts."*.${cfg.domain}" =
         {
           extraConfig = ''

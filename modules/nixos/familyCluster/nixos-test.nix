@@ -16,6 +16,7 @@
   testers,
   dockerTools,
   busybox,
+  runCommand,
   fam,
 }: let
   webImage = dockerTools.buildLayeredImage {
@@ -27,6 +28,31 @@
       "-c"
       "mkdir -p /tmp/www && echo \"hello from $HOSTNAME\" > /tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"
     ];
+  };
+
+  # A tenant repository: built by famd from this Dockerfile.
+  site = runCommand "site" {} ''
+    mkdir -p $out/deploy
+    cat > $out/Dockerfile <<'EOF'
+    FROM 198.51.100.10:5000/busybox:latest
+    RUN wget -qO- -T 5 http://198.51.100.10/ > /internet.txt
+    COPY index.html /www/index.html
+    CMD ["httpd", "-f", "-p", "8080", "-h", "/www"]
+    EOF
+    echo "site v1" > $out/index.html
+    echo "port: 8080" > $out/deploy/app.yaml
+  '';
+
+  baseImage = dockerTools.buildImage {
+    name = "busybox";
+    tag = "latest";
+    copyToRoot = [busybox];
+  };
+
+  testIssuer = fam.overrideAttrs {
+    pname = "fam-testissuer";
+    subPackages = ["cmd/fam-testissuer"];
+    doCheck = false;
   };
 
   # A plain HTTP server answering "<name>" on port 80.
@@ -46,7 +72,37 @@ in
     name = "family-cluster";
 
     nodes = {
-      internet = webNode "internet";
+      internet = {pkgs, ...}: {
+        imports = [(webNode "internet")];
+        systemd.services.registry = {
+          wantedBy = ["multi-user.target"];
+          script = ''
+            cat > /tmp/registry.yml <<'EOF'
+            version: 0.1
+            storage: {filesystem: {rootdirectory: /tmp/registry}}
+            http: {addr: ":5000"}
+            EOF
+            exec ${pkgs.distribution}/bin/registry serve /tmp/registry.yml
+          '';
+        };
+        systemd.services.push-base = {
+          wantedBy = ["multi-user.target"];
+          after = ["registry.service"];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          path = [pkgs.crane pkgs.gzip];
+          script = ''
+            gunzip -c ${baseImage} > /tmp/base.tar
+            for _ in $(seq 1 30); do
+              crane push --insecure /tmp/base.tar 127.0.0.1:5000/busybox:latest && exit 0
+              sleep 1
+            done
+            exit 1
+          '';
+        };
+      };
       lan = webNode "lan";
 
       machine = {
@@ -57,9 +113,9 @@ in
         imports = [./default.nix];
 
         virtualisation = {
-          memorySize = 4096;
+          memorySize = 6144;
           cores = 4;
-          diskSize = 8192;
+          diskSize = 12288;
           docker.enable = true;
         };
 
@@ -68,6 +124,17 @@ in
           domain = "apps.test";
           nodeIP = nodes.machine.networking.primaryIPAddress;
           package = fam;
+          famd.ciIssuer = "http://127.0.0.1:9900";
+          builder = {
+            memory = "1Gi";
+            cacheSize = "2Gi";
+            extraConfig = ''
+              [registry."198.51.100.10:5000"]
+                http = true
+                insecure = true
+            '';
+          };
+          registrySize = "2Gi";
           dnsUpstreams = ["198.51.100.10"];
           reserved = {
             memory = "1Gi";
@@ -97,8 +164,16 @@ in
           '';
         };
 
+        # Stands in for Forgejo's Actions OIDC issuer.
+        systemd.services.testissuer = {
+          wantedBy = ["multi-user.target"];
+          serviceConfig.StateDirectory = "testissuer";
+          script = "exec ${testIssuer}/bin/fam-testissuer serve --addr 127.0.0.1:9900 --issuer http://127.0.0.1:9900 --key /var/lib/testissuer/key.pem";
+        };
+        networking.hosts."127.0.0.1" = ["fam.apps.test"];
+
         environment.variables.KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
-        environment.systemPackages = [pkgs.curl pkgs.jq];
+        environment.systemPackages = [pkgs.curl pkgs.jq testIssuer];
       };
     };
 
@@ -389,6 +464,101 @@ in
           machine.succeed("kubectl -n t-bob delete familyapp notes")
           machine.wait_until_fails("kubectl -n t-bob get deploy notes", timeout=60)
           machine.succeed("kubectl -n t-bob get pvc notes-data")
+
+      # --- famd: CI deploys ---------------------------------------------------
+
+      def ci_token(**claims):
+          base = {"repository": "bob/site", "repository_owner": "bob", "ref": "refs/heads/main",
+                  "sha": "a" * 40, "run_number": "1"}
+          base.update(claims)
+          return machine.succeed(
+              "fam-testissuer mint --key /var/lib/testissuer/key.pem --issuer http://127.0.0.1:9900"
+              f" --audience https://fam.apps.test --claims {shlex.quote(json.dumps(base))}").strip()
+
+      def fam_deploy(directory, ok=True, **claims):
+          # Exactly what a CI job does: the binary comes from famd, and
+          # everything goes through nginx.
+          cmd = f"/tmp/fam-deploy --famd http://fam.apps.test --dir {directory} --token {ci_token(**claims)} 2>&1"
+          t0 = time.monotonic()
+          out = machine.succeed(cmd) if ok else machine.fail(cmd)
+          print(out)
+          return out, time.monotonic() - t0
+
+      def write(path, text):
+          machine.succeed(f"mkdir -p $(dirname {path}) && printf %s {shlex.quote(text)} > {path}")
+
+      def dockerfile_repo(name, *runs):
+          d = f"/tmp/{name}"
+          write(f"{d}/Dockerfile", "FROM 198.51.100.10:5000/busybox:latest\n" + "".join(f"RUN {r}\n" for r in runs)
+                + 'CMD ["httpd", "-f", "-p", "8080", "-h", "/"]\n')
+          write(f"{d}/deploy/app.yaml", "port: 8080\n")
+          return d
+
+      import time
+      with subtest("famd is up and serves fam-deploy"):
+          internet.wait_for_unit("push-base.service")
+          machine.wait_for_unit("testissuer.service")
+          machine.wait_for_unit("famd.service")
+          machine.wait_until_succeeds("curl -sf http://fam.apps.test/healthz")
+          machine.succeed("curl -sf -o /tmp/fam-deploy http://fam.apps.test/fam-deploy && chmod +x /tmp/fam-deploy")
+          machine.wait_until_succeeds("kubectl -n b-bob rollout status deploy/buildkitd --timeout=10s", timeout=300)
+          machine.wait_until_succeeds("kubectl -n fam-system rollout status deploy/registry --timeout=10s", timeout=300)
+          rc = machine.succeed("kubectl -n b-bob get pods -l app.kubernetes.io/name=buildkitd -o jsonpath='{.items[0].spec.runtimeClassName}'")
+          assert rc == "gvisor", rc
+
+      with subtest("a CI deploy builds, pushes, applies and goes live"):
+          machine.succeed("cp -r ${site} /tmp/site && chmod -R u+w /tmp/site")
+          out, secs = fam_deploy("/tmp/site")
+          print(f"cold build + deploy: {secs:.1f}s")
+          assert "deploy succeeded" in out and "https://site-bob.apps.test" in out, out
+          assert "site v1" in via_nginx("site-bob.apps.test")
+          machine.succeed("kubectl -n t-bob exec deploy/site -- grep internet /internet.txt")
+          img = machine.succeed("kubectl -n t-bob get familyapp site -o jsonpath='{.spec.image}'")
+          assert img.startswith("registry.fam.internal/bob/site@sha256:"), img
+
+      with subtest("a config-only change reuses the image"):
+          write("/tmp/site/deploy/app.yaml", "port: 8080\nenv:\n  GREETING: hi\n")
+          out, secs = fam_deploy("/tmp/site", run_number="2")
+          print(f"config-only deploy: {secs:.1f}s")
+          assert "reusing the image" in out, out
+          assert secs < 15, secs
+
+      with subtest("a code change rebuilds on a warm cache"):
+          write("/tmp/site/index.html", "site v2\n")
+          out, secs = fam_deploy("/tmp/site", run_number="3")
+          print(f"warm rebuild + deploy: {secs:.1f}s")
+          assert "(cached)" in out, out
+          assert secs < 30, secs
+          assert "site v2" in via_nginx("site-bob.apps.test")
+
+      with subtest("an older run cannot replace a newer one"):
+          out, _ = fam_deploy("/tmp/site", ok=False, run_number="2")
+          assert "superseded" in out, out
+          assert "site v2" in via_nginx("site-bob.apps.test")
+
+      with subtest("tokens that may not deploy are refused"):
+          for claims, needle in (({"ref": "refs/heads/dev"}, "only pushes to main"),
+                                 ({"repository": "eve/x", "repository_owner": "eve"}, "not a family cluster tenant")):
+              out, _ = fam_deploy("/tmp/site", ok=False, **claims)
+              assert needle in out, out
+          machine.fail("curl -sf -X POST http://fam.apps.test/v1/deploy")
+
+      with subtest("build failures come back with the step's output"):
+          d = dockerfile_repo("broken", "echo about to fail && false")
+          out, _ = fam_deploy(d, ok=False, repository="bob/broken")
+          assert "build failed" in out and "about to fail" in out, out
+
+      with subtest("RUN steps reach the internet but not the LAN, romeo or the registry"):
+          for target in ("http://${lanIP}/", "http://${machineIP}:9000/", "http://10.43.0.81:5000/v2/"):
+              d = dockerfile_repo("probe", f"wget -qO- -T 5 {target}")
+              out, _ = fam_deploy(d, ok=False, repository="bob/probe")
+              assert "build failed" in out, out
+
+      with subtest("tenant apps cannot reach the registry, or use another tenant's image"):
+          machine.fail(from_pod("t-alice", "web", "wget -qO- -T 5 http://10.43.0.81:5000/v2/"))
+          deploy(famapp("t-bob", "thief", image="registry.fam.internal/alice/x@sha256:" + "0" * 64))
+          o = wait_fa("t-bob", "thief", "Invalid", timeout=60)
+          assert "belongs to another tenant" in ready(o)["message"], ready(o)
 
       with subtest("k3s restart does not restart pods"):
           uid = machine.succeed("kubectl -n t-alice get pod web -o jsonpath='{.metadata.uid}'")
