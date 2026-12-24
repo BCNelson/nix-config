@@ -8,7 +8,7 @@ buildGoModule (finalAttrs: {
 
   src = ./.;
 
-  vendorHash = "sha256-AZqlAb5S8syXf4EWvEORWTb3Mw7koqOupJPaCa+blH8=";
+  vendorHash = "sha256-x9mTJqvcxwOueTGdPqr5YBI4hVLnxIWENA0HplO8Gpk=";
 
   env.CGO_ENABLED = 0;
   ldflags = ["-s" "-w" "-X main.version=${finalAttrs.version}"];

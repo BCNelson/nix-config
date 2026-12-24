@@ -24,6 +24,20 @@ let
   spec = {
     type = "object";
     required = ["image"];
+    x-kubernetes-validations = [
+      {
+        # A public app is reached over HTTP through Traefik, so its health is
+        # an HTTP question.
+        rule = "self.?healthCheck.orValue('http') != 'tcp' || (self.?access.orValue('public') == 'private' && !has(self.healthPath))";
+        message = "healthCheck: tcp is for access: private apps, without a healthPath";
+      }
+      {
+        # Volumes are ReadWriteOnce on one node, which still lets two pods
+        # mount one: two copies writing one SQLite file corrupt it.
+        rule = "self.?volumes.orValue([]).size() == 0 || self.?replicas.orValue(1) <= 1";
+        message = "an app with volumes runs at most one copy (replicas: 0 or 1)";
+      }
+    ];
     properties = {
       image = str {
         minLength = 1;
@@ -80,6 +94,10 @@ let
         pattern = "^/";
         maxLength = 256;
         description = "Path that answers 2xx/3xx when the app is ready. Default /.";
+      };
+      healthCheck = str {
+        enum = ["http" "tcp"];
+        description = "http (default): GET healthPath answers 2xx/3xx. tcp: the port accepts connections, for private apps that don't speak HTTP (databases, caches).";
       };
       command = strings 64;
       args = strings 256;

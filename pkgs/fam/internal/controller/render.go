@@ -108,11 +108,15 @@ func Render(a *App, storageClass string) (*Rendered, error) {
 	env = append(env, corev1.EnvVar{Name: "PORT", Value: fmt.Sprint(s.Port)})
 
 	probe := func(period, failures int32) *corev1.Probe {
+		handler := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+			Path: s.HealthPath,
+			Port: intstr.FromInt32(s.Port),
+		}}
+		if s.HealthCheck == HealthTCP {
+			handler = corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(s.Port)}}
+		}
 		return &corev1.Probe{
-			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
-				Path: s.HealthPath,
-				Port: intstr.FromInt32(s.Port),
-			}},
+			ProbeHandler:     handler,
 			PeriodSeconds:    period,
 			FailureThreshold: failures,
 			TimeoutSeconds:   2,
@@ -194,15 +198,23 @@ func Render(a *App, storageClass string) (*Rendered, error) {
 		},
 	}
 
+	// Port 80 for http://<app>; the app's own port too, so a database is
+	// reached where its clients expect it (db:5432).
+	ports := []corev1.ServicePort{{
+		Name: "http", Port: 80, TargetPort: intstr.FromString("http"), Protocol: corev1.ProtocolTCP,
+	}}
+	if s.Port != 80 {
+		ports = append(ports, corev1.ServicePort{
+			Name: "app", Port: s.Port, TargetPort: intstr.FromString("http"), Protocol: corev1.ProtocolTCP,
+		})
+	}
 	r.Service = &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
 		ObjectMeta: a.meta(a.Name, true),
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: a.selector(),
-			Ports: []corev1.ServicePort{{
-				Name: "http", Port: 80, TargetPort: intstr.FromString("http"), Protocol: corev1.ProtocolTCP,
-			}},
+			Ports:    ports,
 		},
 	}
 

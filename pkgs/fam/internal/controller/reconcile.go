@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -307,6 +308,16 @@ func (r *Reconciler) live(ctx context.Context, app *App) (bool, string) {
 		var svc corev1.Service
 		if err := r.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: app.Name}, &svc); err != nil {
 			return false, err.Error()
+		}
+		if app.Spec.HealthCheck == HealthTCP {
+			// Through the Service, like the app's neighbours will connect.
+			addr := net.JoinHostPort(svc.Spec.ClusterIP, "80")
+			c, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return false, "connecting to port 80: " + err.Error()
+			}
+			c.Close()
+			return true, ""
 		}
 		url = "http://" + svc.Spec.ClusterIP + app.Spec.HealthPath
 	}

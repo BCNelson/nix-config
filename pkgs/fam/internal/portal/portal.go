@@ -30,6 +30,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"fam/internal/controller"
+	"fam/internal/docsweb"
 	"fam/internal/gateway"
 )
 
@@ -68,6 +69,36 @@ func (p *Portal) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/me", bearer(http.HandlerFunc(p.me)))
 	mux.Handle("POST /v1/forgejo-token", bearer(http.HandlerFunc(p.forgejoToken)))
 	p.apiRoutes(mux, bearer)
+	p.docsRoutes(mux)
+}
+
+// docsRoutes serves the documentation to family members: browsers signed in
+// to famd (its SSO cookie), and the CLI with its access token.
+func (p *Portal) docsRoutes(mux *http.ServeMux) {
+	sso := p.OAuth.SSO
+	(&docsweb.Handler{
+		Vars: p.docVars(),
+		Allow: func(r *http.Request) bool {
+			if sso.Signed(r) != nil {
+				return true
+			}
+			raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok {
+				return false
+			}
+			_, _, err := p.OAuth.VerifyAccess(raw)
+			return err == nil
+		},
+		Deny: func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+				http.Redirect(w, r, sso.LoginURL(sso.PublicURL+r.URL.RequestURI()), http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("Sign in first: fam login\n"))
+		},
+	}).Routes(mux)
 }
 
 func (p *Portal) verify(_ context.Context, raw string, _ *http.Request) (*auth.TokenInfo, error) {

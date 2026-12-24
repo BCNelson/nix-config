@@ -64,19 +64,14 @@ func (a *Applier) Apply(ctx context.Context, tenant string, af *AppFile, image s
 	}
 	ns := "t-" + tenant
 
-	// Forward only: a slow run for an older commit must not replace a newer
-	// one that already deployed.
-	if run := claims.Run(); run >= 0 {
-		cur := &unstructured.Unstructured{}
-		cur.SetGroupVersionKind(controller.GVK)
-		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: af.Name}, cur)
-		if err == nil {
-			if prev, perr := strconv.ParseInt(cur.GetAnnotations()[runNumberKey], 10, 64); perr == nil && prev > run {
-				return 0, fmt.Errorf("superseded: run %d already deployed %s", prev, af.Name)
-			}
-		} else if !apierrors.IsNotFound(err) {
+	cur := &unstructured.Unstructured{}
+	cur.SetGroupVersionKind(controller.GVK)
+	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: af.Name}, cur); err == nil {
+		if err := mayReplace(cur.GetAnnotations(), af, claims); err != nil {
 			return 0, err
 		}
+	} else if !apierrors.IsNotFound(err) {
+		return 0, err
 	}
 
 	spec := runtime.DeepCopyJSON(af.Spec)
@@ -149,4 +144,26 @@ func apiError(err error) string {
 		return s.Status().Message
 	}
 	return err.Error()
+}
+
+// mayReplace decides whether a deploy may overwrite the app that is there
+// now (its annotations given).
+//
+// An app belongs to the repository that first deployed it: app names are
+// per tenant, so a second repository using the same name would otherwise
+// replace the first one's app, and each push of either would flip it back.
+//
+// Forward only: a slow run for an older commit must not replace a newer one
+// that already deployed. Run numbers count per repository, so they compare
+// only within one.
+func mayReplace(cur map[string]string, af *AppFile, claims *CIClaims) error {
+	if owner := cur[repoKey]; owner != "" && owner != claims.Repository {
+		return fmt.Errorf("%s: app %q is already deployed from %s: give this one another name (`name:` in the app file)", af.File, af.Name, owner)
+	}
+	if run := claims.Run(); run >= 0 {
+		if prev, err := strconv.ParseInt(cur[runNumberKey], 10, 64); err == nil && prev > run {
+			return fmt.Errorf("superseded: run %d already deployed %s", prev, af.Name)
+		}
+	}
+	return nil
 }

@@ -189,7 +189,8 @@ func cmdNew(g globals, args []string) error {
 	if err := clone(g, &me, t, name, name); err != nil {
 		return err
 	}
-	if err := writeTemplate(name, map[string]string{"{{.Name}}": name, "{{.Tenant}}": t, "{{.Domain}}": me.AppsDomain}); err != nil {
+	vars := docs.Vars{Server: g.server, Domain: me.AppsDomain, Forgejo: me.Forgejo}
+	if err := writeTemplate(name, map[string]string{"{{.Name}}": name, "{{.Tenant}}": t, "{{.Domain}}": me.AppsDomain}, vars); err != nil {
 		return err
 	}
 	for _, a := range [][]string{
@@ -213,7 +214,7 @@ It will be at https://%[1]s-%[2]s.%[3]s
 	return nil
 }
 
-func writeTemplate(dir string, vars map[string]string) error {
+func writeTemplate(dir string, vars map[string]string, dv docs.Vars) error {
 	repl := make([]string, 0, 2*len(vars))
 	for k, v := range vars {
 		repl = append(repl, k, v)
@@ -237,5 +238,5 @@ func writeTemplate(dir string, vars map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(docs.Guide), 0o644)
+	return os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(docs.Guide(dv)), 0o644)
 }

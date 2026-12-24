@@ -502,6 +502,8 @@ in
       with subtest("FamilyApp validation"):
           denied(famapp("t-bob", "bad", env={"PORT": "1"}), "PORT is set by the platform")
           denied(famapp("t-bob", "bad", replicas=9), "spec.replicas")
+          denied(famapp("t-bob", "bad", healthCheck="tcp"), "healthCheck: tcp is for access: private")
+          denied(famapp("t-bob", "bad", replicas=2, volumes=[{"name": "d", "path": "/d", "size": "1Mi"}]), "at most one copy")
           deploy(famapp("t-bob", "stolen", host="web-alice.apps.test"))
           o = wait_fa("t-bob", "stolen", "Invalid", timeout=60)
           assert "ingress hosts must look like" in ready(o)["message"], ready(o)
@@ -520,6 +522,14 @@ in
           wait_fa("t-bob", "blog", "Paused")
           machine.succeed("kubectl -n t-bob delete familyapp blog")
           machine.wait_until_fails("kubectl -n t-bob get deploy blog", timeout=60)
+          # Something that isn't HTTP (a database, a cache): an HTTP check
+          # could never pass, a TCP one does.
+          deploy(famapp("t-bob", "cache", access="private", healthCheck="tcp",
+                        command=["sh", "-c", "while true; do echo hi | nc -l -p 8080; done"]))
+          wait_fa("t-bob", "cache", "Live", timeout=120)
+          ports = machine.succeed("kubectl -n t-bob get svc cache -o jsonpath='{.spec.ports[*].port}'").split()
+          assert ports == ["80", "8080"], ports
+          machine.succeed("kubectl -n t-bob delete familyapp cache")
 
       with subtest("volumes outlive their app"):
           deploy(famapp("t-bob", "notes", volumes=[{"name": "data", "path": "/data", "size": "100Mi"}]))

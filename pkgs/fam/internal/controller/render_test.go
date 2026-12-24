@@ -57,6 +57,22 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
+func TestTCPHealthCheck(t *testing.T) {
+	r := mustRender(t, app(Spec{Image: "redis@sha256:abc", Port: 6379, Access: AccessPrivate, HealthCheck: HealthTCP}))
+	c := r.Deployment.Spec.Template.Spec.Containers[0]
+	for _, p := range []*corev1.Probe{c.StartupProbe, c.ReadinessProbe, c.LivenessProbe} {
+		if p.TCPSocket == nil || p.HTTPGet != nil || p.TCPSocket.Port.IntValue() != 6379 {
+			t.Fatalf("tcp health check: %+v", p.ProbeHandler)
+		}
+	}
+	if ps := r.Service.Spec.Ports; len(ps) != 2 || ps[0].Port != 80 || ps[1].Port != 6379 {
+		t.Fatalf("service ports: %+v", ps)
+	}
+	if http := mustRender(t, app(Spec{Image: "i"})).Deployment.Spec.Template.Spec.Containers[0].ReadinessProbe; http.HTTPGet == nil || http.HTTPGet.Path != "/" {
+		t.Fatalf("http stays the default: %+v", http.ProbeHandler)
+	}
+}
+
 func TestVolumesRecreateAndAreNotOwned(t *testing.T) {
 	r := mustRender(t, app(Spec{Image: "img", Volumes: []Volume{{Name: "data", Path: "/data", Size: "1Gi"}}}))
 	if r.Deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
@@ -93,6 +109,11 @@ func TestNormalizeErrors(t *testing.T) {
 		"no image":   app(Spec{}),
 		"bad access": app(Spec{Image: "i", Access: "family"}),
 		"dup volume": app(Spec{Image: "i", Volumes: []Volume{{Name: "a"}, {Name: "a"}}}),
+		"tcp public": app(Spec{Image: "i", HealthCheck: HealthTCP}),
+		"tcp path":   app(Spec{Image: "i", HealthCheck: HealthTCP, Access: AccessPrivate, HealthPath: "/x"}),
+		"bad check":  app(Spec{Image: "i", HealthCheck: "grpc"}),
+		"two on one volume": app(Spec{Image: "i", Replicas: ptr(int32(2)),
+			Volumes: []Volume{{Name: "a", Path: "/a", Size: "1Gi"}}}),
 		"not tenant": {Name: "x", Namespace: "default", Spec: Spec{Image: "i"}},
 	}
 	for name, a := range cases {

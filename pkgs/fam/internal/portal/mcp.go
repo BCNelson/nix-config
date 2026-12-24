@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"fam/internal/docs"
 )
 
 type tenantArg struct {
@@ -30,15 +28,10 @@ type logsArg struct {
 
 func (p *Portal) mcpHandler() http.Handler {
 	s := mcp.NewServer(&mcp.Implementation{Name: "family-cluster", Title: "Family cluster", Version: p.Version}, &mcp.ServerOptions{
-		Instructions: "The family cluster hosts apps for Bradley's family on romeo. Apps deploy by pushing to main in their Forgejo repository (git.bcnelson.dev); these tools show what is running and why, and restart apps. Call platform_guide before creating or changing an app's repository.",
+		Instructions: "The family cluster hosts apps for Bradley's family on romeo. Apps deploy by pushing to main in their Forgejo repository (" + p.ForgejoURL + "); these tools show what is running and why, restart apps, and hold the platform's documentation. Call platform_guide before creating or changing an app's repository, and search_docs / read_doc for anything it doesn't cover, rather than guessing. The person you're helping may not be a programmer: explain in plain words.",
 	})
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
-
-	mcp.AddTool(s, &mcp.Tool{Name: "platform_guide", Annotations: ro,
-		Description: "How apps on the family cluster are built and deployed: repository layout, deploy/app.yaml reference (port, env, volumes, sign-in), the CI workflow, limits, and how to debug. Read it before writing or changing an app."},
-		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: docs.Guide}}}, nil, nil
-		})
+	p.addDocs(s, ro)
 
 	mcp.AddTool(s, &mcp.Tool{Name: "whoami", Annotations: ro,
 		Description: "Who you are signed in as, your Authentik groups, and the tenants (Forgejo organizations) you can deploy to."},

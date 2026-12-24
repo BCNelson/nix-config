@@ -205,3 +205,27 @@ func TestVerify(t *testing.T) {
 		}
 	}
 }
+
+func TestMayReplace(t *testing.T) {
+	af := &AppFile{Name: "web", File: "deploy/app.yaml"}
+	claims := func(repo string, run float64) *CIClaims { return &CIClaims{Repository: repo, RunNumber: run} }
+	ann := func(repo, run string) map[string]string { return map[string]string{repoKey: repo, runNumberKey: run} }
+	for _, c := range []struct {
+		name    string
+		cur     map[string]string
+		claims  *CIClaims
+		wantErr string
+	}{
+		{"newer run, same repository", ann("bob/site", "4"), claims("bob/site", 5), ""},
+		{"older run, same repository", ann("bob/site", "9"), claims("bob/site", 5), "superseded"},
+		{"another repository's app", ann("bob/site", "1"), claims("bob/blog", 50), "already deployed from bob/site"},
+		// Run numbers count per repository: a higher one elsewhere means nothing.
+		{"another repository's app, lower run", ann("bob/site", "90"), claims("bob/blog", 5), "already deployed from bob/site"},
+		{"deployed before repositories were recorded", map[string]string{}, claims("bob/blog", 1), ""},
+	} {
+		err := mayReplace(c.cur, af, c.claims)
+		if c.wantErr == "" && err != nil || c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+			t.Errorf("%s: got %v, want %q", c.name, err, c.wantErr)
+		}
+	}
+}

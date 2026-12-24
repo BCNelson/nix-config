@@ -82,8 +82,11 @@ Traefik). famd answers with `X-Fam-User`, `-Email`, `-Name`, `-Groups`
 
 - **MCP**: `https://fam.apps.nel.family/mcp`, streamable HTTP. famd is its
   own OAuth 2.1 authorization server (dynamic client registration, PKCE,
-  consent page; sign-in via Authentik). Tools: `platform_guide`, `whoami`,
-  `list_apps`, `app_status`, `app_logs`, `restart_app`. They read with
+  consent page; sign-in via Authentik). Tools: `platform_guide`,
+  `list_docs`, `read_doc`, `search_docs`, `whoami`, `list_apps`,
+  `app_status`, `app_logs`, `restart_app`; every docs page is also a
+  resource (`fam://docs/<page>`), and prompts `new_app` / `fix_app` start
+  the common jobs. The app tools read with
   famd's service account, limited to the tenants whose `members` include the
   caller. Nothing there changes what runs: that is `git push`.
 - **CLI**: `curl -fsSL https://fam.apps.nel.family/install.sh | sh` (macOS,
@@ -92,9 +95,19 @@ Traefik). famd answers with `X-Fam-User`, `-Email`, `-Name`, `-Groups`
   an hour-long JWT famd signs (audience `https://git.bcnelson.dev/fam/<user>`),
   which that member's Authorized Integration accepts. Nothing long-lived on
   their computer.
-- **The guide** agents read (`platform_guide`, and AGENTS.md in every new
-  repo) is `pkgs/fam/internal/docs/guide.md`; `fam new` copies
-  `internal/docs/template/`.
+- **Documentation** for family members lives in
+  `pkgs/fam/internal/docs/pages/*.md` (tutorials, guides, reference; front
+  matter gives title, summary, kind and order). famd serves it at `/docs`
+  (HTML, family members only: famd's sign-in cookie or a fam access token),
+  `/docs/<page>.md` and `/docs/search.json` (`fam docs`), and through the
+  MCP docs tools. Pages write `{{server}}`, `{{domain}}` and `{{forgejo}}`
+  for this deployment's addresses. `go test ./internal/docs` checks every
+  link and anchor between pages, the placeholders, and that YAML examples
+  use only real app settings; `internal/portal` checks the MCP tools page
+  lists exactly the tools there are.
+- **The guide** agents read first (`platform_guide`, and AGENTS.md in every
+  new repo) is `internal/docs/guide.md`, the short version pointing at the
+  pages; `fam new` copies `internal/docs/template/`.
 
 ## The family runner
 
@@ -151,8 +164,18 @@ admission policies still check what the controller writes.
   version keeps serving (maxUnavailable 0).
 - **No 502s on rollout:** pods sleep 5 s in preStop so Traefik (throttle
   500 ms) moves off them before they stop.
-- **Volumes:** apps with volumes use Recreate (two copies on one SQLite file
-  corrupt it), and claims are not owned: deleting an app keeps its data.
+- **Volumes:** apps with volumes use Recreate and at most one replica (the
+  CRD refuses more: ReadWriteOnce still lets two pods on one node mount a
+  claim, and two copies on one SQLite file corrupt it). Claims are not
+  owned: deleting an app keeps its data.
+- **Health:** an HTTP GET of `healthPath` by default; `healthCheck: tcp`
+  (private apps only) probes the port instead, for databases and caches,
+  and Live is then a TCP connect through the Service.
+- **Service:** port 80 for `http://<app>`, plus the app's own port when it
+  differs, so `db:5432` works.
+- **One repository per app name:** a deploy refuses an app whose
+  `fam.nel.family/repository` annotation names another repository (run
+  numbers only compare within one).
 - **Known lag:** kube-router adds a new pod to its namespace's policy sets
   ~0.1 s after it is Ready, so a pod's very first connection to a sibling
   (e.g. its database) can be refused. Apps should retry at start-up.

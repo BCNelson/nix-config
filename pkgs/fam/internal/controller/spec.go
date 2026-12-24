@@ -37,18 +37,20 @@ const (
 
 // Spec mirrors the CRD's spec.
 type Spec struct {
-	Image      string            `json:"image"`
-	Port       int32             `json:"port,omitempty"`
-	Host       string            `json:"host,omitempty"`
-	Access     string            `json:"access,omitempty"`
-	Replicas   *int32            `json:"replicas,omitempty"`
-	HealthPath string            `json:"healthPath,omitempty"`
-	Command    []string          `json:"command,omitempty"`
-	Args       []string          `json:"args,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Resources  Resources         `json:"resources,omitempty"`
-	Volumes    []Volume          `json:"volumes,omitempty"`
-	Auth       Auth              `json:"auth,omitempty"`
+	Image      string `json:"image"`
+	Port       int32  `json:"port,omitempty"`
+	Host       string `json:"host,omitempty"`
+	Access     string `json:"access,omitempty"`
+	Replicas   *int32 `json:"replicas,omitempty"`
+	HealthPath string `json:"healthPath,omitempty"`
+	// HealthCheck is HealthHTTP (default) or HealthTCP.
+	HealthCheck string            `json:"healthCheck,omitempty"`
+	Command     []string          `json:"command,omitempty"`
+	Args        []string          `json:"args,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	Resources   Resources         `json:"resources,omitempty"`
+	Volumes     []Volume          `json:"volumes,omitempty"`
+	Auth        Auth              `json:"auth,omitempty"`
 }
 
 // Auth is how visitors sign in; famd enforces it in front of the app.
@@ -86,6 +88,9 @@ type App struct {
 }
 
 const (
+	HealthHTTP = "http"
+	HealthTCP  = "tcp"
+
 	AccessPublic  = "public"
 	AccessPrivate = "private"
 )
@@ -131,8 +136,22 @@ func (a *App) normalize(domain string) error {
 		one := int32(1)
 		s.Replicas = &one
 	}
-	if s.HealthPath == "" {
-		s.HealthPath = "/"
+	if s.HealthCheck == "" {
+		s.HealthCheck = HealthHTTP
+	}
+	switch s.HealthCheck {
+	case HealthHTTP:
+		if s.HealthPath == "" {
+			s.HealthPath = "/"
+		}
+	case HealthTCP:
+		// Public apps are reached over HTTP, so their health is an HTTP
+		// question (the CRD says the same; this covers older objects).
+		if s.Access != AccessPrivate || s.HealthPath != "" {
+			return fmt.Errorf("spec.healthCheck: tcp is for access: private apps, without a healthPath")
+		}
+	default:
+		return fmt.Errorf("spec.healthCheck %q is not supported (http or tcp)", s.HealthCheck)
 	}
 	if s.Resources.Memory == "" {
 		s.Resources.Memory = "256Mi"
@@ -145,6 +164,9 @@ func (a *App) normalize(domain string) error {
 			return fmt.Errorf("namespace %s is not a tenant namespace (no %s label)", a.Namespace, TenantLabel)
 		}
 		s.Host = fmt.Sprintf("%s-%s.%s", a.Name, a.Tenant, domain)
+	}
+	if len(s.Volumes) > 0 && *s.Replicas > 1 {
+		return fmt.Errorf("an app with volumes runs at most one copy (replicas: 0 or 1)")
 	}
 	seen := map[string]bool{}
 	for _, v := range s.Volumes {

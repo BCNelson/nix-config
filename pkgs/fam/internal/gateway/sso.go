@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html"
+	"html/template"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -279,10 +280,25 @@ func (s *SSO) home(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, s.LoginURL(s.PublicURL+"/"), http.StatusFound)
 		return
 	}
-	page(w, http.StatusOK, "Family cluster", fmt.Sprintf(
-		"Signed in as %s. Get the fam tool: curl -fsSL %s/install.sh | sh (macOS, Linux), or %s/download/fam-windows-amd64.exe. Agents connect to %s/mcp.",
-		id.User, s.PublicURL, s.PublicURL, s.PublicURL))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = homePage.Execute(w, map[string]string{"User": id.User, "Server": s.PublicURL})
 }
+
+var homePage = template.Must(template.New("home").Parse(`<!doctype html><meta charset=utf-8>
+<meta name=viewport content="width=device-width"><title>Family cluster</title>
+<body style="font:16px/1.6 system-ui;max-width:38em;margin:4em auto;padding:0 1em">
+<h1>Family cluster</h1>
+<p>Signed in as <b>{{.User}}</b>. <a href="/auth/logout">Sign out</a></p>
+<p>Host your own apps and websites here: write the code (or have an AI agent write it), push it, and it's live.</p>
+<p style="font-size:1.15em"><a href="/docs/start"><b>Start here: your first app →</b></a></p>
+<p><a href="/docs">All the documentation</a></p>
+<h2 style="font-size:1.1em">Quick links</h2>
+<ul>
+<li>The <code>fam</code> tool: <code>curl -fsSL {{.Server}}/install.sh | sh</code> on a Mac or Linux;
+on Windows, <a href="/download/fam-windows-amd64.exe">fam-windows-amd64.exe</a> (or <a href="/download/fam-windows-arm64.exe">arm64</a>)</li>
+<li>AI agents connect to <code>{{.Server}}/mcp</code> (<a href="/docs/agents">how</a>)</li>
+</ul>`))
 
 func page(w http.ResponseWriter, code int, title, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

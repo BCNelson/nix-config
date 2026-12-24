@@ -11,6 +11,7 @@ require (
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/tonistiigi/fsutil v0.0.0-20261211084129-5fbfb202d4e0
+	github.com/yuin/goldmark v1.8.8
 	golang.org/x/oauth2 v0.38.0
 	k8s.io/api v0.38.0
 	k8s.io/apimachinery v0.38.0
