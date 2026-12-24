@@ -1607,11 +1607,11 @@
         "rust-overlay": "rust-overlay_9"
       },
       "locked": {
-        "lastModified": 1798088909,
-        "narHash": "sha256-SJ1+o/SzUvl0VefH1Kj1SyVXjLKQX+anGxuBm/enVX0=",
+        "lastModified": 1798148229,
+        "narHash": "sha256-mySfwBoA3BvznM+AZ8oRANUI4FIVv4IhIMPJEXSDJq4=",
         "ref": "refs/heads/main",
-        "rev": "c0a0b6cf72bcfcc34fd2d4efbd5e5ca3326a53b1",
-        "revCount": 13,
+        "rev": "b42039aa202c3266ec71d4f8eb043162ad64eb4d",
+        "revCount": 14,
         "type": "git",
         "url": "https://git.bcnelson.dev/bcnelson/intoTheFray"
       },
