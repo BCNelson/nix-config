@@ -125,6 +125,9 @@ On your own computer nothing sets the headers, so set them yourself:
 curl -H 'X-Fam-User: alex' -H 'X-Fam-Groups: household' http://localhost:8080/
 ```
 
+(In Windows PowerShell, type `curl.exe`: plain `curl` there is a different
+command.)
+
 Or make the app fall back to a test user when it isn't running on the
 cluster, for example when an environment variable you only set locally is
 present.

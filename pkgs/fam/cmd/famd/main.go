@@ -10,7 +10,7 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -25,6 +25,7 @@ import (
 
 	"fam/internal/deploy"
 	"fam/internal/gateway"
+	"fam/internal/install"
 	"fam/internal/portal"
 )
 
@@ -197,7 +198,11 @@ func main() {
 		}))
 		mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/x-shellscript")
-			_, _ = fmt.Fprintf(w, installScript, strings.TrimRight(*publicURL, "/"))
+			_, _ = io.WriteString(w, install.Shell(*publicURL))
+		})
+		mux.HandleFunc("GET /install.ps1", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, install.PowerShell(*publicURL))
 		})
 	}
 
@@ -208,18 +213,3 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// installScript puts fam in ~/.local/bin (macOS and Linux). Windows people
-// download fam-windows-amd64.exe from /download/ instead.
-const installScript = `#!/bin/sh
-set -eu
-server=%s
-os=$(uname -s | tr A-Z a-z)
-case $(uname -m) in x86_64|amd64) arch=amd64 ;; arm64|aarch64) arch=arm64 ;; *) echo "fam: unsupported CPU $(uname -m)" >&2; exit 1 ;; esac
-dir=${FAM_INSTALL_DIR:-$HOME/.local/bin}
-mkdir -p "$dir"
-curl -fsSL "$server/download/fam-$os-$arch" -o "$dir/fam.tmp"
-chmod +x "$dir/fam.tmp" && mv "$dir/fam.tmp" "$dir/fam"
-echo "Installed $dir/fam. Next: fam login"
-case ":$PATH:" in *":$dir:"*) ;; *) echo "(add $dir to your PATH)" ;; esac
-`

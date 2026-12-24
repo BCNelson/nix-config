@@ -227,9 +227,25 @@ func openBrowser(u string) error {
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
 	default:
 		cmd = exec.Command("xdg-open", u)
+		if inWSL() {
+			// WSL rarely has a Linux browser; Windows' opens the page, and
+			// reaches fam's 127.0.0.1 callback (WSL forwards localhost).
+			cmd = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", u)
+			if p, err := exec.LookPath("wslview"); err == nil {
+				cmd = exec.Command(p, u)
+			}
+		}
 	}
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	return cmd.Start()
+}
+
+func inWSL() bool {
+	if os.Getenv("WSL_DISTRO_NAME") != "" {
+		return true
+	}
+	_, err := os.Stat("/proc/sys/fs/binfmt_misc/WSLInterop")
+	return err == nil
 }
 
 func randomString() string {

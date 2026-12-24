@@ -90,7 +90,11 @@ Traefik). famd answers with `X-Fam-User`, `-Email`, `-Name`, `-Groups`
   famd's service account, limited to the tenants whose `members` include the
   caller. Nothing there changes what runs: that is `git push`.
 - **CLI**: `curl -fsSL https://fam.apps.nel.family/install.sh | sh` (macOS,
-  Linux), or `/download/fam-windows-amd64.exe`. `fam login` is OAuth with
+  Linux, WSL), or `irm https://fam.apps.nel.family/install.ps1 | iex` on
+  Windows, which asks Windows or WSL: Windows puts fam.exe in
+  `%LOCALAPPDATA%\Programs\fam` and on the user's PATH; WSL sets WSL up
+  if needed (`wsl --install -d Ubuntu`, elevated; usually a restart and a
+  rerun) and runs install.sh inside it. Scripts: `internal/install/`. `fam login` is OAuth with
   PKCE back to 127.0.0.1. Git credentials come from `fam git-credential`:
   an hour-long JWT famd signs (audience `https://git.bcnelson.dev/fam/<user>`),
   which that member's Authorized Integration accepts. Nothing long-lived on

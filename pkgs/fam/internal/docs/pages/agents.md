@@ -50,6 +50,10 @@ claude                         # or codex, ...
 Every app folder has an `AGENTS.md`: instructions that tell agents how apps
 work here, so they don't have to guess.
 
+On Windows, run the agent in the same place you installed `fam`: in
+PowerShell if you chose Windows, inside WSL if you chose WSL. An agent in
+one can't use `fam` and git set up in the other.
+
 ## 3. Ask for what you want
 
 Describe the app the way you'd describe it to a person. For example:

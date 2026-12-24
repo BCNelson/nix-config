@@ -16,7 +16,8 @@ You need:
   in below says you aren't allowed, ask Bradley to add you.
 - [git](https://git-scm.com/downloads) installed. You don't need to know it
   well: this page shows every command.
-- A terminal: Terminal on a Mac, PowerShell on Windows, any shell on Linux.
+- A terminal: Terminal on a Mac, PowerShell or Windows Terminal on Windows,
+  any shell on Linux.
 
 Prefer to let an AI agent do the typing? Do steps 1 and 2, then read
 [Working with an AI agent](agents).
@@ -35,10 +36,24 @@ curl -fsSL {{server}}/install.sh | sh
 It installs to `~/.local/bin/fam` and tells you if that folder isn't on your
 `PATH` yet.
 
-On Windows, download
-[fam-windows-amd64.exe]({{server}}/download/fam-windows-amd64.exe)
-(or [fam-windows-arm64.exe]({{server}}/download/fam-windows-arm64.exe) on an
-ARM laptop), rename it to `fam.exe`, and put it in a folder on your `PATH`.
+On Windows, open PowerShell (or Windows Terminal) and run:
+
+```powershell
+irm {{server}}/install.ps1 | iex
+```
+
+It asks where you'll use fam:
+
+1. **Windows**: in PowerShell or Windows Terminal, with your usual Windows
+   apps. The simplest choice, and what to pick if you're not sure.
+2. **WSL**: in Linux running inside Windows. Some coding agents work best
+   there. If WSL isn't set up yet, the installer sets it up: Windows asks
+   for administrator permission, it may need a restart, and Ubuntu asks you
+   to choose a Linux username and password. Then run the same command again
+   and choose WSL once more.
+
+If you choose WSL, do everything after this point (fam, git, your agent)
+inside WSL: type `wsl` in a terminal, or open Ubuntu from the Start menu.
 
 Check it worked:
 

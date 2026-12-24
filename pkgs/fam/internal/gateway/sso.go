@@ -296,7 +296,7 @@ var homePage = template.Must(template.New("home").Parse(`<!doctype html><meta ch
 <h2 style="font-size:1.1em">Quick links</h2>
 <ul>
 <li>The <code>fam</code> tool: <code>curl -fsSL {{.Server}}/install.sh | sh</code> on a Mac or Linux;
-on Windows, <a href="/download/fam-windows-amd64.exe">fam-windows-amd64.exe</a> (or <a href="/download/fam-windows-arm64.exe">arm64</a>)</li>
+<code>irm {{.Server}}/install.ps1 | iex</code> in PowerShell on Windows (<a href="/docs/start#1-install-fam">more</a>)</li>
 <li>AI agents connect to <code>{{.Server}}/mcp</code> (<a href="/docs/agents">how</a>)</li>
 </ul>`))
 
