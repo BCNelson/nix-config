@@ -5,9 +5,10 @@
 // The job downloads it from famd (GET /fam-deploy), so the deploy logic
 // always matches the server and tenants never update their workflow.
 //
-// The repository comes from Forgejo's archive endpoint with the job's own
-// token, so the job needs no git, no Node and no checkout action. --dir
-// sends a local directory instead (tests, and jobs that already checked out).
+// The repository is fetched at exactly this commit (a shallow git fetch with
+// the job's own token: Forgejo's archive downloads are switched off), so the
+// job needs no checkout action and no Node. --dir sends a local directory
+// instead (tests, and jobs that already checked out).
 package main
 
 import (
@@ -22,9 +23,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 type event struct {
@@ -41,6 +42,7 @@ func main() {
 	famd := flag.String("famd", os.Getenv("FAMD_URL"), "famd's URL")
 	dir := flag.String("dir", "", "send this directory instead of the commit's archive")
 	token := flag.String("token", os.Getenv("FAM_ID_TOKEN"), "ID token (default: ask the Actions runtime)")
+	audience := flag.String("audience", os.Getenv("FAM_AUDIENCE"), "audience to ask the ID token for (default: --famd). The family runner reaches famd directly but tokens name its public URL.")
 	flag.Parse()
 	if *famd == "" {
 		die("no famd URL (--famd or FAMD_URL)")
@@ -50,7 +52,11 @@ func main() {
 	jwt := *token
 	if jwt == "" {
 		var err error
-		if jwt, err = idToken(*famd); err != nil {
+		aud := *audience
+		if aud == "" {
+			aud = *famd
+		}
+		if jwt, err = idToken(strings.TrimRight(aud, "/")); err != nil {
 			die("%v", err)
 		}
 	}
@@ -141,24 +147,39 @@ func source(dir string) (io.ReadCloser, error) {
 		return pr, nil
 	}
 	server, repo, sha := os.Getenv("GITHUB_SERVER_URL"), os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_SHA")
-	tok := os.Getenv("FORGEJO_TOKEN")
 	if server == "" || repo == "" || sha == "" {
 		return nil, fmt.Errorf("not in an Actions job (no GITHUB_SERVER_URL/REPOSITORY/SHA); use --dir")
 	}
-	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/v1/repos/%s/archive/%s.tar.gz", server, repo, sha), nil)
-	if tok != "" {
-		req.Header.Set("Authorization", "token "+tok)
-	}
-	c := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := c.Do(req)
+	work, err := os.MkdirTemp("", "fam-deploy-")
 	if err != nil {
-		return nil, fmt.Errorf("downloading the repository: %w", err)
+		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("downloading the repository: %s (private repos need env FORGEJO_TOKEN: ${{ forgejo.token }})", resp.Status)
+	remote := strings.TrimRight(server, "/") + "/" + repo + ".git"
+	git := func(args ...string) error {
+		cmd := exec.Command("git", append([]string{"-C", work}, args...)...)
+		cmd.Stderr = os.Stderr
+		// The token goes in a header, never in the URL or on the command
+		// line where the job log or ps would show it.
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		if tok := os.Getenv("FORGEJO_TOKEN"); tok != "" {
+			cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1",
+				"GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: token "+tok)
+		}
+		return cmd.Run()
 	}
-	return resp.Body, nil
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"fetch", "-q", "--depth=1", remote, sha},
+		{"-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"},
+	} {
+		if err := git(args...); err != nil {
+			os.RemoveAll(work)
+			return nil, fmt.Errorf("fetching %s at %s: git %s: %w (private repos need env FORGEJO_TOKEN: ${{ forgejo.token }})", repo, sha, args[0], err)
+		}
+	}
+	pr, pw := io.Pipe()
+	go func() { pw.CloseWithError(tarDir(work, pw)); os.RemoveAll(work) }()
+	return pr, nil
 }
 
 func tarDir(dir string, w io.Writer) error {

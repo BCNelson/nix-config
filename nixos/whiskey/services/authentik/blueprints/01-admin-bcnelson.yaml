@@ -20,3 +20,5 @@ entries:
         - !Find [authentik_core.group, [name, "authentik Admins"]]
         - !Find [authentik_core.group, [name, service_admins]]
         - !Find [authentik_core.group, [name, household]]
+        # fam.yaml: may sign in to family cluster apps (first tenant: bclab).
+        - !Find [authentik_core.group, [name, fam-users]]

@@ -474,6 +474,36 @@
         ];
       }
       {
+        # The sign-in gateway reads every app's auth policy.
+        apiVersion = "rbac.authorization.k8s.io/v1";
+        kind = "ClusterRole";
+        metadata.name = "fam-famd-apps";
+        rules = [
+          {
+            apiGroups = ["fam.nel.family"];
+            resources = ["familyapps"];
+            verbs = ["get" "list" "watch"];
+          }
+        ];
+      }
+      {
+        apiVersion = "rbac.authorization.k8s.io/v1";
+        kind = "ClusterRoleBinding";
+        metadata.name = "fam-famd-apps";
+        roleRef = {
+          apiGroup = "rbac.authorization.k8s.io";
+          kind = "ClusterRole";
+          name = "fam-famd-apps";
+        };
+        subjects = [
+          {
+            kind = "ServiceAccount";
+            name = "famd";
+            namespace = "fam-system";
+          }
+        ];
+      }
+      {
         # In tenant and builder namespaces only: find the builder, read a
         # failing pod's log for the CI output.
         apiVersion = "rbac.authorization.k8s.io/v1";
@@ -489,6 +519,19 @@
             apiGroups = [""];
             resources = ["pods/log"];
             verbs = ["get"];
+          }
+          {
+            apiGroups = [""];
+            resources = ["events"];
+            verbs = ["list"];
+          }
+          # restart_app: a template annotation, as `kubectl rollout restart`.
+          # (patch can change anything in the Deployment, but the controller
+          # re-applies its own fields, and admission still checks the pods.)
+          {
+            apiGroups = ["apps"];
+            resources = ["deployments"];
+            verbs = ["get" "patch"];
           }
         ];
       }

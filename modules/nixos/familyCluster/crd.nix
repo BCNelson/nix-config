@@ -45,6 +45,31 @@ let
         enum = ["public" "private"];
         description = "public: served on its host. private: no ingress, reachable only inside the namespace.";
       };
+      auth = {
+        type = "object";
+        description = "Sign-in through the platform (Authentik via famd). The app reads the visitor from X-Fam-User/-Email/-Name/-Groups.";
+        properties = {
+          mode = str {
+            enum = ["public" "optional" "required"];
+            description = "public (default): no sign-in. optional: anyone, signed-in visitors identified. required: sign-in for every page but publicPaths.";
+          };
+          groups = {
+            type = "array";
+            maxItems = 32;
+            items = str {maxLength = 128;};
+            description = "With required: only members of one of these Authentik groups get in.";
+          };
+          publicPaths = {
+            type = "array";
+            maxItems = 32;
+            items = str {
+              pattern = "^/";
+              maxLength = 256;
+            };
+            description = "With required: path prefixes that need no sign-in (webhooks, health checks).";
+          };
+        };
+      };
       replicas = {
         type = "integer";
         minimum = 0;

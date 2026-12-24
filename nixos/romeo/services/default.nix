@@ -38,6 +38,7 @@ in {
     ./librechat.nix
     ./cli-proxy-api.nix
     ./age-template-restarts.nix
+    ./family-cluster
     ./bifrost.nix
     ./goose.nix
     ./openclaw.nix

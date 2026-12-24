@@ -325,6 +325,13 @@ func (r *Reconciler) live(ctx context.Context, app *App) (bool, string) {
 	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		return true, ""
 	}
+	// A sign-in-required app: the gateway refused the (anonymous) check,
+	// which it only does for a route Traefik has loaded. The pods' own
+	// readiness probe has already checked the health path.
+	if app.Spec.Auth.Mode == AuthRequired && resp.Header.Get("X-Fam-Gateway") != "" &&
+		(resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		return true, ""
+	}
 	return false, fmt.Sprintf("GET %s answered %d", app.Spec.HealthPath, resp.StatusCode)
 }
 

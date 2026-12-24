@@ -111,8 +111,9 @@ in
     };
   };
 
-  # nixos-fw is rebuilt on every firewall reload, so no stop commands needed.
-  networking.firewall.extraCommands = ''
-    iptables -A nixos-fw -p tcp -s ${sierraAddr} --dport ${toString port} -j nixos-fw-accept
+  # romeo's firewall is nftables (the family cluster needs it; see
+  # modules/nixos/familyCluster).
+  networking.firewall.extraInputRules = ''
+    ip saddr ${sierraAddr} tcp dport ${toString port} accept comment "nvmet: sierra"
   '';
 }

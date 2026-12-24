@@ -1,0 +1,3 @@
+# How this app runs: see AGENTS.md ("deploy/app.yaml") for every setting.
+port: 8080
+auth: public

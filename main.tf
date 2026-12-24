@@ -344,6 +344,17 @@ resource "porkbun_dns_record" "wildcard_h_b_nel_family-CNAME" {
   type    = "CNAME"
   content = "h.b.nel.family"
 }
+# *.apps      CNAME  h.b.nel.family.
+# The family cluster (k3s on romeo, modules/nixos/familyCluster): every
+# tenant app is <app>-<tenant>.apps.nel.family, and famd is fam.apps. romeo's
+# nginx terminates TLS with a wildcard cert and hands them to the cluster.
+resource "porkbun_dns_record" "wildcard_apps_nel_family-CNAME" {
+  domain  = "nel.family"
+  name    = "*.apps"
+  type    = "CNAME"
+  content = "h.b.nel.family"
+}
+
 # *.poseidon.b      CNAME  public.poseidon.b.nel.family.
 resource "porkbun_dns_record" "wildcard_poseidon_b_nel_family-CNAME" {
   domain  = "nel.family"

@@ -13,6 +13,7 @@
 #
 # Run with: nix build .#family-cluster-test -L   (needs KVM)
 {
+  lib,
   testers,
   dockerTools,
   busybox,
@@ -27,6 +28,24 @@
       "sh"
       "-c"
       "mkdir -p /tmp/www && echo \"hello from $HOSTNAME\" > /tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"
+    ];
+  };
+
+  # Echoes the identity headers the sign-in gateway sets.
+  whoamiImage = dockerTools.buildLayeredImage {
+    name = "fam.local/whoami";
+    tag = "test";
+    contents = [busybox];
+    config.Cmd = [
+      "sh"
+      "-c"
+      (lib.concatStringsSep " && " [
+        "mkdir -p /tmp/www/cgi-bin"
+        "echo ok > /tmp/www/index.html"
+        "printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho \"user=$HTTP_X_FAM_USER groups=$HTTP_X_FAM_GROUPS email=$HTTP_X_FAM_EMAIL\"\\n' > /tmp/www/cgi-bin/who"
+        "chmod +x /tmp/www/cgi-bin/who"
+        "exec httpd -f -p 8080 -h /tmp/www"
+      ])
     ];
   };
 
@@ -124,7 +143,13 @@ in
           domain = "apps.test";
           nodeIP = nodes.machine.networking.primaryIPAddress;
           package = fam;
-          famd.ciIssuer = "http://127.0.0.1:9900";
+          famd = {
+            ciIssuer = "http://127.0.0.1:9900";
+            ciAudience = "http://fam.apps.test";
+            # The test issuer is the stand-in for Authentik too.
+            oidcIssuer = "http://127.0.0.1:9900";
+            secureCookies = false;
+          };
           builder = {
             memory = "1Gi";
             cacheSize = "2Gi";
@@ -135,19 +160,26 @@ in
             '';
           };
           registrySize = "2Gi";
+          # No Forgejo here: the daemon can't register, but the box it runs
+          # jobs in (user, image, egress filter) is what the test checks.
+          runner = {
+            enable = true;
+            secretFile = "/etc/fam-runner-test-secret";
+            uuidFile = builtins.toFile "uuid" "00000000-0000-0000-0000-000000000000";
+          };
           dnsUpstreams = ["198.51.100.10"];
           reserved = {
             memory = "1Gi";
             cpu = "500m";
           };
           nginx.enable = true;
-          images = [webImage];
+          images = [webImage whoamiImage];
           tenants = {
             alice = {
               quota.pods = 2;
               extraHosts = ["alice.example" "*.alice.example"];
             };
-            bob = {};
+            bob.members = ["alex"];
           };
         };
 
@@ -169,12 +201,15 @@ in
         systemd.services.testissuer = {
           wantedBy = ["multi-user.target"];
           serviceConfig.StateDirectory = "testissuer";
-          script = "exec ${testIssuer}/bin/fam-testissuer serve --addr 127.0.0.1:9900 --issuer http://127.0.0.1:9900 --key /var/lib/testissuer/key.pem";
+          script = "exec ${testIssuer}/bin/fam-testissuer serve --addr 127.0.0.1:9900 --issuer http://127.0.0.1:9900 --key /var/lib/testissuer/key.pem --idp-user-file /var/lib/testissuer/user.json";
         };
-        networking.hosts."127.0.0.1" = ["fam.apps.test"];
+        networking.hosts."127.0.0.1" = ["fam.apps.test" "secret-bob.apps.test" "half-bob.apps.test"];
+
+        environment.etc."fam-runner-test-secret".text = "0000000000000000000000000000000000000000";
+        virtualisation.podman.enable = true;
 
         environment.variables.KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
-        environment.systemPackages = [pkgs.curl pkgs.jq pkgs.conntrack-tools testIssuer];
+        environment.systemPackages = [pkgs.curl pkgs.jq pkgs.conntrack-tools pkgs.git testIssuer];
       };
     };
 
@@ -406,7 +441,12 @@ in
       def wait_fa(ns, name, reason, timeout=120):
           seen = {}
           def check(_):
-              o = fa(ns, name)
+              # A failed kubectl (apiserver busy) is "not yet", not a failure.
+              rc, out = machine.execute(f"kubectl -n {ns} get familyapp {name} -o json")
+              if rc != 0:
+                  seen["last"] = out
+                  return False
+              o = json.loads(out)
               c = ready(o)
               seen["last"] = c
               return c.get("observedGeneration") == o["metadata"]["generation"] and c.get("reason") == reason
@@ -484,6 +524,119 @@ in
           machine.wait_until_fails("kubectl -n t-bob get deploy notes", timeout=60)
           machine.succeed("kubectl -n t-bob get pvc notes-data")
 
+      # --- sign-in through Authentik (famd's gateway) ------------------------
+
+      def signin_as(user, *groups):
+          machine.succeed(f"echo {shlex.quote(json.dumps({'preferred_username': user, 'email': user + '@example.test', 'name': user.title(), 'groups': list(groups)}))} > /var/lib/testissuer/user.json")
+
+      def browse(url, jar, extra=""):
+          # A browser: follows every redirect and keeps cookies per host.
+          return machine.succeed(f"curl -s -L --max-redirs 10 -c {jar} -b {jar} -H 'Accept: text/html' {extra} -w '\\n%{{http_code}}' '{url}'")
+
+      with subtest("apps can require sign-in, and see who signed in"):
+          deploy(famapp("t-bob", "secret", image="fam.local/whoami:test",
+                        auth={"mode": "required", "groups": ["fam-adults"], "publicPaths": ["/hooks"]}))
+          deploy(famapp("t-bob", "half", image="fam.local/whoami:test", auth={"mode": "optional"}))
+          wait_fa("t-bob", "secret", "Live")
+          wait_fa("t-bob", "half", "Live")
+
+          # Signed out: sent to sign in; scripts get a 401, not a page.
+          loc = machine.succeed("curl -s -o /dev/null -w '%{redirect_url}' -H 'Accept: text/html' http://secret-bob.apps.test/cgi-bin/who")
+          assert loc.startswith("http://fam.apps.test/auth/login?rd="), loc
+          code = machine.succeed("curl -s -o /dev/null -w '%{http_code}' http://secret-bob.apps.test/cgi-bin/who")
+          assert code == "401", code
+          # publicPaths need no sign-in (httpd's own 404: it got through).
+          code = machine.succeed("curl -s -o /dev/null -w '%{http_code}' http://secret-bob.apps.test/hooks/x")
+          assert code == "404", code
+          # optional: open to anyone, and a visitor can't claim to be someone.
+          out = machine.succeed("curl -s -H 'X-Fam-User: root' -H 'X-Fam-Groups: fam-adults' http://half-bob.apps.test/cgi-bin/who")
+          assert "user= groups= " in out, out
+
+          signin_as("alex", "fam-users", "fam-adults")
+          out = browse("http://secret-bob.apps.test/cgi-bin/who?x=1", "/tmp/alex")
+          if not (out.endswith("200") and "user=alex groups=fam-users,fam-adults email=alex@example.test" in out):
+              # The whole redirect chain, to see which hop went wrong.
+              trace = machine.succeed("curl -sv -L --max-redirs 10 -c /tmp/alex-t -b /tmp/alex-t -H 'Accept: text/html' -o /dev/null 'http://secret-bob.apps.test/cgi-bin/who?x=1' 2>&1 | grep -E '^(> GET|> Host|< HTTP|< [Ll]ocation|< [Ss]et-[Cc]ookie)' || true")
+              raise Exception(out + "\n" + trace)
+          # The session is for that app only: half still sees no one...
+          out = machine.succeed("curl -s -b /tmp/alex http://half-bob.apps.test/cgi-bin/who")
+          assert "user= " in out, out
+          # ...until alex signs in there, which needs no second Authentik login.
+          signin_as("nobody")
+          out = browse("http://half-bob.apps.test/.fam/login?rd=/cgi-bin/who", "/tmp/alex")
+          assert "user=alex " in out, out
+
+          # Not in fam-users: can't sign in to family apps at all.
+          signin_as("eve", "other")
+          out = browse("http://secret-bob.apps.test/cgi-bin/who", "/tmp/eve")
+          assert out.endswith("403") and "Not a family app user" in out, out
+          # In fam-users, but not in the app's groups.
+          signin_as("kid", "fam-users", "fam-kids")
+          out = browse("http://secret-bob.apps.test/cgi-bin/who", "/tmp/kid")
+          assert out.endswith("403") and "only open to members of fam-adults" in out, out
+          # Signing out of the app ends its session.
+          browse("http://secret-bob.apps.test/.fam/logout", "/tmp/alex")
+          code = machine.succeed("curl -s -o /dev/null -w '%{http_code}' -b /tmp/alex http://secret-bob.apps.test/cgi-bin/who")
+          assert code == "401", code
+
+      with subtest("family members' agents use the MCP server, signed in through famd"):
+          import base64, hashlib, re, urllib.parse
+          fam = "http://fam.apps.test"
+          # No token: a 401 that says where to sign in (MCP's discovery).
+          hdrs = machine.succeed(f"curl -s -D - -o /dev/null -X POST {fam}/mcp")
+          assert " 401" in hdrs and "resource_metadata=" in hdrs, hdrs
+          meta = json.loads(machine.succeed(f"curl -sf {fam}/.well-known/oauth-protected-resource"))
+          assert meta["authorization_servers"] == [fam], meta
+          asm = json.loads(machine.succeed(f"curl -sf {fam}/.well-known/oauth-authorization-server"))
+
+          # The client registers, alex signs in and allows it.
+          reg = json.loads(machine.succeed(f"curl -sf -X POST {asm['registration_endpoint']} -d "
+              + shlex.quote(json.dumps({"client_name": "Test agent", "redirect_uris": ["http://127.0.0.1:7777/callback"]}))))
+          verifier = "v" * 50
+          challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+          q = urllib.parse.urlencode({"client_id": reg["client_id"], "redirect_uri": "http://127.0.0.1:7777/callback",
+              "response_type": "code", "code_challenge": challenge, "code_challenge_method": "S256", "state": "s1"})
+          signin_as("alex", "fam-users", "fam-adults")
+          page = browse(f"{asm['authorization_endpoint']}?{q}", "/tmp/agent")
+          assert "Let Test agent act as you?" in page, page
+          m = re.search(r'name=req value="([^"]+)"', page)
+          assert m, page
+          req = m.group(1)
+          loc = machine.succeed(f"curl -s -o /dev/null -w '%{{redirect_url}}' -b /tmp/agent --data-urlencode req={shlex.quote(req)} -d decision=allow {fam}/oauth/authorize")
+          code = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)["code"][0]
+          tok = json.loads(machine.succeed(f"curl -sf {asm['token_endpoint']} -d grant_type=authorization_code"
+              f" --data-urlencode code={shlex.quote(code)} --data-urlencode client_id={shlex.quote(reg['client_id'])}"
+              f" -d redirect_uri=http://127.0.0.1:7777/callback -d code_verifier={verifier}"))
+
+          def mcp(method, params, token=tok["access_token"]):
+              body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+              out = machine.succeed(f"curl -sf {fam}/mcp -H 'Authorization: Bearer {token}'"
+                  " -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream'"
+                  f" -H 'MCP-Protocol-Version: 2025-06-18' -d {shlex.quote(body)}")
+              data = [l[5:] for l in out.splitlines() if l.startswith("data:")]
+              return json.loads(data[0] if data else out)
+
+          tools = [t["name"] for t in mcp("tools/list", {})["result"]["tools"]]
+          for t in ("platform_guide", "list_apps", "app_status", "app_logs", "restart_app"):
+              assert t in tools, tools
+          r = mcp("tools/call", {"name": "list_apps", "arguments": {}})["result"]
+          names = {a["name"]: a for a in r["structuredContent"]["apps"]}
+          assert names["secret"]["ready"] and names["secret"]["auth"] == "required", r
+          r = mcp("tools/call", {"name": "app_status", "arguments": {"app": "secret"}})["result"]
+          assert r["structuredContent"]["pods"][0]["ready"], r
+          r = mcp("tools/call", {"name": "app_logs", "arguments": {"app": "secret", "tail": 5}})["result"]
+          assert r["structuredContent"]["pods"], r
+          # Another tenant's apps are not alex's to see.
+          r = mcp("tools/call", {"name": "list_apps", "arguments": {"tenant": "alice"}})["result"]
+          assert r.get("isError") and "aren't a member" in json.dumps(r), r
+          r = mcp("tools/call", {"name": "restart_app", "arguments": {"app": "half"}})["result"]
+          assert not r.get("isError"), r
+          wait_fa("t-bob", "half", "Live")
+          # The CLI's Forgejo credential is for alex, and for Forgejo only.
+          fj = json.loads(machine.succeed(f"curl -sf -X POST {fam}/v1/forgejo-token -H 'Authorization: Bearer {tok['access_token']}'"))
+          assert fj["username"] == "alex", fj
+          machine.fail(f"curl -sf {fam}/v1/me -H 'Authorization: Bearer {fj['token']}'")
+
       # --- famd: CI deploys ---------------------------------------------------
 
       def ci_token(**claims):
@@ -492,7 +645,7 @@ in
           base.update(claims)
           return machine.succeed(
               "fam-testissuer mint --key /var/lib/testissuer/key.pem --issuer http://127.0.0.1:9900"
-              f" --audience https://fam.apps.test --claims {shlex.quote(json.dumps(base))}").strip()
+              f" --audience http://fam.apps.test --claims {shlex.quote(json.dumps(base))}").strip()
 
       def fam_deploy(directory, ok=True, **claims):
           # Exactly what a CI job does: the binary comes from famd, and
@@ -554,6 +707,44 @@ in
           out, _ = fam_deploy("/tmp/site", ok=False, run_number="2")
           assert "superseded" in out, out
           assert "site v2" in via_nginx("site-bob.apps.test")
+
+      with subtest("the family runner's jobs reach famd and the internet, nothing else"):
+          as_runner = "runuser -u fam-runner -- "
+          machine.wait_for_unit("user@1011.service")
+          # The daemon's own traffic, and anything else the user runs.
+          machine.succeed(as_runner + "curl -sf -m 5 http://198.51.100.10/")
+          machine.succeed(as_runner + "curl -sf -m 5 http://127.0.0.1:8490/healthz")
+          for target in ("http://${lanIP}/", "http://${machineIP}:9000/", "http://127.0.0.1:9900/jwks", "http://127.0.0.1:80/"):
+              machine.fail(as_runner + f"curl -sf -m 5 {target}")
+
+          # A real job container, as fam-runner's rootless Podman runs one.
+          podman = as_runner + "env XDG_RUNTIME_DIR=/run/user/1011 podman "
+          image = machine.succeed("systemctl show -p ExecStartPre forgejo-runner-family | grep -o '/nix/store/[^ ]*fam-ci-image'").strip()
+          machine.succeed(f"systemctl start user@1011.service && {as_runner} {image}")
+          ref = machine.succeed(podman + "images --format '{{.Repository}}:{{.Tag}}' | grep fam.local/ci").strip()
+
+          # The commit comes over git by SHA, as from Forgejo.
+          machine.succeed(
+              "rm -rf /srv/git && mkdir -p /srv/git/bob && cp -r /tmp/site /tmp/ci-src && cd /tmp/ci-src"
+              " && echo 'site from ci' > index.html && rm -rf .git && git init -q -b main && git add -A"
+              " && git -c user.email=t@t -c user.name=t commit -qm ci"
+              " && git clone -q --bare . /srv/git/bob/site.git"
+              " && git -C /srv/git/bob/site.git config uploadpack.allowAnySHA1InWant true"
+              # The job's root is fam-runner on the host: owning the repo
+              # keeps git's safe.directory check quiet.
+              " && chown -R fam-runner /srv/git")
+          sha = machine.succeed("git -C /tmp/ci-src rev-parse HEAD").strip()
+          tok = ci_token(run_number="10", sha=sha)
+          out = machine.succeed(podman + f"run --rm -v /srv/git:/srv/git:ro"
+              f" -e FAMD_URL=http://host.containers.internal:8490 -e FAM_AUDIENCE=http://fam.apps.test"
+              f" -e GITHUB_SERVER_URL=file:///srv/git -e GITHUB_REPOSITORY=bob/site -e GITHUB_SHA={sha}"
+              f" {ref} fam-deploy --token {tok} 2>&1")
+          print(out)
+          assert "deploy succeeded" in out, out
+          assert "site from ci" in via_nginx("site-bob.apps.test")
+          # Inside the job, too: no LAN, no romeo services.
+          for target in ("http://${lanIP}/", "http://host.containers.internal:9000/", "http://host.containers.internal:80/"):
+              machine.fail(podman + f"run --rm {ref} wget -q -T 5 -O- {target}")
 
       with subtest("tokens that may not deploy are refused"):
           for claims, needle in (({"ref": "refs/heads/dev"}, "only pushes to main"),

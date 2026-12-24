@@ -150,9 +150,9 @@ in
 
   # Masquerade the container's outbound traffic. romeo has no NAT today, and
   # the container needs it for conda/nixpkgs downloads regardless of how he
-  # reaches the box. docker already sets net.ipv4.ip_forward=1, and this repo
-  # leaves networking.nftables off, so these iptables rules coexist with
-  # docker's own.
+  # reaches the box. docker already sets net.ipv4.ip_forward=1. With romeo's
+  # nftables firewall this is the nixos-nat nftables table, alongside the
+  # rules docker writes through iptables-nft.
   networking.nat = {
     enable = true;
     internalInterfaces = [ "ve-bwnelson" ];
@@ -193,12 +193,17 @@ in
   # This lives on romeo because ve-bwnelson is a host interface. Traffic to
   # romeo's own 192.168.3.7 goes through INPUT rather than FORWARD, so unbound
   # and romeo's opened ports stay reachable.
-  networking.firewall.extraCommands = ''
-    iptables -I FORWARD -i ve-bwnelson -d 192.168.3.0/24 -j DROP
-  '';
-  networking.firewall.extraStopCommands = ''
-    iptables -D FORWARD -i ve-bwnelson -d 192.168.3.0/24 -j DROP || true
-  '';
+  # Its own nftables table (romeo's firewall is nftables), hooked into
+  # forward ahead of NAT's and the containers' accept rules.
+  networking.nftables.tables.bwnelson-no-lan = {
+    family = "inet";
+    content = ''
+      chain forward {
+        type filter hook forward priority filter - 10; policy accept;
+        iifname "ve-bwnelson" ip daddr 192.168.3.0/24 drop
+      }
+    '';
+  };
 
   systemd.services."container@bwnelson".serviceConfig = {
     MemoryHigh = "20G";

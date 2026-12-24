@@ -126,8 +126,11 @@
         type = lib.types.listOf lib.types.str;
         default = [];
         description = ''
-          Authentik usernames in this tenant. Informational for now: access
-          is granted to the group "tenant-<name>", which OIDC login will carry.
+          Authentik usernames in this tenant (their Forgejo usernames are the
+          same). famd's MCP server and the fam CLI let them see and restart
+          the tenant's apps; deploying is the tenant's Forgejo organization's
+          business, so whiskey's forgejo provision should list them as its
+          members too.
         '';
       };
       quota = {
@@ -165,6 +168,8 @@
     };
   });
 in {
+  imports = [./runner.nix];
+
   options.services.bcnelson.familyCluster = {
     enable = lib.mkEnableOption "the family k3s cluster";
 
@@ -235,6 +240,22 @@ in {
       };
     };
 
+    volumePath = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/mnt/vault/data/level4/fam-volumes";
+      description = ''
+        Where volumes (apps' volumes, the registry, build caches) live on the
+        host; null is k3s's /var/lib/rancher/k3s/storage. If it is a mount,
+        order k3s.service after it.
+      '';
+    };
+    cliPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.callPackage ../../../pkgs/fam/cli-dist.nix {fam = cfg.package;};
+      defaultText = lib.literalExpression "pkgs/fam/cli-dist.nix";
+      description = "fam CLI builds for family members' computers, served at https://fam.<domain>/download/.";
+    };
     tenants = lib.mkOption {
       type = lib.types.attrsOf tenantType;
       default = {};
@@ -315,7 +336,36 @@ in {
       port = lib.mkOption {
         type = lib.types.port;
         default = 8490;
-        description = "famd's port on 127.0.0.1 (nginx proxies fam.<domain> to it).";
+        description = "famd's port (nginx proxies fam.<domain> to it; the family runner's jobs use it directly). Not opened in the firewall.";
+      };
+      authzPort = lib.mkOption {
+        type = lib.types.port;
+        default = 8492;
+        description = "famd's sign-in gateway on nodeIP, which Traefik asks about every request.";
+      };
+      oidcIssuer = lib.mkOption {
+        type = lib.types.str;
+        default = "https://auth.nel.family/application/o/fam/";
+        description = "Authentik issuer of the fam application (a public OIDC client with PKCE).";
+      };
+      forgejoURL = lib.mkOption {
+        type = lib.types.str;
+        default = "https://git.bcnelson.dev";
+        description = ''
+          Forgejo, where tenants' repositories live. famd mints short-lived
+          JWTs for it (audience = this URL), which each member's Authorized
+          Integration accepts: the fam CLI's git credentials.
+        '';
+      };
+      loginGroup = lib.mkOption {
+        type = lib.types.str;
+        default = "fam-users";
+        description = "Authentik group a person must be in to sign in to family apps at all.";
+      };
+      secureCookies = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Mark sign-in cookies Secure. Only plain-HTTP tests turn this off.";
       };
     };
   };
@@ -331,8 +381,12 @@ in {
         # and loopback until the next firewall restart. iptables-nft has no
         # lock both sides honour. The nftables firewall keeps its rules in a
         # table kube-router never writes.
-        assertion = !config.networking.firewall.enable || config.networking.nftables.enable;
-        message = "familyCluster needs networking.nftables.enable = true: k3s's kube-router clobbers the iptables-based NixOS firewall when the two update at once.";
+        #
+        # Needed even with the firewall off: the pod-to-host block and the
+        # runner's egress filter are nftables tables, which NixOS only loads
+        # with nftables on.
+        assertion = config.networking.nftables.enable;
+        message = "familyCluster needs networking.nftables.enable = true: its own filters are nftables tables, and k3s's kube-router clobbers the iptables-based NixOS firewall when the two update at once.";
       }
       {
         assertion = lib.all (n: builtins.match "[a-z][a-z0-9]*" n != null) (lib.attrNames cfg.tenants);
@@ -353,7 +407,8 @@ in {
         "--secrets-encryption"
         # Our own Pod Security labels are per namespace; nothing cluster-wide.
         "--kube-apiserver-arg=anonymous-auth=false"
-      ];
+      ]
+      ++ lib.optional (cfg.volumePath != null) "--default-local-storage-path=${cfg.volumePath}";
       extraKubeletConfig = {
         systemReserved = {inherit (cfg.reserved) memory cpu;};
         enforceNodeAllocatable = ["pods"];
@@ -417,9 +472,12 @@ in {
         hardening
         // {
           ExecStartPre = "+${saCredentials "famd"}";
-          ExecStart = lib.concatStringsSep " " [
+          ExecStart = lib.concatStringsSep " " ([
             "${cfg.package}/bin/famd"
-            "--listen=127.0.0.1:${toString cfg.famd.port}"
+            # All addresses, for the family runner's jobs (they reach romeo
+            # through pasta, never via loopback). Not opened in the firewall
+            # and closed to pods: from outside it is only nginx's fam.<domain>.
+            "--listen=0.0.0.0:${toString cfg.famd.port}"
             "--token-file=%t/famd/token"
             "--ca-file=%t/famd/ca.crt"
             "--ci-issuer=${cfg.famd.ciIssuer}"
@@ -428,11 +486,21 @@ in {
             "--registry=${cfg.registryClusterIP}:5000"
             "--work-dir=/var/lib/famd/work"
             "--fam-deploy=${cfg.package}/bin/fam-deploy"
-          ];
+            "--cli-dir=${cfg.cliPackage}"
+            "--domain=${cfg.domain}"
+            "--oidc-issuer=${cfg.famd.oidcIssuer}"
+            "--login-group=${cfg.famd.loginGroup}"
+            "--authz-listen=${cfg.nodeIP}:${toString cfg.famd.authzPort}"
+            "--key-file=/var/lib/famd/signing-key.pem"
+            "--forgejo-url=${cfg.famd.forgejoURL}"
+            "--forgejo-audience=${cfg.famd.forgejoURL}"
+            "'--tenant-members=${lib.concatStringsSep ";" (lib.mapAttrsToList (n: t: "${n}=${lib.concatStringsSep "," t.members}") cfg.tenants)}'"
+          ]
+          ++ lib.optional (!cfg.famd.secureCookies) "--insecure-cookies");
           RuntimeDirectory = "famd";
           StateDirectory = "famd";
-          # Uploaded repositories are unpacked here; nothing in it outlives
-          # a deploy.
+          # Holds famd's signing key (signing-key.pem) and work/, where
+          # uploaded repositories are unpacked for one deploy each.
           StateDirectoryMode = "0700";
         };
     };
@@ -458,14 +526,16 @@ in {
       content = ''
         chain prerouting {
           type filter hook prerouting priority mangle; policy accept;
-          iifname "cni0" fib daddr type local ct state new tcp dport { 6443, 10250 } accept
+          iifname "cni0" fib daddr type local ct state new tcp dport { 6443, 10250, ${toString cfg.famd.authzPort} } accept
           iifname "cni0" fib daddr type local ct state new drop
         }
       '';
     };
     # ...and nixos-fw (its own nftables table, so it sees pod traffic even
     # though kube-router's iptables rules accept it) must let those two in.
-    networking.firewall.interfaces.cni0.allowedTCPPorts = [6443 10250];
+    # The gateway port is for Traefik; other pods reaching it learn nothing
+    # (it only ever describes a session cookie the caller already holds).
+    networking.firewall.interfaces.cni0.allowedTCPPorts = [6443 10250 cfg.famd.authzPort];
 
     services.nginx = lib.mkIf cfg.nginx.enable {
       enable = true;

@@ -14,6 +14,8 @@
   tenantLabel = "fam.nel.family/tenant";
   hostsAnnotation = "fam.nel.family/hosts";
   ingressClass = "fam";
+  # Kept in step with gateway.IdentityHeaders (pkgs/fam/internal/gateway).
+  identityHeaders = ["X-Fam-User" "X-Fam-Email" "X-Fam-Name" "X-Fam-Groups"];
 
   # Policies apply to every namespace carrying the tenant label; system
   # namespaces never carry it.
@@ -236,6 +238,12 @@
                   # Default 2s: how long a new app's route, or a rollout's
                   # endpoint change, waits before Traefik applies it.
                   "--providers.providersThrottleDuration=500ms"
+                  # Every request first loses any X-Fam-* header a client
+                  # sent, then asks famd's sign-in gateway, which answers
+                  # with the visitor's identity (or a redirect to sign in).
+                  # See pkgs/fam/internal/gateway.
+                  "--providers.file.filename=/etc/traefik/dynamic.yaml"
+                  "--entryPoints.web.http.middlewares=fam-strip@file,fam-auth@file"
                   "--ping=true"
                   "--accesslog=true"
                   "--log.level=INFO"
@@ -267,8 +275,40 @@
                   };
                   limits.memory = "512Mi";
                 };
+                volumeMounts = [
+                  {
+                    name = "dynamic";
+                    mountPath = "/etc/traefik";
+                  }
+                ];
               }
             ];
+            volumes = [
+              {
+                name = "dynamic";
+                configMap.name = "traefik-dynamic";
+              }
+            ];
+          };
+        };
+      };
+    }
+    {
+      apiVersion = "v1";
+      kind = "ConfigMap";
+      metadata = {
+        name = "traefik-dynamic";
+        namespace = "fam-system";
+      };
+      data."dynamic.yaml" = builtins.toJSON {
+        http.middlewares = {
+          fam-strip.headers.customRequestHeaders = lib.genAttrs identityHeaders (_: "");
+          fam-auth.forwardAuth = {
+            address = "http://${cfg.nodeIP}:${toString cfg.famd.authzPort}/v1/authz";
+            # nginx's X-Forwarded-Proto/-Host (trusted from 10.42.0.1 above)
+            # reach famd, so it builds https:// return addresses.
+            trustForwardHeader = true;
+            authResponseHeaders = identityHeaders;
           };
         };
       };
@@ -314,6 +354,11 @@
               {
                 protocol = "TCP";
                 port = 6443;
+              }
+              {
+                # famd's sign-in gateway (forwardAuth)
+                protocol = "TCP";
+                port = cfg.famd.authzPort;
               }
             ];
           }

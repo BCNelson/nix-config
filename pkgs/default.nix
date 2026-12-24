@@ -38,6 +38,7 @@ pkgs: rec {
   };
   forgejo-provision-test = pkgs.callPackage ./forgejo-provision/nixos-test.nix { };
   fam = pkgs.callPackage ./fam { };
+  fam-cli-dist = pkgs.callPackage ./fam/cli-dist.nix { inherit fam; };
   family-cluster-test = pkgs.callPackage ../modules/nixos/familyCluster/nixos-test.nix {
     inherit fam;
   };

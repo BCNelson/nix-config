@@ -45,7 +45,11 @@ in
         enabledCollectors = [ "systemd" ];
         port = 9100;
         openFirewall = true;
+        # Tailnet only. One form per firewall backend: firewallFilter for
+        # iptables, firewallRules for nftables (otherwise the default opens
+        # 9100 on every interface).
         firewallFilter = "-i tailscale0 -p tcp --dport 9100";
+        firewallRules = ''iifname "tailscale0" tcp dport 9100 accept comment "node-exporter"'';
       };
     };
   };

@@ -1,0 +1,14 @@
+# Deploys every push to main. Leave this as it is: the family runner
+# provides fam-deploy, which builds the Dockerfile and deploys deploy/*.yaml.
+name: deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: family
+    enable-openid-connect: true
+    steps:
+      - run: fam-deploy
+        env:
+          FORGEJO_TOKEN: ${{ forgejo.token }}

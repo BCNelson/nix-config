@@ -1,6 +1,11 @@
 { config, lib, pkgs, ... }:
 let
   foremanForge = import ../../romeo/services/foreman/forge.nix;
+  # The family cluster on romeo (docs/family-cluster.md): famd signs these
+  # members' Forgejo JWTs as this issuer.
+  famTenants = import ../../romeo/services/family-cluster/tenants.nix;
+  famIssuer = "https://fam.apps.nel.family";
+  famMembers = lib.unique (lib.concatMap (t: t.members) (lib.attrValues famTenants));
   dataDirs = {
     level3 = "/data/level3"; # High
   };
@@ -124,7 +129,9 @@ in
         # name the host instead: an allow-list replaces the default
         # "any external host", which also stops a new integration from
         # pointing Forgejo anywhere else.
-        ALLOWED_DOMAINS = "foreman.h.b.nel.family";
+        # fam.apps.nel.family is famd (the family cluster), reached over the
+        # internet like any app there.
+        ALLOWED_DOMAINS = "foreman.h.b.nel.family,fam.apps.nel.family";
         REQUEST_TIMEOUT = "10s";
         CACHE_TTL = "10m";
       };
@@ -151,6 +158,21 @@ in
     provision = {
       enable = true;
       runners.romeo.secretFile = config.age.secrets.forgejo-runner-romeo.path;
+      # The family cluster's runner (modules/nixos/familyCluster/runner.nix):
+      # label `family`, a locked-down box whose jobs can only fetch the
+      # commit and hand it to famd. Global, since Forgejo can't scope one
+      # runner to several organizations; famd only deploys tenants' repos.
+      runners.family.secretFile = config.age.secrets.forgejo-runner-family.path;
+
+      # One organization per family cluster tenant; its members own it. They
+      # make repositories there with `fam new` (or the web UI).
+      orgs = lib.mapAttrs (_: t: {
+        owners = t.members;
+        settings = {
+          inherit (t) description;
+          visibility = "private";
+        };
+      }) famTenants;
 
       # foreman (romeo) acts as this bot through an Authorized Integration: it
       # signs a short-lived JWT per step, and no token is stored anywhere.
@@ -228,7 +250,27 @@ in
           };
         };
       };
-      integrations.foreman = {
+      # famd mints an hour-long JWT for a signed-in family member (the fam
+      # CLI's git credentials, and its repository creation), audience
+      # <forgejo>/fam/<user>: each member's integration accepts only their
+      # own (pkgs/fam/internal/portal/api.go).
+      integrations = lib.mkMerge [
+        (lib.genAttrs' famMembers (user:
+        lib.nameValuePair "fam-${user}" {
+          owner = user;
+          issuer = famIssuer;
+          audience = "https://git.bcnelson.dev/fam/${user}";
+          scopes = ["write:repository" "write:organization" "read:user"];
+          claimRules.rules = [
+            {
+              claim = "sub";
+              compare = "in";
+              values = [user];
+            }
+          ];
+          description = "fam CLI (famd on romeo) for ${user}";
+        }))
+        {foreman = {
         owner = foremanForge.user;
         inherit (foremanForge) issuer audience repos;
         scopes = ["write:repository" "write:issue"];
@@ -240,7 +282,8 @@ in
           }
         ];
         description = "foreman workflows (nixos/romeo/services/foreman/forge.nix)";
-      };
+      };}
+      ];
     };
   };
 
@@ -251,8 +294,8 @@ in
     generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
   };
 
-  # The family cluster runner's secret (nixos/romeo/services/forgejo-runner.nix);
-  # registered here once the family cluster is enabled.
+  # The family cluster runner's secret (nixos/romeo/services/forgejo-runner.nix),
+  # registered above.
   age.secrets.forgejo-runner-family = {
     rekeyFile = ../../../secrets/store/shared/forgejo_runner_family.age;
     generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;

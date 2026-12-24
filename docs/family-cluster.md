@@ -5,13 +5,17 @@ sandboxed from romeo and from each other. They talk to it through a hosted
 MCP server and a small `fam` CLI; deploys are GitOps through Forgejo Actions
 and land in under 30 seconds.
 
-Status: **phase 1 (platform floor) and phase 2a (FamilyApp controller) are
-written and VM-tested; nothing is enabled on romeo yet.** Module:
-[`modules/nixos/familyCluster`](../modules/nixos/familyCluster), controller:
-[`pkgs/fam`](../pkgs/fam), test: `nix build .#family-cluster-test -L`.
+Status: **built and VM-tested end to end; enabled on romeo for one tenant
+(`bclab`, bcnelson).** Module:
+[`modules/nixos/familyCluster`](../modules/nixos/familyCluster), Go code:
+[`pkgs/fam`](../pkgs/fam) (`fam`, `famd`, `fam-controller`, `fam-deploy`),
+romeo's settings and the tenant list:
+[`nixos/romeo/services/family-cluster`](../nixos/romeo/services/family-cluster),
+test: `nix build .#family-cluster-test -L`.
 
-Measured in the VM test: first deploy of an app 4.2 s from apply to live,
-an update 2.2 s, and 150/150 requests answered 200 while it rolled out.
+Measured in the VM test: a cold build and deploy 17.8 s from upload to
+live, a config-only change 11.8 s, a warm rebuild 14.9 s; 150/150 requests
+answered 200 while an update rolled out.
 
 ## Why this shape
 
@@ -28,50 +32,87 @@ an update 2.2 s, and 150/150 requests answered 200 while it rolled out.
 ## Flow
 
 ```
-git push main (their repo on git.bcnelson.dev)
-  -> Forgejo Actions job (tiny image) runs fam-deploy: OIDC token + sha -> famd
-  -> famd: git fetch (persistent clone), BuildKit (per-tenant, warm cache)
-           -> local registry on romeo -> apply FamilyApp (image@digest)
-  -> controller renders Deployment/Service/Ingress/..., rolls out
-  -> job goes green when the app answers on its URL; commit status "fam/live"
+git push main (a repo in the tenant's org on git.bcnelson.dev)
+  -> Forgejo Actions job on the `family` runner (romeo, fixed image) runs
+     fam-deploy: the commit (git, by SHA) + an Actions OIDC token -> famd
+  -> famd: checks the token (org = tenant, main), builds in the tenant's own
+     BuildKit (gVisor, warm cache), pushes to the cluster registry, applies
+     the FamilyApp as tenant-<t>-deploy, streams progress back to the job
+  -> controller renders Deployment/Service/Ingress/claims, rolls out
+  -> the job goes green once the app is Live
 ```
 
-- Git is the only way to change desired state. Rollback = revert commit
-  (digest reused, no rebuild). Config-only changes skip the build.
-- Deploy budget (warm, code-only change): ~12-25 s. Cold builds and dependency
-  changes take as long as npm/pip/cargo take.
+- Git is the only way to change what runs. Unchanged build inputs reuse the
+  image (`ctx-<hash>` tag); config-only changes skip the build.
+- A run older than the one already applied is refused (run-number guard).
 
-## Interfaces
+## Parts
 
-- **Hosted MCP (`famd`, public at mcp.apps.nel.family).** OAuth 2.1; famd is
-  its own authorization server and delegates login to Authentik. The tenant
-  comes from the token, never from tool arguments. Kubernetes calls use
-  impersonation as `tenant-<name>`, so namespace RBAC stays the boundary.
-  Writes are commits; ops (logs, exec, restart, db_query) are direct.
-  Secrets are never accepted as tool input: `secret_request` returns a
-  one-time link.
-- **`fam` CLI (Go, cross-platform), local things only:** `login`, `clone`
-  (clone + git credential helper + agent config), `setup` (register the MCP
-  server with Claude Code / Codex / Desktop), `secret set`, `update`,
-  `doctor`. Git credentials are short-lived Forgejo OAuth tokens fetched from
-  famd on demand. Server enforces a minimum CLI version.
+| Part | Where | What |
+|---|---|---|
+| k3s + guardrails | romeo | gVisor for every tenant pod, admission policies, netpols, quotas, RBAC |
+| `fam-controller` | romeo (host) | FamilyApp -> Kubernetes objects; Live = new pods ready, old ones gone, route answering |
+| `famd` | romeo, `https://fam.apps.nel.family` | CI deploys, sign-in gateway, OAuth server, MCP server, CLI API, CLI downloads |
+| family runner | romeo, user `fam-runner` | Forgejo runner, label `family` (`runner.nix`) |
+| Forgejo side | whiskey (`services/forgejo.nix`) | org per tenant, runner registration, one Authorized Integration per member |
+| Authentik side | whiskey blueprints `fam.yaml` | OIDC client `fam` (public, PKCE), group `fam-users` |
+| `fam` CLI | family members' computers | `login`, `new`, `clone`, `apps`, `status`, `logs`, `restart`, `mcp`, `doctor` |
 
-## Phases
+## Sign-in for apps (Authentik)
 
-1. **Platform floor** (done, VM-tested): k3s, gVisor RuntimeClass, Traefik
-   behind nginx, admission policies, per-tenant namespace/quota/netpol/RBAC,
-   host firewall for pod -> host.
-2. a. **FamilyApp CRD + controller** (done, VM-tested): see below.
-   b. OIDC (Authentik for humans, Forgejo Actions for CI as
-   `tenant-<name>-deploy`) via structured authentication config; the
-   reusable deploy workflow; the template repo.
-3. famd: build service (per-tenant rootless BuildKit), local registry,
-   fam-deploy, MCP server, `fam` CLI v1.
-4. Observability: a multi-tenant Loki (whiskey's has `auth_enabled = false`,
-   so it can't be shared), prom-label-proxy, per-tenant Grafana orgs, ntfy
-   alerts.
-5. Extras: `fam shell`/`port-forward`/`dev`, preview deploys, offsite
-   backups.
+Apps choose in `deploy/app.yaml`: `auth: public` (default), `optional`, or
+`required` (optionally `groups: [...]`, `publicPaths: [...]`). Traefik sends
+every request through two middlewares on its entrypoint: `fam-strip` deletes
+any `X-Fam-*` header the visitor sent, then `fam-auth` (forwardAuth) asks
+famd's `/v1/authz` on `192.168.3.7:8492` (reachable only from pods, i.e.
+Traefik). famd answers with `X-Fam-User`, `-Email`, `-Name`, `-Groups`
+(every Authentik group, comma-separated), empty when nobody is signed in.
+
+- Signing in at all needs Authentik group `fam-users`; an app's `groups`
+  narrow that further.
+- famd's own session (`fam_sso`, 7 days) lives on fam.apps.nel.family; each
+  app gets its own host-only `__fam` cookie, traded for a 2-minute ticket
+  signed for that host only. One app can't read or replay another's session.
+- Apps get `/.fam/login?rd=`, `/.fam/logout`. Scripts get 401, browsers a
+  redirect.
+- famd's signing key (ES256) is `/var/lib/famd/signing-key.pem`, created on
+  first start. Losing it signs everyone out and nothing else.
+
+## Agents and the CLI
+
+- **MCP**: `https://fam.apps.nel.family/mcp`, streamable HTTP. famd is its
+  own OAuth 2.1 authorization server (dynamic client registration, PKCE,
+  consent page; sign-in via Authentik). Tools: `platform_guide`, `whoami`,
+  `list_apps`, `app_status`, `app_logs`, `restart_app`. They read with
+  famd's service account, limited to the tenants whose `members` include the
+  caller. Nothing there changes what runs: that is `git push`.
+- **CLI**: `curl -fsSL https://fam.apps.nel.family/install.sh | sh` (macOS,
+  Linux), or `/download/fam-windows-amd64.exe`. `fam login` is OAuth with
+  PKCE back to 127.0.0.1. Git credentials come from `fam git-credential`:
+  an hour-long JWT famd signs (audience `https://git.bcnelson.dev/fam/<user>`),
+  which that member's Authorized Integration accepts. Nothing long-lived on
+  their computer.
+- **The guide** agents read (`platform_guide`, and AGENTS.md in every new
+  repo) is `pkgs/fam/internal/docs/guide.md`; `fam new` copies
+  `internal/docs/template/`.
+
+## The family runner
+
+Its own user (uid 1011), rootless Podman, a fixed image built by Nix (bash,
+git, fam-deploy, CA certs; never pulled), every job together capped by the
+user slice. nftables (`inet fam-runner-egress`) lets that user reach famd's
+port and DNS on romeo, and the internet; not the LAN, tailnet or romeo's
+other ports. Registered globally (Forgejo can't scope a runner to several
+orgs); a non-tenant repo that asks for `family` gets the same locked box and
+famd refuses to deploy it.
+
+## Adding a tenant
+
+1. Add it to `nixos/romeo/services/family-cluster/tenants.nix` (name: no
+   dashes; members: Authentik = Forgejo usernames).
+2. Put the members in Authentik group `fam-users`.
+3. Push. whiskey creates the org and their integrations, romeo the
+   namespaces and builder.
 
 ## What phase 1 guarantees (and the test checks)
 
@@ -83,7 +124,7 @@ git push main (their repo on git.bcnelson.dev)
 | Services are ClusterIP, no externalIPs | `fam-tenant-services` |
 | Ingress hosts are `<app>-<tenant>.<domain>` or the tenant's `extraHosts`; no Traefik annotations | `fam-tenant-ingresses` |
 | Egress: internet + own namespace + DNS only | NetworkPolicies per tenant (`blockedNetworks`) |
-| Pods can't open connections to romeo except API/kubelet | `nixos-fw` rules on `cni0` |
+| Pods can't open connections to romeo except API/kubelet/authz | nftables table `inet fam-pod-to-host` on `cni0` |
 | Traefik (internet-facing) reaches only tenant pods + API | NetworkPolicy `traefik-egress` |
 | All pods share a fixed memory budget | kubelet `systemReserved` + `enforceNodeAllocatable` |
 | Tenants read their namespace, exec/logs, delete pods; nothing else | ClusterRole `fam-tenant` bound to group `tenant-<name>` |
@@ -116,13 +157,20 @@ admission policies still check what the controller writes.
   ~0.1 s after it is Ready, so a pod's very first connection to a sibling
   (e.g. its database) can be refused. Apps should retry at start-up.
 
-## Before enabling on romeo
+## Operating it
 
-- `/var/lib/rancher` sits on romeo's ext4 root: images and local-path volumes
-  would land there. Mount a ZFS dataset (`vault/data/level4/k3s`, with a
-  quota) there first; replace local-path with OpenEBS ZFS-LocalPV in phase 2.
-- `reserved.memory` default (64Gi) leaves ~32 GB for pods on romeo's 96 GB.
-- DNS: `*.apps.nel.family` CNAME -> `h.b.nel.family` in `main.tf`, and a
-  wildcard cert (`nginx.acmeHost`).
+- **nftables is required** (an assertion): kube-router (k3s's network
+  policies) restores iptables' whole filter table, which raced reloads of the
+  iptables NixOS firewall and left the host dropping everything, ssh and
+  loopback included. With nftables the NixOS firewall has its own tables.
+- Images and containerd: `/var/lib/rancher` on romeo's NVMe root. Volumes
+  (apps', the registry, build caches): ZFS `vault/data/level4/fam-volumes`
+  (`volumePath`), snapshotted and replicated with level4.
+- `reserved.memory` (64Gi) leaves ~30 GB for pods on romeo's 94 GB.
+- `*.apps.nel.family` is a CNAME to `h.b.nel.family` (`main.tf`); the
+  wildcard cert is `security.acme.certs."apps.nel.family"`.
 - Removing a tenant from Nix does not delete its namespace (k3s only
-  applies manifests): `kubectl delete ns t-<name>` afterwards.
+  applies manifests): `kubectl delete ns t-<name> b-<name>` afterwards.
+- Not built yet: per-tenant metrics/log retention (logs are what the pods
+  still have), secrets for apps (`secret_request` with a one-time link),
+  `fam shell`, preview deploys.

@@ -89,6 +89,10 @@ func LoadAppFiles(repoDir, repoName string) ([]AppFile, error) {
 		}
 		delete(doc, "build")
 		delete(doc, "image")
+		// `auth: required` is shorthand for `auth: {mode: required}`.
+		if mode, ok := doc["auth"].(string); ok {
+			doc["auth"] = map[string]any{"mode": mode}
+		}
 		af.Spec = doc
 		out = append(out, af)
 	}

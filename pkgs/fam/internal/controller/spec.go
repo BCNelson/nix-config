@@ -48,7 +48,21 @@ type Spec struct {
 	Env        map[string]string `json:"env,omitempty"`
 	Resources  Resources         `json:"resources,omitempty"`
 	Volumes    []Volume          `json:"volumes,omitempty"`
+	Auth       Auth              `json:"auth,omitempty"`
 }
+
+// Auth is how visitors sign in; famd enforces it in front of the app.
+type Auth struct {
+	Mode        string   `json:"mode,omitempty"`
+	Groups      []string `json:"groups,omitempty"`
+	PublicPaths []string `json:"publicPaths,omitempty"`
+}
+
+const (
+	AuthPublic   = "public"
+	AuthOptional = "optional"
+	AuthRequired = "required"
+)
 
 type Resources struct {
 	CPU    string `json:"cpu,omitempty"`
@@ -76,6 +90,10 @@ const (
 	AccessPrivate = "private"
 )
 
+// Normalize fills defaults, as the controller does; famd uses it to see an
+// app the way the controller renders it.
+func (a *App) Normalize(domain string) error { return a.normalize(domain) }
+
 // normalize fills defaults. domain is the cluster's apps domain.
 func (a *App) normalize(domain string) error {
 	s := &a.Spec
@@ -97,6 +115,17 @@ func (a *App) normalize(domain string) error {
 	}
 	if s.Access != AccessPublic && s.Access != AccessPrivate {
 		return fmt.Errorf("spec.access %q is not supported (public or private)", s.Access)
+	}
+	if s.Auth.Mode == "" {
+		s.Auth.Mode = AuthPublic
+	}
+	switch s.Auth.Mode {
+	case AuthPublic, AuthOptional, AuthRequired:
+	default:
+		return fmt.Errorf("spec.auth.mode %q is not supported (public, optional or required)", s.Auth.Mode)
+	}
+	if s.Auth.Mode != AuthRequired && (len(s.Auth.Groups) > 0 || len(s.Auth.PublicPaths) > 0) {
+		return fmt.Errorf("spec.auth.groups and publicPaths only apply with mode: required")
 	}
 	if s.Replicas == nil {
 		one := int32(1)
