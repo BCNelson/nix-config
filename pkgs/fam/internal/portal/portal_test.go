@@ -21,7 +21,7 @@ import (
 	"fam/internal/gateway"
 )
 
-func setup(t *testing.T) (*httptest.Server, string) {
+func setup(t *testing.T, opts ...func(*Portal)) (*httptest.Server, string) {
 	t.Helper()
 	keys, err := gateway.LoadKeys(filepath.Join(t.TempDir(), "k.pem"), "")
 	if err != nil {
@@ -39,8 +39,13 @@ func setup(t *testing.T) (*httptest.Server, string) {
 		"spec":     map[string]any{"image": "x"},
 	}}
 	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{familyApps: "FamilyAppList"}, app)
-	(&Portal{OAuth: oauth, Kube: kfake.NewClientset(), Dynamic: dyn, Members: map[string][]string{"bob": {"alex"}},
-		Domain: "apps.test", ForgejoURL: "https://git.test", ForgejoAudience: "https://git.test"}).Routes(mux)
+	p := &Portal{OAuth: oauth, Kube: kfake.NewClientset(), Dynamic: dyn, Members: map[string][]string{"bob": {"alex"}, "alice": {"alice"}},
+		Domain: "apps.test", ForgejoURL: "https://git.test", ForgejoAudience: "https://git.test",
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, o := range opts {
+		o(p)
+	}
+	p.Routes(mux)
 	tok, err := keys.Sign("access", "alex", []string{srv.URL}, time.Hour, &gateway.Grant{Identity: gateway.Identity{User: "alex"}, Client: "c"})
 	if err != nil {
 		t.Fatal(err)

@@ -4,11 +4,11 @@
 }:
 buildGoModule (finalAttrs: {
   pname = "fam";
-  version = "0.2.0";
+  version = "0.3.0";
 
   src = ./.;
 
-  vendorHash = "sha256-x9mTJqvcxwOueTGdPqr5YBI4hVLnxIWENA0HplO8Gpk=";
+  vendorHash = "sha256-E/qUeo2yTqUlv8vIhDutoiISvL84T8MyK/DymPfu5G0=";
 
   env.CGO_ENABLED = 0;
   ldflags = ["-s" "-w" "-X main.version=${finalAttrs.version}"];

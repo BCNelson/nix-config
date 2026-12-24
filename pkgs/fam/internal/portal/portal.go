@@ -12,6 +12,7 @@ package portal
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"fam/internal/controller"
+	"fam/internal/data"
 	"fam/internal/docsweb"
 	"fam/internal/gateway"
 )
@@ -47,6 +49,9 @@ type Portal struct {
 	ForgejoAudience string
 	Domain          string
 	Version         string
+	// Data reads apps' databases (query_data); nil turns it off.
+	Data *data.Access
+	Log  *slog.Logger
 }
 
 var familyApps = schema.GroupVersionResource{Group: controller.Group, Version: controller.Version, Resource: "familyapps"}
@@ -69,6 +74,7 @@ func (p *Portal) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/me", bearer(http.HandlerFunc(p.me)))
 	mux.Handle("POST /v1/forgejo-token", bearer(http.HandlerFunc(p.forgejoToken)))
 	p.apiRoutes(mux, bearer)
+	p.dataRoutes(mux, bearer)
 	p.docsRoutes(mux)
 }
 

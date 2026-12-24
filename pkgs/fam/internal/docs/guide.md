@@ -120,6 +120,9 @@ Requests between your own apps by name don't pass through sign-in.
   shows its pods, why the last one ended, and recent events. `app_logs` /
   `fam logs <app>` shows its output; `previous: true` / `--previous` shows
   what a crashed container printed before dying.
+- **It runs but shows the wrong thing.** Look at what it stored:
+  `data_sources` then `query_data` (MCP), or `fam data <app> "<sql>"`.
+  Read-only, on live family data: show the person only what's needed.
 - **OOMKilled** means it used more than `resources.memory`.
 - **It works locally but not here**: check it listens on `0.0.0.0:$PORT` (not
   localhost) and that `healthPath` answers.

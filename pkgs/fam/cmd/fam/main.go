@@ -26,6 +26,7 @@ const usage = `fam: the family cluster from your computer.
   fam status <app>          one app: pods, why it restarted, recent events
   fam logs <app> [-n 200] [--previous] [--since 10m]
   fam restart <app>         restart its pods (same code and settings)
+  fam data <app> ["<sql>"]  what an app has stored, or a read-only query of it
 
   fam docs [page]           the documentation (fam docs search <words> to search)
   fam mcp                   how to connect an AI agent (Claude, Codex, ...)
@@ -94,6 +95,8 @@ func main() {
 		err = cmdLogs(g, rest)
 	case "restart":
 		err = cmdRestart(g, rest)
+	case "data", "db":
+		err = cmdData(g, rest)
 	case "docs", "doc":
 		err = cmdDocs(g, rest)
 	case "mcp":

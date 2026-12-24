@@ -28,7 +28,9 @@
   ...
 }: let
   cfg = config.services.bcnelson.familyCluster;
-  manifests = import ./manifests.nix {inherit cfg lib pkgs traefikImage;};
+  dataImage = import ./data-image.nix {inherit pkgs;};
+  dataImageRef = "${dataImage.imageName}:${dataImage.imageTag}";
+  manifests = import ./manifests.nix {inherit cfg lib pkgs traefikImage dataImageRef;};
   buildManifests = import ./build.nix {inherit cfg lib buildkitImage registryImage;};
 
   # BuildKit with runc, which it uses for RUN steps inside its (gVisor)
@@ -404,7 +406,7 @@ in {
       inherit (cfg) nodeIP;
       # traefik/servicelb would bind 80/443 on the host, which nginx owns.
       disable = ["traefik" "servicelb"];
-      images = [config.services.k3s.package.airgap-images traefikImage buildkitImage registryImage] ++ cfg.images;
+      images = [config.services.k3s.package.airgap-images traefikImage buildkitImage registryImage dataImage] ++ cfg.images;
       extraFlags = [
         "--resolv-conf=${resolvConf}"
         "--write-kubeconfig-mode=0600"
@@ -498,6 +500,7 @@ in {
             "--key-file=/var/lib/famd/signing-key.pem"
             "--forgejo-url=${cfg.famd.forgejoURL}"
             "--forgejo-audience=${cfg.famd.forgejoURL}"
+            "--data-image=${dataImageRef}"
             "'--tenant-members=${lib.concatStringsSep ";" (lib.mapAttrsToList (n: t: "${n}=${lib.concatStringsSep "," t.members}") cfg.tenants)}'"
           ]
           ++ lib.optional (!cfg.famd.secureCookies) "--insecure-cookies");

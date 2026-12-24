@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"fam/internal/data"
 	"fam/internal/deploy"
 	"fam/internal/gateway"
 	"fam/internal/install"
@@ -76,6 +77,7 @@ func main() {
 		insecure    = flag.Bool("insecure-cookies", false, "drop the Secure flag on cookies (plain-HTTP tests only)")
 		members     = flag.String("tenant-members", "", "who belongs to each tenant: tenant=user1,user2;tenant2=user3")
 		forgejoURL  = flag.String("forgejo-url", "https://git.bcnelson.dev", "Forgejo, for the CLI's git credentials")
+		dataImage   = flag.String("data-image", "", "the data helper image (data-image.nix); empty turns data access off")
 		forgejoAud  = flag.String("forgejo-audience", "https://git.bcnelson.dev", "base of the Forgejo JWT audiences famd signs: <base>/fam/<user>, one Authorized Integration per member")
 	)
 	flag.Parse()
@@ -144,6 +146,10 @@ func main() {
 			log.Error("dynamic client", "err", err)
 			os.Exit(1)
 		}
+		var dataAccess *data.Access
+		if *dataImage != "" {
+			dataAccess = &data.Access{Base: cfg, Image: *dataImage}
+		}
 		apps := &gateway.Apps{Domain: *domain, Log: log}
 		apps.Watch(context.Background(), dyn)
 		sso := &gateway.SSO{
@@ -156,6 +162,7 @@ func main() {
 		(&portal.Portal{
 			OAuth: oauth, Kube: kube, Dynamic: dyn, Members: parseMembers(*members),
 			ForgejoURL: *forgejoURL, ForgejoAudience: *forgejoAud, Domain: *domain, Version: version,
+			Data: dataAccess, Log: log,
 		}).Routes(mux)
 		amux := http.NewServeMux()
 		amux.HandleFunc("GET /v1/authz", func(w http.ResponseWriter, r *http.Request) {

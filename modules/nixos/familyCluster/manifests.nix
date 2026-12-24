@@ -9,6 +9,7 @@
   cfg,
   lib,
   traefikImage,
+  dataImageRef,
   ...
 }: let
   tenantLabel = "fam.nel.family/tenant";
@@ -140,6 +141,32 @@
           apiGroups = ["fam.nel.family"];
           resources = ["familyapps"];
           verbs = ["get" "list" "watch"];
+        }
+      ];
+    }
+    {
+      # famd's data access (query_data, `fam data`), as fam-data in a
+      # tenant's -data group: add the data helper to an app's pod and run
+      # it. fam-tenant-ephemeral (below) holds the helper to its image.
+      apiVersion = "rbac.authorization.k8s.io/v1";
+      kind = "ClusterRole";
+      metadata.name = "fam-tenant-data";
+      rules = [
+        {
+          apiGroups = [""];
+          resources = ["pods"];
+          verbs = ["get" "list"];
+        }
+        {
+          apiGroups = [""];
+          resources = ["pods/ephemeralcontainers"];
+          verbs = ["get" "patch" "update"];
+        }
+        {
+          # get: exec over WebSocket is an HTTP GET.
+          apiGroups = [""];
+          resources = ["pods/exec"];
+          verbs = ["create" "get"];
         }
       ];
     }
@@ -395,6 +422,22 @@
       ];
     }
     ++ mkPolicy {
+      # The pods policy doesn't see ephemeral containers: they're added
+      # through a subresource. Only the platform's data helper may be.
+      name = "fam-tenant-ephemeral";
+      resources = {
+        apiGroups = [""];
+        apiVersions = ["v1"];
+        resources = ["pods/ephemeralcontainers"];
+      };
+      validations = [
+        {
+          expression = "object.spec.?ephemeralContainers.orValue([]).all(c, c.image == '${dataImageRef}' && c.name.startsWith('fam-data'))";
+          message = "tenant pods may only get the platform's data helper as an ephemeral container";
+        }
+      ];
+    }
+    ++ mkPolicy {
       name = "fam-tenant-services";
       resources = {
         apiGroups = [""];
@@ -633,6 +676,26 @@
           apiGroup = "rbac.authorization.k8s.io";
           kind = "Group";
           name = "tenant-${name}-deploy";
+        }
+      ];
+    }
+    {
+      apiVersion = "rbac.authorization.k8s.io/v1";
+      kind = "RoleBinding";
+      metadata = {
+        name = "tenant-data";
+        namespace = ns;
+      };
+      roleRef = {
+        apiGroup = "rbac.authorization.k8s.io";
+        kind = "ClusterRole";
+        name = "fam-tenant-data";
+      };
+      subjects = [
+        {
+          apiGroup = "rbac.authorization.k8s.io";
+          kind = "Group";
+          name = "tenant-${name}-data";
         }
       ];
     }

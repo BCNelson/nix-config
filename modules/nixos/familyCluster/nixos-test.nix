@@ -17,6 +17,7 @@
   testers,
   dockerTools,
   busybox,
+  postgresql,
   runCommand,
   fam,
 }: let
@@ -32,6 +33,19 @@
   };
 
   # Echoes the identity headers the sign-in gateway sets.
+  # Postgres refuses to run as root, and app files can't pick a user: this
+  # image runs as nobody, like a real postgres image runs as postgres.
+  pgImage = dockerTools.buildLayeredImage {
+    name = "fam.local/pg";
+    tag = "test";
+    contents = [busybox postgresql dockerTools.fakeNss];
+    extraCommands = "mkdir -m 1777 tmp";
+    config = {
+      User = "65534";
+      Cmd = ["sh" "-c" "initdb -U postgres --auth=trust -D /tmp/pg >/dev/null && exec postgres -D /tmp/pg -k /tmp -c listen_addresses=*"];
+    };
+  };
+
   whoamiImage = dockerTools.buildLayeredImage {
     name = "fam.local/whoami";
     tag = "test";
@@ -173,7 +187,7 @@ in
             cpu = "500m";
           };
           nginx.enable = true;
-          images = [webImage whoamiImage];
+          images = [webImage whoamiImage pgImage];
           tenants = {
             alice = {
               quota.pods = 2;
@@ -414,7 +428,9 @@ in
                   print(f"firewall restart {i} broke serving")
                   firewall_diagnostics()
                   raise
-          machine.succeed("kubectl -n t-bob delete pod churn0 churn1 churn2 churn3 churn4 --wait=false")
+          # A create racing a restart may not have landed: what matters is
+          # that serving survived.
+          machine.succeed("kubectl -n t-bob delete pod churn0 churn1 churn2 churn3 churn4 --wait=false --ignore-not-found")
           machine.fail(from_pod("t-alice", "web", "wget -qO- -T 5 http://${machineIP}:9000/"))
           machine.succeed("systemctl reload nftables")
           machine.succeed("nft list table inet fam-pod-to-host")
@@ -651,6 +667,72 @@ in
           fj = json.loads(machine.succeed(f"curl -sf -X POST {fam}/v1/forgejo-token -H 'Authorization: Bearer {tok['access_token']}'"))
           assert fj["username"] == "alex", fj
           machine.fail(f"curl -sf {fam}/v1/me -H 'Authorization: Bearer {fj['token']}'")
+
+      with subtest("agents read what an app stored, read-only, from inside its pod"):
+          m = re.search(r"--data-image=(\S+)", machine.succeed("systemctl cat famd"))
+          assert m, "famd has no --data-image"
+          data_image = m.group(1)
+          # An app that keeps its SQLite database open, with its last row
+          # still only in the WAL (it is checkpointed when the writer closes).
+          # The data helper image has sqlite3 and httpd, so it serves as one.
+          guest = ("sqlite3 /data/guest.db \"pragma journal_mode=wal; create table entries(id integer primary key, message text);"
+                   " insert into entries(message) values ('hello');\" >/dev/null"
+                   " && { { echo \"insert into entries(message) values ('in the wal');\"; exec sleep 1000000; } | sqlite3 /data/guest.db & }"
+                   " && mkdir -p /tmp/w && echo ok > /tmp/w/index.html && exec httpd -f -p 8080 -h /tmp/w")
+          deploy(famapp("t-bob", "guest", image=data_image, command=["sh", "-c", guest],
+                        volumes=[{"name": "data", "path": "/data", "size": "100Mi"}]))
+          deploy(famapp("t-bob", "db", image="fam.local/pg:test", access="private", port=5432,
+                        healthCheck="tcp", resources={"memory": "512Mi"}))
+          wait_fa("t-bob", "guest", "Live", timeout=180)
+          wait_fa("t-bob", "db", "Live", timeout=180)
+          guest_pod = machine.succeed("kubectl -n t-bob get pod -l fam.nel.family/app=guest -o jsonpath='{.items[0].metadata.name}'")
+
+          def tool(name, **args):
+              return mcp("tools/call", {"name": name, "arguments": args})["result"]
+
+          r = tool("data_sources", app="guest")
+          assert not r.get("isError"), r
+          assert [s.get("file") for s in r["structuredContent"]["sources"]] == ["/data/guest.db"], r
+          # The helper reads the live database, WAL included.
+          def wal_row(_):
+              r = tool("query_data", app="guest", sql="select message from entries order by id")
+              return not r.get("isError") and r["structuredContent"]["rows"] == [["hello"], ["in the wal"]]
+          retry(wal_row, 60)
+          r = tool("query_data", app="guest", sql=".tables")
+          assert "entries" in r["structuredContent"].get("text", ""), r
+          # Read-only, and no way out of sqlite3.
+          for sql, needle in [("delete from entries", "readonly"),
+                              ("attach '/tmp/x.db' as x", "safe mode"),
+                              (".shell id", "safe mode")]:
+              r = tool("query_data", app="guest", sql=sql)
+              assert r.get("isError") and needle in json.dumps(r), (sql, r)
+              assert "command terminated" not in json.dumps(r), r  # the database's own message
+          r = tool("query_data", app="guest", sql="select count(*) as n from entries")
+          assert r["structuredContent"]["rows"] == [["2"]], r
+
+          # Postgres, on the app's own 127.0.0.1.
+          r = tool("data_sources", app="db")
+          assert r["structuredContent"]["sources"][0]["kind"] == "postgres", r
+          r = tool("query_data", app="db", sql="select current_user as who, 1 + 1 as two")
+          assert r["structuredContent"]["columns"] == ["who", "two"] and r["structuredContent"]["rows"] == [["postgres", "2"]], r
+          r = tool("query_data", app="db", sql="create table t (x int)")
+          assert r.get("isError") and "read-only transaction" in json.dumps(r), r
+
+          # Adding the helper didn't restart the app.
+          assert machine.succeed("kubectl -n t-bob get pod -l fam.nel.family/app=guest -o jsonpath='{.items[0].metadata.name}'") == guest_pod
+          restarts = machine.succeed(f"kubectl -n t-bob get pod {guest_pod} -o jsonpath='{{.status.containerStatuses[0].restartCount}}'")
+          assert restarts == "0", restarts
+          # Only the helper, only as famd's data identity, only in its tenant.
+          out = machine.fail(f"kubectl -n t-bob debug {guest_pod} --profile=baseline --image=fam.local/web:test -c poke --as=alex --as-group=tenant-bob 2>&1")
+          assert "forbidden" in out, out
+          out = machine.fail(f"kubectl -n t-bob debug {guest_pod} --profile=baseline --image=fam.local/web:test -c fam-data-x --as=fam-data --as-group=tenant-bob-data 2>&1")
+          assert "data helper" in out, out
+          out = machine.fail(f"kubectl -n t-bob debug {guest_pod} --profile=baseline --image={data_image} -c fam-data-x --as=fam-data --as-group=tenant-alice-data 2>&1")
+          assert "forbidden" in out, out
+          # Another tenant's data isn't the agent's to read.
+          r = tool("query_data", app="guest", tenant="alice", sql="select 1")
+          assert r.get("isError") and "aren't a member" in json.dumps(r), r
+          machine.succeed("kubectl -n t-bob delete familyapp guest db")
 
       # --- famd: CI deploys ---------------------------------------------------
 

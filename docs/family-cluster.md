@@ -84,11 +84,28 @@ Traefik). famd answers with `X-Fam-User`, `-Email`, `-Name`, `-Groups`
   own OAuth 2.1 authorization server (dynamic client registration, PKCE,
   consent page; sign-in via Authentik). Tools: `platform_guide`,
   `list_docs`, `read_doc`, `search_docs`, `whoami`, `list_apps`,
-  `app_status`, `app_logs`, `restart_app`; every docs page is also a
+  `app_status`, `app_logs`, `restart_app`, `data_sources`, `query_data`;
+  every docs page is also a
   resource (`fam://docs/<page>`), and prompts `new_app` / `fix_app` start
   the common jobs. The app tools read with
   famd's service account, limited to the tenants whose `members` include the
   caller. Nothing there changes what runs: that is `git push`.
+- **Data access** (`data_sources`, `query_data`, `fam data`;
+  `internal/data`): famd adds the data helper (`data-image.nix`: sqlite3,
+  psql, busybox, a `fam-data` script) to the app's newest running pod as
+  an ephemeral container, then execs into it. In the app's own pod because
+  that's the only place a SQLite reader shares the app's file locks and
+  WAL shared memory (gVisor's are per sandbox); Postgres is then
+  127.0.0.1. SQLite opens `-readonly -safe` (no writes, ATTACH, .shell or
+  extensions); Postgres gets `default_transaction_read_only` (a guard
+  against mistakes, not a lock: `SET` undoes it, and it's the tenant's own
+  data). 30s per query, 4 MiB of output, 2000 rows. Postgres must trust
+  local connections (password-only ones are reported, not supported).
+  famd acts as `fam-data` in `tenant-<name>-data` (ClusterRole
+  `fam-tenant-data`: pods get/list, `pods/ephemeralcontainers`, exec), and
+  `fam-tenant-ephemeral` admits only the helper image under a `fam-data*`
+  name. famd logs who queried what (not the rows). Ephemeral containers
+  can't be removed: they go with the pod at the next deploy or restart.
 - **CLI**: `curl -fsSL https://fam.apps.nel.family/install.sh | sh` (macOS,
   Linux, WSL), or `irm https://fam.apps.nel.family/install.ps1 | iex` on
   Windows, which asks Windows or WSL: Windows puts fam.exe in
@@ -145,6 +162,7 @@ famd refuses to deploy it.
 | Traefik (internet-facing) reaches only tenant pods + API | NetworkPolicy `traefik-egress` |
 | All pods share a fixed memory budget | kubelet `systemReserved` + `enforceNodeAllocatable` |
 | Tenants read their namespace, exec/logs, delete pods; nothing else | ClusterRole `fam-tenant` bound to group `tenant-<name>` |
+| Ephemeral containers: only the platform's data helper | `fam-tenant-ephemeral`; famd's `fam-data` identity per tenant |
 
 ## The FamilyApp controller
 

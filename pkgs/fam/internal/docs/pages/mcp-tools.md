@@ -34,6 +34,15 @@ Every tool acts as you, on your tenant's apps only. Tools that take a
 
 There's no tool to deploy: agents deploy by pushing to `main`, like you.
 
+## Data
+
+| Tool | Arguments | |
+|---|---|---|
+| `data_sources` | `app`, `tenant` | what the app has stored: SQLite files in its volumes, or its Postgres databases |
+| `query_data` | `app`, `sql`, `tenant`, `file`, `database`, `user`, `limit` | a read-only query of the app's live data; rows back (first 200) |
+
+Queries can't change data. See [Looking at your data](data#looking-at-your-data).
+
 ## Prompts
 
 Ready-made starting points. Claude Code shows them as slash commands.

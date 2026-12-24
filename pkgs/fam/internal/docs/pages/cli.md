@@ -41,6 +41,20 @@ without a password while you're signed in.
 | `fam logs <app> --since 10m` | only the last 10 minutes |
 | `fam restart <app>` | restart it, with the same code and settings |
 
+## Data
+
+| Command | |
+|---|---|
+| `fam data <app>` | what the app has stored: SQLite files in its volumes, or its Postgres databases |
+| `fam data <app> "<sql>"` | a read-only query of its live data (first 200 rows) |
+| `fam data <app> .tables` | SQLite's tables (`.schema <table>` for one's columns) |
+| `fam data <app> "\dt"` | Postgres's tables (`\d <table>` for one's columns) |
+| `fam data <app> - < query.sql` | the query from a file |
+| `--file`, `--db`, `--user` | which SQLite file, or which Postgres database and user |
+| `--limit 2000`, `--format csv` or `json` | more rows, or output to save |
+
+See [Looking at your data](data#looking-at-your-data).
+
 ## Help
 
 | Command | |

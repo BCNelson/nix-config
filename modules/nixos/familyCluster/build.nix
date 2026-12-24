@@ -437,7 +437,8 @@
       }
       {
         # famd writes FamilyApps only as fam-ci in a tenant's deploy group,
-        # so the namespace RoleBindings decide where each tenant can deploy.
+        # and reads apps' data only as fam-data in its data group, so the
+        # namespace RoleBindings decide where each tenant can deploy and read.
         apiVersion = "rbac.authorization.k8s.io/v1";
         kind = "ClusterRole";
         metadata.name = "fam-famd-impersonate";
@@ -446,13 +447,13 @@
             apiGroups = [""];
             resources = ["users"];
             verbs = ["impersonate"];
-            resourceNames = ["fam-ci"];
+            resourceNames = ["fam-ci" "fam-data"];
           }
           {
             apiGroups = [""];
             resources = ["groups"];
             verbs = ["impersonate"];
-            resourceNames = map (n: "tenant-${n}-deploy") (lib.attrNames cfg.tenants);
+            resourceNames = lib.concatMap (n: ["tenant-${n}-deploy" "tenant-${n}-data"]) (lib.attrNames cfg.tenants);
           }
         ];
       }

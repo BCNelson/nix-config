@@ -13,6 +13,9 @@ fam status <app>     # its state, its pods, why the last one ended, recent event
 fam logs <app>       # what it printed
 ```
 
+and, when the app runs but shows the wrong thing, what it has stored:
+`fam data <app>` (see [Looking at your data](data#looking-at-your-data)).
+
 and, for a failed deploy, the deploy job's log in Forgejo (the repository's
 **Actions** tab).
 

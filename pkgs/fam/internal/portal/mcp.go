@@ -28,10 +28,11 @@ type logsArg struct {
 
 func (p *Portal) mcpHandler() http.Handler {
 	s := mcp.NewServer(&mcp.Implementation{Name: "family-cluster", Title: "Family cluster", Version: p.Version}, &mcp.ServerOptions{
-		Instructions: "The family cluster hosts apps for Bradley's family on romeo. Apps deploy by pushing to main in their Forgejo repository (" + p.ForgejoURL + "); these tools show what is running and why, restart apps, and hold the platform's documentation. Call platform_guide before creating or changing an app's repository, and search_docs / read_doc for anything it doesn't cover, rather than guessing. The person you're helping may not be a programmer: explain in plain words.",
+		Instructions: "The family cluster hosts apps for Bradley's family on romeo. Apps deploy by pushing to main in their Forgejo repository (" + p.ForgejoURL + "); these tools show what is running and why, read apps' stored data (read-only), restart apps, and hold the platform's documentation. Call platform_guide before creating or changing an app's repository, and search_docs / read_doc for anything it doesn't cover, rather than guessing. The person you're helping may not be a programmer: explain in plain words.",
 	})
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	p.addDocs(s, ro)
+	p.addData(s, ro)
 
 	mcp.AddTool(s, &mcp.Tool{Name: "whoami", Annotations: ro,
 		Description: "Who you are signed in as, your Authentik groups, and the tenants (Forgejo organizations) you can deploy to."},

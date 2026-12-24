@@ -51,6 +51,34 @@ snapshots and copies them to other machines. If you lose data (a bad deploy
 deleted it, say), ask Bradley: he can usually bring a volume back as it was
 a few hours or days ago.
 
+## Looking at your data
+
+To see what an app has actually stored, ask your agent (it has the
+`data_sources` and `query_data` tools) or use `fam data`:
+
+```sh
+fam data guestbook                                 # what it stores
+fam data guestbook .tables                         # SQLite: its tables
+fam data guestbook "select * from entries order by id desc limit 10"
+fam data db "\dt"                                  # Postgres: its tables
+fam data db --db myapp "select count(*) from users"
+```
+
+For SQLite, name the app itself: it finds the database files in the app's
+volumes (`--file` picks one if there are several). For Postgres, name the
+database app (`db` in the example below).
+
+It's read-only: a query can look at anything but change nothing, so it's
+safe to let an agent explore. It reads the live data, not a copy, and a
+long query is stopped after 30 seconds. Results show the first 200 rows
+(`--limit` for up to 2000); `--format csv` or `--format json` gives
+something to save or process.
+
+It doesn't work for a Postgres that needs a password, or while the app has
+no running copy (paused or crashing: see [When something goes wrong](troubleshooting)).
+To change data, change the app's code, or write a small script the app
+runs once.
+
 ## Which database?
 
 **SQLite**, for most family apps. It's a file in your volume: no server to
@@ -82,6 +110,11 @@ volumes:
 ```
 
 Your app connects to `postgres://postgres@db:5432/postgres`.
+
+Keep the version in the image (`postgres:17`, not `postgres:latest`), and
+don't change it to a new major version on your own: Postgres 18 can't open
+a 17's data, and the app will fail to start. Minor updates (17.2 to 17.3)
+are fine. To move to a new major version, ask Bradley.
 
 `POSTGRES_HOST_AUTH_METHOD: trust` means no password. That's reasonable
 here because `access: private` apps can only be reached by your own apps:
