@@ -31,8 +31,9 @@
 
   cfg = config.services.crowdsec;
   # 127.0.0.1:8080 (the default) sits next to vaultwarden's [::1]:8080 on
-  # whiskey; it would bind, but two services on "8080" is a trap.
-  lapiListen = "127.0.0.1:8099";
+  # whiskey; it would bind, but two services on "8080" is a trap. 8099 is
+  # almanac's on romeo (nixos/romeo/services/almanac.nix).
+  lapiListen = "127.0.0.1:8111";
 in {
   services.crowdsec = {
     enable = true;
@@ -116,6 +117,16 @@ in {
       ];
     };
   };
+
+  # crowdsec-setup writes the engine's credentials file (with the LAPI URL in
+  # it) only once, when it's missing, so a later listen_uri change would leave
+  # the engine talking to the old port. Keep the URL in step on every setup run.
+  systemd.services.crowdsec-setup.postStart = ''
+    creds=${cfg.settings.config.api.client.credentials_path}
+    if [ -s "$creds" ]; then
+      ${pkgs.gnused}/bin/sed -i 's|^url: .*|url: http://${lapiListen}|' "$creds"
+    fi
+  '';
 
   # Daily import of IPsum (level 3) and Spamhaus DROP as 25h ban decisions.
   systemd.services.crowdsec-blocklists = {
