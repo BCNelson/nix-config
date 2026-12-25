@@ -14,6 +14,14 @@ in {
   # leave romeo dropping everything, ssh included. The nftables firewall has
   # its own tables, so the two never touch.
   networking.nftables.enable = true;
+  # Replace only the tables NixOS declares on a reload, not the whole
+  # ruleset. With the default flush, every firewall change wiped podman's
+  # `inet netavark` table (its port forwards) and the containers' published
+  # ports stayed dead until `podman network reload --all`: on 2026-12-25 the
+  # CrowdSec bouncer's new tables reloaded the firewall and audiobookshelf
+  # (and every other podman service) answered 502 for ~10 minutes. The same
+  # goes for the iptables-nft tables k3s/kube-router own.
+  networking.nftables.flushRuleset = false;
 
   services.bcnelson.familyCluster = {
     enable = true;
