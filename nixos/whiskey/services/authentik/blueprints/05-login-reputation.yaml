@@ -1,0 +1,65 @@
+# Throttle password guessing at auth.nel.family by client IP.
+#
+# On 2026-11-05 a scanner (192.236.225.203, Nuclei) made 9,574 failed sign-ins
+# in six hours (admin, nelson, owner, home, ...) and nothing slowed it down.
+# authentik keeps a reputation score per IP and username: every failed
+# identification or password attempt is -1, every successful login +1,
+# clamped to the tenant's limits (-5..+5, the defaults) and expiring a day
+# after the last change.
+#
+# A reputation policy *passes* when the score is at or below its threshold
+# (`passing = score <= threshold` in authentik/policies/reputation/models.py),
+# i.e. it matches the bad actors. Bound to the flow with negate, the flow is
+# refused to them instead: once an IP is down to -5 it can't start a login or
+# a recovery until the score expires. Flow bindings are evaluated when the flow
+# is planned, and the password stage cancels the flow after 5 failures
+# (failed_attempts_before_cancel), so a client that keeps guessing gets
+# re-planned, and refused, within a handful of attempts.
+#
+# check_ip only: at plan time the user is still anonymous, so check_username
+# would look up "AnonymousUser". The client IP is trustworthy here: authentik
+# records the connecting address, not a client-supplied X-Forwarded-For
+# (tested 2026-12-25 with a spoofed header).
+#
+# Trade-off: everyone behind one IPv4 (home NAT) shares a score, so five
+# net failed attempts there lock the household out for up to a day. IPv6
+# clients mostly have their own addresses. To let someone back in early, delete
+# the IP's row under Admin > Events > Reputation scores.
+#
+# The recovery flow gets the same binding: it is public and sends email, so
+# it would otherwise stay open to the same client for mail-bombing.
+#
+# metadata.name must stay unique across blueprints -- a duplicate aborts the
+# whole discovery run (see 02-branding.yaml).
+version: 1
+metadata:
+  name: nel-family-login-reputation
+entries:
+  - model: authentik_policies_reputation.reputationpolicy
+    id: login-reputation
+    identifiers:
+      name: nel-family-login-reputation
+    attrs:
+      check_ip: true
+      check_username: false
+      threshold: -5
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+      policy: !KeyOf login-reputation
+    attrs:
+      order: 0
+      negate: true
+      enabled: true
+      timeout: 30
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !Find [authentik_flows.flow, [slug, default-recovery-flow]]
+      policy: !KeyOf login-reputation
+    attrs:
+      order: 0
+      negate: true
+      enabled: true
+      timeout: 30
