@@ -55,6 +55,7 @@
       inherit (root) proxyPass proxyWebsockets recommendedProxySettings;
       extraConfig = ''
         limit_req zone=nel_login burst=30 nodelay;
+        limit_req_status 429;
       '';
     };
   };
@@ -99,7 +100,9 @@ in {
         default "";
       }
       limit_req_zone $nel_login_limit_key zone=nel_login:10m rate=30r/m;
-      limit_req_status 429;
+      # limit_req_status is set per location, not here: romeo's attestation
+      # module already sets it at http level, and a second one there is a
+      # fatal "duplicate" (took romeo's nginx down on 2026-12-25).
     '';
 
     # Requests for a name we don't serve (bare IP, scanners guessing Host)
