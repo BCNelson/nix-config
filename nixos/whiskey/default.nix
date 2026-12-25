@@ -21,6 +21,17 @@
 
   networking.firewall.allowedTCPPorts = [ 80 443 ];
 
+  # whiskey's sshd faces the internet (port 22 stays open for Forgejo's git
+  # over ssh, which is key-only) and was taking ~6k password guesses a day,
+  # some at bcnelson, who has a password and passwordless sudo. Nobody logs
+  # in with one: bcnelson comes in over Tailscale SSH, which never reaches
+  # sshd, and has no authorized_keys here. Keys only; the OVH console is the
+  # break-glass if the tailnet is ever down.
+  services.openssh.settings = {
+    PasswordAuthentication = false;
+    KbdInteractiveAuthentication = false;
+  };
+
   # foreman's vhost on romeo answers the LAN and the tailnet only, and public
   # DNS sends *.h.b to the home IP, where nginx sees whiskey's public address
   # and refuses it. Alertmanager and Cadence post their webhooks to foreman,
