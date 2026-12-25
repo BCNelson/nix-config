@@ -4,6 +4,7 @@
       ../_mixins/roles/tailscale.nix
       ../_mixins/roles/server
       ../_mixins/roles/server/nginx.nix
+      ../_mixins/roles/crowdsec
       ./backup.nix
       ./postgresql.nix
       ./remote-builds.nix
