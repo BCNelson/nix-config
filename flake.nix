@@ -14,11 +14,6 @@
     # release (lib/default.nix). Bump the release here when a new one lands.
     nixpkgs-stable.url = "github:nixos/nixpkgs/nixos-26.11";
 
-    # Pinned to the last nixos-unstable rev with patchelf 0.15, for the
-    # trilium-server workaround in overlays/default.nix (nixpkgs#576412).
-    # Pinned by rev so the daily bump can't move it. Remove with that overlay.
-    nixpkgs-patchelf-0_15.url = "github:nixos/nixpkgs/f5c082a40f7571c266e74e80ae2e68aadd8a9fc7";
-
     # Home manager - always use unstable
     home-manager-unstable.url = "github:nix-community/home-manager/master";
     home-manager-unstable.inputs.nixpkgs.follows = "nixpkgs-unstable";

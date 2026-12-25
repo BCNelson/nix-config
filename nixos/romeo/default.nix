@@ -196,25 +196,6 @@ in
           };
         };
       };
-      "inventory.h.b.nel.family" = {
-        forceSSL = true;
-        enableACME = true;
-        acmeRoot = null;
-        extraConfig = ''
-          client_max_body_size 0;
-        '';
-        locations = {
-          "/" = {
-            proxyPass = "http://localhost:7745";
-          };
-          # Homebox sets its icon from JS and answers /favicon.ico with the
-          # app page (HTML, 200), so browsers and icon fetchers get nothing.
-          # Its real icon is /favicon.svg.
-          "= /favicon.ico" = {
-            proxyPass = "http://localhost:7745/favicon.svg";
-          };
-        };
-      };
       "photos.h.b.nel.family" = {
         forceSSL = true;
         enableACME = true;

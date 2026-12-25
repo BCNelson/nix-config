@@ -700,7 +700,7 @@ resource "porkbun_dns_record" "auth_nel_family-CNAME" {
   content = "public.whiskey.b.nel.family"
 }
 
-# notes    CNAME  h.b.nel.family.   (Trilium Notes sync server on romeo)
+# ota.phone  CNAME  h.b.nel.family.   (graphene-nix OTA server on romeo)
 #
 # No LAN override is needed for this one, unlike the nel.family services above:
 # romeo's unbound RPZ only covers the nel.family zone, but the hairpin rides the
@@ -708,23 +708,9 @@ resource "porkbun_dns_record" "auth_nel_family-CNAME" {
 # answering 192.168.3.7, and it consults that while chasing this CNAME, so LAN
 # clients land on romeo directly and WAN clients go through the h.b ingress.
 #
-# Certificates for this name are issued on ROMEO over Cloudflare DNS-01 (see
-# nixos/romeo/services/trilium.nix), not on whiskey where the other bcnelson.dev
-# name lives. The zone CAA above pins dns-01, which is what that uses.
-resource "cloudflare_record" "notes_bcnelson_dev-CNAME" {
-  zone_id         = "2afab945023de6634b53f500f6a537fe"
-  name            = "notes"
-  type            = "CNAME"
-  content         = "h.b.nel.family"
-  proxied         = false
-  allow_overwrite = true
-}
-
-# ota.phone  CNAME  h.b.nel.family.   (graphene-nix OTA server on romeo)
-#
-# Same shape as notes above: LAN clients hairpin to romeo through the h.b
-# redirect, WAN clients come in through the h.b ingress. Cert issued on romeo
-# over Cloudflare DNS-01 (nixos/romeo/services/graphene-ota.nix). Phones have
+# Certificates for this name are issued on ROMEO over Cloudflare DNS-01
+# (nixos/romeo/services/graphene-ota.nix), not on whiskey where git.bcnelson.dev
+# lives. The zone CAA above pins dns-01, which is what that uses. Phones have
 # this URL baked into their image, so it must outlive any move.
 resource "cloudflare_record" "ota_phone_bcnelson_dev-CNAME" {
   zone_id         = "2afab945023de6634b53f500f6a537fe"

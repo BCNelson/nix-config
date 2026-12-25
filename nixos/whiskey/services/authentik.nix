@@ -67,13 +67,6 @@ in {
     generator.script = "alnum";
   };
 
-  # OAuth2 client secret for the Trilium provider — same rekeyFile as
-  # nixos/romeo/services/trilium.nix, so the two sides can never drift.
-  age.secrets.trilium-oauth-client-secret = {
-    rekeyFile = ../../../secrets/store/shared/trilium_auth_client_secret.age;
-    generator.script = "alnum";
-  };
-
   # OAuth2 client secret for the tendant provider — same rekeyFile as
   # nixos/romeo/services/tendant.nix, so the two sides can never drift.
   age.secrets.tendant-oauth-client-secret = {
@@ -161,7 +154,6 @@ in {
       GRAFANA_SECRET = config.age.secrets.grafana-oauth-client-secret.path;
       OPENGYM_SECRET = config.age.secrets.opengym-oauth-client-secret.path;
       PEERTUBE_SECRET = config.age.secrets.peertube-oauth-client-secret.path;
-      TRILIUM_SECRET = config.age.secrets.trilium-oauth-client-secret.path;
       TENDANT_SECRET = config.age.secrets.tendant-oauth-client-secret.path;
       LINKWARDEN_SECRET = config.age.secrets.linkwarden-oauth-client-secret.path;
       AUDIOBOOKSHELF_SECRET = config.age.secrets.audiobookshelf-oauth-client-secret.path;
@@ -183,7 +175,6 @@ in {
       GRAFANA_OAUTH_CLIENT_SECRET=$GRAFANA_SECRET
       OPENGYM_OAUTH_CLIENT_SECRET=$OPENGYM_SECRET
       PEERTUBE_OAUTH_CLIENT_SECRET=$PEERTUBE_SECRET
-      TRILIUM_OAUTH_CLIENT_SECRET=$TRILIUM_SECRET
       TENDANT_OAUTH_CLIENT_SECRET=$TENDANT_SECRET
       LINKWARDEN_OAUTH_CLIENT_SECRET=$LINKWARDEN_SECRET
       AUDIOBOOKSHELF_OAUTH_CLIENT_SECRET=$AUDIOBOOKSHELF_SECRET

@@ -20,7 +20,6 @@ in {
     # ./jellyfin.nix
     ./fastenhealth.nix
     ./foundryvtt.nix
-    ./homebox.nix
     ./kobodl.nix
     ./libation.nix
     ./mealie.nix
@@ -29,7 +28,6 @@ in {
     ./thinClientBuilder.nix
     ./romm.nix
     ./syncthing.nix
-    ./node-red.nix
     ./frigate.nix
     ./gotosocial.nix
     ./matrix.nix
@@ -49,7 +47,6 @@ in {
     ./opengym.nix
     ./foreman.nix
     ./almanac.nix
-    ./trilium.nix
     ./peertube.nix
     ./factorio.nix
     ./tendant.nix

@@ -73,6 +73,8 @@ in {
       graphene-nix-ota-key.rekeyFile = ./secrets/graphene-nix/ota_key.age;
       graphene-nix-probe-pk8.rekeyFile = ./secrets/graphene-nix/probe_pk8.age;
       graphene-nix-spike-pass.rekeyFile = ./secrets/graphene-nix/spike_pass.age;
+      # Cloudflare DNS-01 token for the bcnelson.dev certs (see TLS below).
+      cloudflare_dns_api_token.rekeyFile = ../../../secrets/store/cloudflare_dns_api_token.age;
     }
     // lib.listToAttrs (map (app: lib.nameValuePair (secretName app) {rekeyFile = keyFile app;}) readyKeys);
 
@@ -236,10 +238,16 @@ in {
   # TLS / nginx
   #
   # bcnelson.dev is a Cloudflare zone, so this cert uses Cloudflare DNS-01
-  # instead of romeo's Porkbun default. The env file (and the token secret
-  # behind it) is declared in ./trilium.nix, which does the same for
-  # notes.bcnelson.dev.
+  # instead of romeo's Porkbun default. Same token file whiskey uses for
+  # git.bcnelson.dev, rekeyed for romeo. dnsResolver comes from the host-wide
+  # security.acme.defaults in ../default.nix, which every DNS-01 on romeo needs
+  # in order to bypass the local unbound.
   ##########################################################################
+  age-template.files."bcnelson-dev-cloudflare-acme-env" = {
+    vars.token = config.age.secrets.cloudflare_dns_api_token.path;
+    content = "CF_DNS_API_TOKEN=$token";
+  };
+
   security.acme.certs = lib.genAttrs [host installerHost attestationHost] (_: {
     dnsProvider = "cloudflare";
     environmentFile = config.age-template.files."bcnelson-dev-cloudflare-acme-env".path;
