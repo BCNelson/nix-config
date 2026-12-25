@@ -83,8 +83,8 @@ var Actions = map[string]string{
 	"journal":       "show the last auto-update run on a host",
 	"rerun-ci":      "re-run check.yml on main",
 	"rekey":         "re-encrypt secrets for every host (hardware key touch)",
-	"new-secrets":   "generate and rekey newly declared secrets (hardware key touch)",
-	"edit-secret":   "create or edit a hand-entered secret (hardware key touch)",
+	"new-secrets":   "generate newly declared secrets, then rekey anything still missing (key touch only if something is)",
+	"edit-secret":   "create or edit a hand-entered secret; also writes each host's rekeyed copy (key touch only to decrypt an existing secret)",
 	"unlock":        "unlock git-crypt (GPG key)",
 	"switch":        "activate this machine's configuration",
 }
@@ -131,7 +131,9 @@ func Build(cfg *config.Config, action, host, arg string) (Action, error) {
 		if arg == "" {
 			arg = "<path>.age"
 		}
-		return Action{Command: "agenix edit " + arg + " && just rekey", Why: why, NeedsKeyTouch: true}, nil
+		// Our patched agenix edit rekeys for every host itself
+		// (patches/agenix-rekey-rekey-on-write.patch).
+		return Action{Command: "agenix edit " + arg, Why: why, NeedsKeyTouch: true}, nil
 	case "unlock":
 		return Action{Command: "just unlock", Why: why, NeedsKeyTouch: true}, nil
 	case "switch":

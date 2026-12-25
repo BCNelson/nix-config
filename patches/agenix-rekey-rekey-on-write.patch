@@ -1,0 +1,243 @@
+diff -ruN a/apps/edit-view.nix b/apps/edit-view.nix
+--- a/apps/edit-view.nix
++++ b/apps/edit-view.nix
+@@ -10,6 +10,7 @@
+     ageMasterEncrypt
+     ageMasterDecrypt
+     validRelativeSecretPaths
++    rekeyFromPlaintextFunction
+     ;
+ 
+ in
+@@ -49,6 +50,9 @@
+     die "Please execute this script from your flake's root directory."
+   fi
+ 
++  ADD_TO_GIT=''${AGENIX_REKEY_ADD_TO_GIT-false}
++  ${rekeyFromPlaintextFunction}
++
+   POSITIONAL_ARGS=()
+   force=0
+   preview=0
+@@ -169,6 +173,11 @@
+     ${ageMasterEncrypt} -o "$ENCRYPTED_FILE" "$CLEARTEXT_FILE" \
+       || die "Failed to (re)encrypt edited file, original is left unchanged."
+     ${pkgs.coreutils}/bin/cp --no-preserve=all "$ENCRYPTED_FILE" "$FILE" # cp instead of mv preserves original attributes and permissions
++
++    # The plaintext is still at hand, so write the rekeyed copies now rather
++    # than making `agenix rekey` decrypt the new file again.
++    rekey_from_plaintext "$FILE" "$CLEARTEXT_FILE" \
++      || echo "[1;31mFailed to rekey $FILE for every host; run \`agenix rekey\`.[m" >&2
+   else
+     ${pkgs.coreutils}/bin/cat "$CLEARTEXT_FILE" \
+       || die "Cat returned unsuccessful exit status. Aborting."
+diff -ruN a/apps/generate.nix b/apps/generate.nix
+--- a/apps/generate.nix
++++ b/apps/generate.nix
+@@ -30,6 +30,7 @@
+     userFlakeDir
+     ageMasterDecrypt
+     ageMasterEncrypt
++    rekeyFromPlaintextFunction
+     ;
+ 
+   relativeToFlake =
+@@ -136,19 +137,27 @@
+         echo "[1;32m  Generating[m [34m"${escapeShellArg contextSecret.sourceFile}"[m [90m("${concatStringsSep "', '" (map escapeShellArg contextSecret.defs)}")[m"
+         mkdir -p "$(dirname ${escapeShellArg contextSecret.sourceFile})"
+ 
++        # Keep the plaintext (in a private temporary directory) long enough to
++        # write the rekeyed copies for every host that uses this secret, so
++        # that a new secret needs no `agenix rekey` and no master identity.
++        plaintext="$PLAINTEXT_DIR/secret"
+         {
+           ( ${contextSecret.script} ) || {
+             rc="$?"
+             exec 1>&-
+             die "Generator exited with status $rc."
+           }
+-        } | ${ageMasterEncrypt} -o ${escapeShellArg contextSecret.sourceFile} \
++        } | ${pkgs.coreutils}/bin/tee "$plaintext" | ${ageMasterEncrypt} -o ${escapeShellArg contextSecret.sourceFile} \
+           || die "Failed to generate or encrypt secret."
+ 
+         if [[ "$ADD_TO_GIT" == true ]]; then
+           git add ${escapeShellArg contextSecret.sourceFile} \
+             || die "Failed to add generated secret to git"
+         fi
++
++        rekey_from_plaintext ${escapeShellArg contextSecret.sourceFile} "$plaintext" \
++          || REKEY_FAILED=true
++        rm -f "$plaintext"
+       else
+         echo "[1;90m    Skipping[m [90m[already exists] "${escapeShellArg contextSecret.sourceFile}" ("${concatStringsSep "', '" (map escapeShellArg contextSecret.defs)}")[m"
+       fi
+@@ -256,8 +265,18 @@
+     die "Provided path matches no known secret: $secret"
+   done
+ 
++  ${rekeyFromPlaintextFunction}
++
++  PLAINTEXT_DIR=$(${pkgs.coreutils}/bin/mktemp -d -p "''${XDG_RUNTIME_DIR:-/tmp}" agenix-generate.XXXXXXXXXX)
++  trap 'rm -rf "$PLAINTEXT_DIR"' EXIT
++  REKEY_FAILED=false
++
+   ${orderedGenerationCommands}
+ 
++  if [[ "$REKEY_FAILED" == true ]]; then
++    echo "[1;31mSome generated secrets could not be rekeyed for every host; run \`agenix rekey\`.[m" >&2
++  fi
++
+   # Remove orphaned files, first index all known files
+   declare -A KNOWN_SECRETS_SET
+   for known in "''${KNOWN_SECRETS[@]}" ; do
+diff -ruN a/nix/lib.nix b/nix/lib.nix
+--- a/nix/lib.nix
++++ b/nix/lib.nix
+@@ -16,6 +16,7 @@
+     escapeShellArgs
+     filter
+     getExe
++    groupBy
+     hasPrefix
+     mapAttrsToList
+     removePrefix
+@@ -191,12 +192,139 @@
+       fi
+     '';
+   };
++
++  # Every place a master-encrypted file is rekeyed to, for hosts using local
++  # storage. Only paths and pubkeys are read here, never file contents: the
++  # file being written by `generate` or `edit` doesn't exist yet when the app
++  # is evaluated, so its hash (and with it the output name) is computed at
++  # runtime instead.
++  plaintextRekeyTargets = concatLists (
++    mapAttrsToList (
++      hostName: hostCfg:
++      let
++        rekey = hostCfg.config.age.rekey or { };
++        dir = relativeToFlake rekey.localStorageDir;
++      in
++      if
++        (rekey.storageMode or null) != "local"
++        || rekey.hostPubkey == "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq"
++        || dir == null
++      then
++        [ ]
++      else
++        concatLists (
++          mapAttrsToList (
++            _: secret:
++            let
++              file = if secret.rekeyFile == null then null else relativeToFlake secret.rekeyFile;
++            in
++            if file == null || secret.intermediary then
++              [ ]
++            else
++              [
++                {
++                  inherit
++                    hostName
++                    file
++                    dir
++                    ;
++                  inherit (secret) name;
++                  pubkey = removeSuffix "\n" rekey.hostPubkey;
++                  # Same formula as apps/rekey.nix (local storage), which hashes
++                  # the pubkey exactly as configured.
++                  pubkeyHash = builtins.hashString "sha256" rekey.hostPubkey;
++                }
++              ]
++          ) hostCfg.config.age.secrets
++        )
++    ) nodes
++  );
++
++  # Bash that defines `rekey_from_plaintext FILE PLAINTEXT`: after FILE (a
++  # master-encrypted secret) has been written and PLAINTEXT still holds its
++  # contents, write the rekeyed copy for every local-storage host that uses
++  # FILE, as `agenix rekey` would, but without decrypting FILE again (which is
++  # what needs the master identity). Stale copies of the same secret are
++  # removed. Uses ADD_TO_GIT if the caller sets it.
++  rekeyFromPlaintextFunction =
++    let
++      targetsByFile = groupBy (t: t.file) plaintextRekeyTargets;
++      writeTarget = t: ''
++        __agenix_write_rekeyed "$plaintext" "$file_hash" ${
++          escapeShellArgs [
++            t.pubkey
++            t.pubkeyHash
++            t.dir
++            t.name
++            t.hostName
++          ]
++        } || rc=1
++      '';
++    in
++    ''
++      # $1 plaintext file, $2 sha256 of the master file, $3 host pubkey (or
++      # recipients file), $4 sha256 of it as configured, $5 host storage dir,
++      # $6 secret name, $7 host name.
++      function __agenix_write_rekeyed() {
++        local plaintext="$1" file_hash="$2" pubkey="$3" pubkey_hash="$4" dir="$5" name="$6" host="$7"
++        local ident_hash out tmp f base recipient_opt=-r
++        if [[ "$pubkey" == /* ]]; then recipient_opt=-R; fi
++        ident_hash=$(printf '%s%s' "$pubkey_hash" "$file_hash" | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.coreutils}/bin/cut -c1-32)
++        out="$dir/$ident_hash-$name.age"
++
++        echo "[1;32m    Rekeying[m [90m''${host}:[34m''${name}[m" >&2
++        mkdir -p "$dir" || return
++        tmp=$(${pkgs.coreutils}/bin/mktemp "$dir/.tmp.agenix-rekey.XXXXXXXXXX") || return
++        # Same command as ageHostEncrypt.
++        if ! ${envPath} ${ageProgram} -e "$recipient_opt" "$pubkey" -o "$tmp" < "$plaintext"; then
++          rm -f "$tmp"
++          echo "[1;31mFailed to rekey ''${name} for ''${host}![m" >&2
++          return 1
++        fi
++        mv -f "$tmp" "$out" || return
++
++        # Drop the copy made from the previous version of this secret, exactly
++        # <32 hex>-<name>.age, which `agenix rekey` would remove as an orphan.
++        for f in "$dir"/*-"$name".age; do
++          [[ -e "$f" && "$f" != "$out" ]] || continue
++          base=$(basename "$f")
++          if [[ "''${base:32}" == "-$name.age" && "''${base:0:32}" =~ ^[0-9a-f]{32}$ ]]; then
++            rm -f -- "$f"
++          fi
++        done
++
++        if [[ "''${ADD_TO_GIT:-false}" == true ]]; then
++          git add -A -- "$dir" || return
++        fi
++      }
++
++      # $1 master-encrypted secret that was just written, $2 its plaintext.
++      function rekey_from_plaintext() {
++        local file plaintext="$2" file_hash rc=0
++        file="./$(${pkgs.coreutils}/bin/realpath -m --relative-to="$PWD" "$1")"
++        file_hash=$(${pkgs.coreutils}/bin/sha256sum "$1" | ${pkgs.coreutils}/bin/cut -d' ' -f1) || return
++        case "$file" in
++          ${concatStringsSep "\n" (
++            mapAttrsToList (file: targets: ''
++              ${escapeShellArg file})
++                ${concatMapStrings writeTarget targets}
++                ;;
++            '') targetsByFile
++          )}
++          *)
++            echo "[1;33mwarning:[m $file is not used by any host with local storage; nothing to rekey." >&2
++            ;;
++        esac
++        return "$rc"
++      }
++    '';
+ in
+ {
+   inherit userFlakeDir;
+   inherit relativeToFlake;
+   inherit validRelativeSecretPaths;
+   inherit mergedSecrets;
++  inherit rekeyFromPlaintextFunction;
+ 
+   # Premade shell commands to encrypt and decrypt secrets.
+   # NOTE: In order to keep compatibility with existing generator setups,

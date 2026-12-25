@@ -36,27 +36,36 @@ orphaned rekeyed files and who should fix each one.
    `secrets/store/shared/`); per-host service secrets live in
    `nixos/<host>/services/secrets/`. Optionally add
    `bitwarden = { name = "..."; uris = [ ... ]; };` to sync it to Bitwarden.
-2. `just generate-secrets` -- encrypts to the master keys, **no key touch**.
-3. `git add` the new `.age` (and any `.pub` the generator wrote alongside it).
-4. Hand the human: `just rekey`
-5. `git add secrets/hosts`, then commit everything with a pathspec.
+2. `just generate-secrets` -- **no key touch**. It encrypts to the master keys
+   and, because our agenix is patched
+   (`patches/agenix-rekey-rekey-on-write.patch`), also writes every host's
+   rekeyed copy in `secrets/hosts/`, and `git add`s both.
+3. `git add` any `.pub` the generator wrote alongside it.
+4. `nixcfg secrets-status <host>` should now say `ok`; commit everything with a
+   pathspec.
 
-Between steps 1 and 4 the host **will not evaluate** (its rekeyed file doesn't
-exist yet), so CI and `just check-host` fail for it. That's expected; don't
-"fix" it by removing the declaration.
+No `just rekey` is needed. Between steps 1 and 2 the host **will not
+evaluate** (its files don't exist yet), so CI and `just check-host` fail for
+it. That's expected; don't "fix" it by removing the declaration.
+
+`just rekey` (human, key touch) is still needed when a host is added or its
+host key changes, or when `secrets-status` reports `stale_or_missing_rekey`
+for a secret whose master file already exists.
 
 ## Add a hand-entered secret, or edit one
 
 Human-only (it decrypts or prompts for plaintext). Prepare the declaration
 (without a `generator`), then hand over, one line:
 
-`agenix edit nixos/<host>/services/secrets/<name>.age && just rekey`
+`agenix edit nixos/<host>/services/secrets/<name>.age`
 
-Then `git add` the `.age` and `secrets/hosts`, and commit with a pathspec.
+It writes each host's rekeyed copy too: no key touch for a new file, one (to
+decrypt) for an existing one. Then `git add` the `.age` and `secrets/hosts`,
+and commit with a pathspec.
 
 ## Rotate a generated secret
 
-Hand the human: `agenix generate -f -t <tag> && just rekey`
+Hand the human: `agenix generate -f -t <tag>`
 
 ## Using a secret in config
 

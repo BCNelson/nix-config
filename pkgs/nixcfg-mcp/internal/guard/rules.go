@@ -536,7 +536,7 @@ func ruleRecursiveSearch(c call) Decision {
 
 var keyTouchRecipes = map[string]string{
 	"rekey":             "rekeying decrypts every master secret with the human's hardware key.",
-	"new-secrets":       "this rekeys too, which needs the human's hardware key. Run `just generate-secrets` yourself, then hand over `just rekey`.",
+	"new-secrets":       "this also runs a full rekey, which can need the human's hardware key. Run `just generate-secrets` yourself: it writes each host's rekeyed copy of a new secret without one.",
 	"sync-secrets":      "syncing to Bitwarden decrypts every secret with the human's key and Bitwarden password.",
 	"unlock":            "git-crypt unlock needs the human's GPG key.",
 	"lock":              "locking git-crypt changes what every evaluation sees; the human does this.",

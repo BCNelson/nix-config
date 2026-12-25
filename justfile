@@ -297,11 +297,10 @@ generate-secrets:
     @echo "🔐 Generating age secrets..."
     agenix generate -a
 
-# agenix has no single command for this: `generate` only ever encrypts to the
-# master pubkeys (apps/generate.nix pipes the generator straight into
-# ageMasterEncrypt and discards the plaintext), so writing the per-host copies
-# needs a second pass that decrypts the master again -- which is the step that
-# wants the hardware key. Chaining them keeps a new secret to one key touch.
+# Our patched `agenix generate` (patches/agenix-rekey-rekey-on-write.patch)
+# writes each host's rekeyed copy itself, so the rekey here only does work --
+# and only wants the hardware key -- for copies still missing for some other
+# reason (a new host, a changed host key).
 
 # Generate newly-declared age secrets and rekey them for every host
 new-secrets:

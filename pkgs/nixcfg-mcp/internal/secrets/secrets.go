@@ -138,16 +138,19 @@ func Check(ctx context.Context, root, host, kind string) (*Report, error) {
 				s.State = "stale_or_missing_rekey"
 				needRekey = true
 			}
+		// Neither case below needs `just rekey`: our patched `agenix
+		// generate` / `agenix edit` (patches/agenix-rekey-rekey-on-write.patch)
+		// write each host's rekeyed copy along with the master file. Once the
+		// master is tracked, a copy that is still missing shows up as
+		// stale_or_missing_rekey above.
 		case fileExists(filepath.Join(root, s.RekeyFile)):
 			s.State = "untracked_master"
 			needAdd = append(needAdd, s.RekeyFile)
-			needRekey = true
 		default:
 			s.State = "missing_master"
 			if d.Generator {
 				needGenerate = true
 			}
-			needRekey = true
 		}
 		r.Secrets = append(r.Secrets, s)
 	}
@@ -161,19 +164,24 @@ func Check(ctx context.Context, root, host, kind string) (*Report, error) {
 	}
 
 	if needGenerate {
-		r.Fixes = append(r.Fixes, Fix{Actor: "agent", Command: "just generate-secrets", Why: "create the master files of newly declared generated secrets (no key touch)"})
+		r.Fixes = append(r.Fixes, Fix{Actor: "agent", Command: "just generate-secrets", Why: "create the master files of newly declared generated secrets and each host's rekeyed copy, and git add them (no key touch)"})
 	}
-	missingManual := false
+	var manualMasters []string
 	for _, s := range r.Secrets {
 		if s.State == "missing_master" && !s.Generator {
-			missingManual = true
-			r.Fixes = append(r.Fixes, Fix{Actor: "human", Command: "agenix edit " + s.RekeyFile, Why: s.Name + " has no master file and no generator: the human enters it", NeedsKeyTouch: true})
+			manualMasters = append(manualMasters, s.RekeyFile)
+			r.Fixes = append(r.Fixes, Fix{Actor: "human", Command: "agenix edit " + s.RekeyFile, Why: s.Name + " has no master file and no generator: the human enters it (a new file needs no key touch; it writes each host's rekeyed copy too)"})
 		}
+	}
+	if len(manualMasters) > 0 {
+		// A shared secret's copies land under every host that uses it,
+		// so track all of secrets/hosts, not just this host's directory.
+		r.Fixes = append(r.Fixes, Fix{Actor: "agent", Command: "git add " + strings.Join(manualMasters, " ") + " secrets/hosts", Why: "after the human's agenix edit: track the master file and the rekeyed copies it wrote, then commit with a pathspec"})
 	}
 	if len(needAdd) > 0 {
 		r.Fixes = append(r.Fixes, Fix{Actor: "agent", Command: "git add " + strings.Join(needAdd, " "), Why: "flakes only see tracked files"})
 	}
-	if needRekey || missingManual {
+	if needRekey {
 		r.Fixes = append(r.Fixes, Fix{Actor: "human", Command: "just rekey", Why: "encrypt the master files for each host into secrets/hosts/", NeedsKeyTouch: true})
 		r.Fixes = append(r.Fixes, Fix{Actor: "agent", Command: "git add secrets/hosts", Why: "after the rekey: track the new rekeyed files, then commit with a pathspec"})
 	}

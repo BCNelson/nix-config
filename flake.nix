@@ -279,7 +279,10 @@
       # `just rekey` cover every host uniformly. `makeSystemConfig` returns the
       # toplevel derivation with config in passthru; project just that attribute
       # rather than handing agenix-rekey a derivation to walk.
-      agenix-rekey = inputs.agenix-rekey.configure {
+      # lib/agenix-rekey.nix is upstream's `configure` with a patch that rekeys
+      # new and edited secrets without a key touch; see there.
+      agenix-rekey = import ./lib/agenix-rekey.nix {
+        inherit inputs;
         nixosConfigurations =
           self.nixosConfigurations
           // builtins.mapAttrs (_: cfg: { inherit (cfg) config; }) self.systemConfigs;

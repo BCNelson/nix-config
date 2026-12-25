@@ -63,9 +63,9 @@ List hosts: `nix eval .#nixosConfigurations --apply 'c: builtins.concatStringsSe
 | `just build-host <host>` | real build of a host's toplevel, no activation | agent |
 | `just fmt` | `nix fmt` = deadnix + statix (Alejandra is disabled in the formatter) | agent |
 | `just update` | `nix flake update` | agent (commit `flake.lock` with a pathspec) |
-| `just generate-secrets` | `agenix generate -a`; encrypts newly declared generated secrets to the master keys. No key touch | agent |
-| `just rekey` | `agenix rekey -a`; re-encrypts master secrets for every host into `secrets/hosts/`. **Key touch** (it does not generate keys) | human |
-| `just new-secrets` | generate + rekey. **Key touch** | human |
+| `just generate-secrets` | `agenix generate -a`; encrypts newly declared generated secrets to the master keys and writes each host's rekeyed copy (see Secrets). No key touch | agent |
+| `just rekey` | `agenix rekey -a`; re-encrypts master secrets for every host into `secrets/hosts/`. **Key touch** (it does not generate keys). Needed for a new host or changed host key, not a new secret | human |
+| `just new-secrets` | generate + rekey. **Key touch** only if something is still missing | human |
 | `just unlock` / `lock` | git-crypt via GPG. **Key touch** | human |
 | `git push origin main` | push; CI checks it and, if green, deploys it | agent |
 | `just push` / `pull` / `sync` | git with a token read from `sensitive.nix` (use plain `git push`) | human |
@@ -149,21 +149,30 @@ Two separate systems.
 `age.secrets.<name>.rekeyFile = ./secrets/<name>.age;` (optionally
 `generator.script`, `owner`, `mode`, `bitwarden = {...}`, or an
 `age-template.files` entry to splice it into an env file). The master file is
-encrypted to the YubiKey / Solo key; `just rekey` re-encrypts it for each host
-into `secrets/hosts/<host>/<hash>-<name>.age`, which the host decrypts at
+encrypted to the YubiKey / Solo key, and re-encrypted for each host into
+`secrets/hosts/<host>/<hash>-<name>.age`, which the host decrypts at
 activation into `/run/agenix`.
 
-- **New generated secret** (agent does most of it): declare it with a
-  `generator`, run `just generate-secrets` (no touch), `git add` the new `.age`
-  (and any `.pub` the generator writes), then hand the human `just rekey`, then
-  `git add secrets/hosts` and commit everything with a pathspec.
-- **New hand-entered secret or edit**: human-only. Hand them
-  `agenix edit <path>.age` followed by `just rekey`; you then `git add` and commit.
-- **Rotate a generated secret**: human: `agenix generate -f -t <tag>` then
-  `just rekey`.
-- A host **does not evaluate** between declaring a secret and rekeying it (the
-  rekeyed file is missing). `nixcfg secrets-status <host>` shows what is missing
-  or stale and who needs to do what, without decrypting anything.
+Our `agenix generate` and `agenix edit` are patched
+(`patches/agenix-rekey-rekey-on-write.patch`, wired in `lib/agenix-rekey.nix`)
+to write those per-host copies themselves while they still hold the plaintext,
+so a new or edited secret needs no `just rekey` and no extra key touch.
+`just rekey` (key touch) is still how a **new host or a changed host key** gets
+its copies of existing secrets.
+
+- **New generated secret** (agent, no human step): declare it with a
+  `generator`, run `just generate-secrets` (no touch; it encrypts, writes every
+  host's copy and `git add`s both), `git add` any `.pub` the generator writes,
+  and commit everything with a pathspec.
+- **New hand-entered secret or edit**: human-only (they type or see the
+  plaintext). Hand them `agenix edit <path>.age` (no touch for a new file, one
+  to decrypt an existing one); you then `git add <path>.age secrets/hosts` and
+  commit.
+- **Rotate a generated secret**: human: `agenix generate -f -t <tag>`.
+- A host **does not evaluate** between declaring a secret and generating or
+  entering it (the files are missing). `nixcfg secrets-status <host>` shows
+  what is missing or stale and who needs to do what, without decrypting
+  anything.
 
 **git-crypt (`**/sensitive.nix`, evaluation-time values).** Read through
 `libx.getSecret` / `getSecretWithDefault`. When the repo is locked (as in CI),
