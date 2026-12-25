@@ -23,6 +23,13 @@
 
   networking.firewall.allowedTCPPorts = [ 80 443 ];
 
+  # whiskey holds the shared CrowdSec ban list (roles/crowdsec); romeo's engine
+  # and firewall bouncer report to it over the tailnet.
+  services.bcnelson.crowdsec = {
+    central = true;
+    remotes = [ "romeo-2" ];
+  };
+
   # whiskey's sshd faces the internet (port 22 stays open for Forgejo's git
   # over ssh, which is key-only) and was taking ~6k password guesses a day,
   # some at bcnelson, who has a password and passwordless sudo. Nobody logs
