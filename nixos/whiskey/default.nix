@@ -16,6 +16,7 @@
       ./services/healthchecks.nix
       ./services/vaultwarden.nix
       ./services/authentik.nix
+      ./services/crowdsec-authentik.nix
       ./services/monitoring.nix
       ./services/alerting.nix
     ];

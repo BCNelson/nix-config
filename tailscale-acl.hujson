@@ -64,7 +64,10 @@
 		{"action": "accept", "src": ["whiskey", "whiskey6"], "dst": ["romeo:443", "romeo6:443"]},
 		// foreman's triage agents on romeo query Prometheus and Loki through the
 		// read-only Grafana MCP server on whiskey (nixos/whiskey/services/grafana-mcp.nix).
-		{"action": "accept", "src": ["romeo", "romeo6"], "dst": ["whiskey:8765", "whiskey6:8765"]}
+		{"action": "accept", "src": ["romeo", "romeo6"], "dst": ["whiskey:8765", "whiskey6:8765"]},
+		// romeo's CrowdSec engine and firewall bouncer use the central CrowdSec
+		// API on whiskey, so both hosts share one ban list (nixos/_mixins/roles/crowdsec).
+		{"action": "accept", "src": ["romeo", "romeo6"], "dst": ["whiskey:8111", "whiskey6:8111"]}
 	],
 	// Josiah's family VPN, routed out through vor. Committed 2026-01-21 and never
 	// once applied: every run of the ACL sync since has failed on a dead
