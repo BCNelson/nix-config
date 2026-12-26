@@ -255,6 +255,9 @@
       overlays = import ./overlays { inherit inputs; };
       nixosModules = import ./modules/nixos;
       homeModules = import ./modules/home-manager;
+      # Temporary nixpkgs workarounds and how to tell they're obsolete; read by
+      # foreman's workaround-cleanup workflow.
+      workarounds = import ./lib/workarounds.nix { inherit inputs; };
 
       # Standalone home-manager for non-NixOS hosts
       homeConfigurations = {

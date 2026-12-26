@@ -21,6 +21,7 @@
     # renamed status API (GIT_STATUS_OPT_*, git_status_foreach_ext) nix 2.35's
     # fetchers don't compile against. Build it on the regular libgit2, as in
     # https://github.com/NixOS/nixpkgs/issues/606560; drop once that's fixed.
+    # workaround: devenv-libgit2
     devenv = prev.devenv.override {
       nixVersions = prev.nixVersions // {
         nixComponents_git = prev.nixVersions.nixComponents_git.overrideScope (
@@ -31,16 +32,18 @@
 
     pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
       (_: pyprev: {
-        moviepy = pyprev.moviepy.overridePythonAttrs { doCheck = false; };
+        moviepy = pyprev.moviepy.overridePythonAttrs { doCheck = false; }; # workaround: moviepy-tests
 
         # nixpkgs PR 607160 (merged 2026-12-26, not yet in nixos-unstable):
         # hid-parser pins flit_core < 4 but builds fine with 4.2. Needed for
-        # solaar on sierra. Drop once the channel has it (this then fails
-        # with --replace-fail, which is the reminder).
+        # solaar on sierra. --replace-quiet so it turns into a no-op rather
+        # than a build failure once the channel has the fix; foreman's
+        # workaround-cleanup then removes it (lib/workarounds.nix).
+        # workaround: hid-parser-flit
         hid-parser = pyprev.hid-parser.overridePythonAttrs (old: {
           postPatch = (old.postPatch or "") + ''
             substituteInPlace pyproject.toml \
-              --replace-fail "'flit_core >=3.2,<4'" "'flit_core'"
+              --replace-quiet "'flit_core >=3.2,<4'" "'flit_core'"
           '';
         });
       })

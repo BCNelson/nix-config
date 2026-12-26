@@ -1,0 +1,204 @@
+# Remove temporary nixpkgs workarounds once nixpkgs no longer needs them.
+#
+# lib/workarounds.nix lists each workaround with a probe and a check;
+# .forgejo/scripts/obsolete-workarounds.sh decides, deterministically, which
+# are obsolete (cache.nixos.org has the probe, or it builds). Only when there
+# is something to remove does an agent run: it undoes those workarounds at
+# their `# workaround: <id>` markers. foreman re-runs check-hosts, then opens
+# (or updates) one PR on a fixed branch and auto-merges it when it only
+# touches the files those workarounds name; otherwise it waits for bcnelson's
+# Approve in Forgejo. CI still gates the deploy.
+#
+# Inputs (all optional):
+#   dry_run   stop after the verified removal: no push, no PR, no merge
+name: workaround-cleanup
+description: Remove nixpkgs workarounds (lib/workarounds.nix) that nixpkgs has caught up with.
+triggers:
+  # After the daily flake bump (.forgejo/workflows/update.yml, 09:00 UTC) has
+  # had time to land.
+  - cron: {schedule: "0 30 11 * * *"}
+  - manual: {}
+concurrency: {key: "'nix-config'", max: 1}
+singleton: {key: "'workaround-cleanup'"}
+
+steps:
+  - id: checkout
+    kind: git.checkout
+    with:
+      repo: bcnelson/nix-config
+      ref: main
+      branch: foreman/workaround-cleanup
+      fresh: true
+      depth: 1
+
+  - id: find
+    kind: shell.run
+    needs: [checkout]
+    timeout: 90m
+    with:
+      env: {BUILD_TIMEOUT: "3600"}
+      cmd: |
+        cd repo
+        .forgejo/scripts/obsolete-workarounds.sh > ../obsolete.json
+        cat ../obsolete.json
+      parse: {result: "json:obsolete.json"}
+
+  - id: nothing
+    kind: transform
+    needs: [find]
+    if: "size(steps.find.output.result.obsolete) == 0"
+    with: {value: "every workaround is still needed"}
+
+  - id: remove
+    kind: agent.run
+    needs: [find]
+    if: "size(steps.find.output.result.obsolete) > 0"
+    timeout: 45m
+    retry: {max_attempts: 2, backoff: 1m}
+    with:
+      driver: codex
+      connection: proxy
+      model: gpt-6.2-sol
+      sandbox: workspace-write
+      cwd: repo
+      trust: repo
+      session_key: "workaround-cleanup/{{ run.date }}"
+      env: {CHECK_JOBS: "3"}
+      prompt: |
+        This is the NixOS flake in the current directory. lib/workarounds.nix
+        lists temporary workarounds for nixpkgs breakage; these ones are no
+        longer needed (nixpkgs builds the affected package again):
+
+        {% for w in steps.find.output.result.obsolete %}
+        - id `{{ w.id }}`: {{ w.description }}
+          files: {{ w.files | join(", ") }}
+          to undo: {{ w.undo }}
+        {% endfor %}
+
+        For each id above, and only those:
+        1. Undo it at the lines marked `# workaround: <id>` in its files,
+           as "to undo" says, including the comments that explain it.
+        2. Remove its entry from lib/workarounds.nix.
+        Then, if nothing references `nixpkgs-last-good` any more (check with
+        `rg nixpkgs-last-good -g '*.nix'`), delete that input and its comment
+        from flake.nix and run `nix flake lock` to drop it from flake.lock.
+        Leave every other workaround exactly as it is. Follow AGENTS.md; never
+        touch sensitive.nix or anything under secrets/. Do not commit;
+        foreman commits. Check with
+        `nix build .#nixosConfigurations.sierra-2.config.system.build.toplevel --dry-run`
+        (and romeo-2 if you changed a romeo file).
+        {% if feedback.remove and feedback.remove.from == 'verify' %}
+        Your previous attempt fails the gate:
+        {{ feedback.remove.error.data.tail }}
+        {% elif feedback.remove %}
+        The reviewer asked for changes: {{ feedback.remove.output.note }}
+        {% endif %}
+      output_schema:
+        type: object
+        additionalProperties: false
+        required: [removed, summary, confidence]
+        properties:
+          removed: {type: array, items: {type: string}}
+          summary: {type: string}
+          confidence: {type: string, enum: [low, med, high]}
+
+  # The gate, independent of the agent: every host still evaluates, and no
+  # marker of a removed workaround is left behind.
+  - id: verify
+    kind: shell.run
+    needs: [remove]
+    timeout: 45m
+    loop_back: {to: remove, max_iters: 3}
+    with:
+      env:
+        CHECK_JOBS: "3"
+        IDS: "{{ steps.find.output.result.obsolete | map(attribute='id') | join(' ') }}"
+      cmd: |
+        cd repo
+        for id in $IDS; do
+          if grep -rn --include='*.nix' "workaround: $id\$" . ; then
+            echo "marker for $id still present"; exit 1
+          fi
+        done
+        CHECK_FLAKE=. .forgejo/scripts/check-hosts.sh
+
+  - id: diff
+    kind: shell.run
+    needs: [verify]
+    with: {cmd: "cd repo && git status --short && git diff --stat"}
+
+  - id: push
+    kind: git.commit_push
+    needs: [diff]
+    if: "steps.verify.status == 'completed' && !(has(input.dry_run) && input.dry_run == true)"
+    with:
+      message: "chore(workarounds): drop {{ steps.find.output.result.obsolete | map(attribute='id') | join(', ') }}"
+      force: true
+
+  - id: pr
+    kind: forge.open_pr
+    needs: [push]
+    with:
+      repo: bcnelson/nix-config
+      head: "{{ steps.push.output.branch }}"
+      base: main
+      title: "chore(workarounds): drop {{ steps.find.output.result.obsolete | map(attribute='id') | join(', ') }}"
+      body: |
+        nixpkgs no longer needs these workarounds (lib/workarounds.nix):
+        {% for w in steps.find.output.result.obsolete %}
+        - `{{ w.id }}`: {{ w.description }}
+        {% endfor %}
+
+        {{ steps.remove.output.output.summary }}
+
+        Still needed: {% for k in steps.find.output.result.kept %}`{{ k.id }}` ({{ k.reason }}); {% endfor %}
+
+        foreman re-ran check-hosts before opening this: {{ run.url }}
+
+  # Auto-merge only a pure removal: the files are those the removed
+  # workarounds name, plus the manifest and (for the pinned input) flake.nix
+  # and flake.lock.
+  - id: auto_merge
+    kind: forge.merge_pr
+    needs: [pr]
+    if: >-
+      steps.pr.status == 'completed'
+      && steps.remove.output.output.confidence == 'high'
+      && steps.pr.output.files.all(f,
+           f == 'lib/workarounds.nix' || f == 'flake.nix' || f == 'flake.lock'
+           || steps.find.output.result.obsolete.exists(w, f in w.files))
+      && steps.pr.output.lines_changed < 200
+    with: {repo: bcnelson/nix-config, pr: "{{ steps.pr.output.number }}"}
+
+  - id: approve
+    kind: wait.approval
+    needs: [auto_merge]
+    if: "steps.auto_merge.status == 'skipped' && steps.pr.status == 'completed'"
+    loop_back: {to: remove, max_iters: 2, when: "steps.approve.status == 'completed' && steps.approve.output.action == 'revise'"}
+    with:
+      title: "Merge the workaround cleanup? PR #{{ steps.pr.output.number }}"
+      message: "{{ steps.remove.output.output.summary }} ({{ steps.pr.output.url }})"
+      form: {action: [merge, revise, close]}
+      timeout: 72h
+      step_up: true
+      forge:
+        url: https://git.bcnelson.dev
+        repo: bcnelson/nix-config
+        pr: "{{ steps.pr.output.number }}"
+        approvers: [bcnelson]
+
+  - id: approved_merge
+    kind: forge.merge_pr
+    needs: [approve]
+    if: "steps.approve.status == 'completed' && steps.approve.output.action == 'merge'"
+    with: {repo: bcnelson/nix-config, pr: "{{ steps.pr.output.number }}"}
+
+  - id: report
+    kind: forge.comment
+    needs: [auto_merge, approved_merge]
+    if: "steps.auto_merge.status == 'completed' || steps.approved_merge.status == 'completed'"
+    with:
+      repo: bcnelson/nix-config
+      issue: "{{ steps.pr.output.number }}"
+      key: workaround-cleanup
+      body: "Merged by foreman ({{ run.url }}). CI now gates the deploy."
