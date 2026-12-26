@@ -53,6 +53,17 @@ in
     etc."nvme/hostid".text = "${hostId}\n";
   };
 
+  # Cap the request size on romeo's namespace (both the multipath head
+  # nvme1n1 and its path node nvme1c1n1; matched by wwid, which is the fixed
+  # nsUuid). nvmet-tcp advertises no MDTS, so the host allows 32 MiB requests
+  # and merges 1 MiB writes up to ~15 MiB; romeo's nvmet_tcp (6.12) rejects
+  # those with "failed to map data" (sc 0xf, Data SGL Length Invalid, DNR) and
+  # the write fails with EIO (fio baseline 2026-12-25). 1 MiB is far above
+  # anything bcachefs issues (extents <=128k, btree nodes 256k).
+  services.udev.extraRules = ''
+    ACTION=="add|change", SUBSYSTEM=="block", ATTR{wwid}=="uuid.88146c10-da91-4697-adec-8fe874d79d43", ATTR{queue/max_sectors_kb}="1024"
+  '';
+
   # Not wantedBy anything yet: until the pool exists it is started by hand
   # (`systemctl start nvme-connect-sierra-tier`). The /home/storage mount will
   # pull it in with x-systemd.requires once the pool is built.
