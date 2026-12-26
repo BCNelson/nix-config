@@ -1,10 +1,12 @@
-{ pkgs, ... }:
+{ inputs, ... }:
 {
   services.ollama = {
     enable = true;
     host = "127.0.0.1";
     port = 11434;
-    package = pkgs.ollama-vulkan;
+    # Pinned: nixpkgs' ollama-vulkan 0.40.25 fails to build (see the
+    # nixpkgs-last-good input in flake.nix). Back to pkgs.ollama-vulkan when fixed.
+    package = inputs.nixpkgs-last-good.legacyPackages.x86_64-linux.ollama-vulkan;
     environmentVariables = {
       # Enable Vulkan backend (RADV on the AMD Radeon GPU)
       OLLAMA_VULKAN = "1";

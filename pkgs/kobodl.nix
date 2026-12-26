@@ -19,11 +19,13 @@ python3Packages.buildPythonApplication rec {
   ];
 
   # Upstream pins hard (flask == 3.1.1, dataclasses-json < 0.6, tabulate < 0.9,
-  # setuptools < 79); nixpkgs carries newer ones. `dataclasses` is the stdlib
-  # backport for Python < 3.7 and has no nixpkgs attribute at all.
+  # setuptools < 79, pycryptodome < 4); nixpkgs carries newer ones.
+  # `dataclasses` is the stdlib backport for Python < 3.7 and has no nixpkgs
+  # attribute at all.
   pythonRelaxDeps = [
     "dataclasses-json"
     "flask"
+    "pycryptodome"
     "setuptools"
     "tabulate"
   ];

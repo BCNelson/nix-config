@@ -9,6 +9,15 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable";
     nixpkgs-unstable-small.url = "github:nixos/nixpkgs/nixos-unstable-small";
+    # TEMPORARY: a nixpkgs rev (nixos-unstable-small, 2026-12-17) where all of
+    # these build and are cached, for packages that current nixpkgs breaks and
+    # that have no fix in nixpkgs yet. Users: ollama-vulkan on sierra and romeo,
+    # whisper-cpp-vulkan for herdr-voice on sierra (both: llama.cpp's Vulkan
+    # backend now downloads shaderc inside the build sandbox; nixpkgs PR
+    # 606755 is open), and absync on sierra (an old crate no longer compiles
+    # with the newer rustc). Move each back to pkgs once it builds there, then
+    # delete this input.
+    nixpkgs-last-good.url = "github:nixos/nixpkgs/082643466abda56ec087bdb1279e1e1777d9c5ca";
     # Not used by any host: published in the registry as `nixpkgs-stable` for
     # direnv's `use devenv_shared`, so every dev shell builds on one stable
     # release (lib/default.nix). Bump the release here when a new one lands.
@@ -166,7 +175,20 @@
       supportedSystems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin" ];
 
       channels.nixpkgs.input = inputs.nixpkgs;
-      channels.nixpkgs-unstable.input = inputs.nixpkgs-unstable;
+      # Every host defaults to this channel (lib/default.nix mkHost). The
+      # patches are build fixes merged to master 2026-12-26 but
+      # not yet in nixos-unstable; drop each once the channel has it:
+      #   607160 python3Packages.hid-parser (solaar on sierra)
+      #   607168 platformio: remove marshmallow override (sierra's udev rules)
+      #   607502 prusa-slicer: fix build with newer clang (sierra)
+      channels.nixpkgs-unstable = {
+        input = inputs.nixpkgs-unstable;
+        patches = [
+          ./patches/607160.patch
+          ./patches/607168.patch
+          ./patches/607502.patch
+        ];
+      };
       channels.nixpkgs-unstable-small.input = inputs.nixpkgs-unstable-small;
       channels.nixpkgs-unstable-small-patched = {
         input = inputs.nixpkgs-unstable-small;

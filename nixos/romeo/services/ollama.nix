@@ -1,4 +1,4 @@
-{pkgs, ...}: {
+{inputs, ...}: {
   services.ollama = {
     enable = true;
     # The nginx vhost at the bottom of this file is the only remote entry
@@ -64,7 +64,9 @@
       # returns a constant for every pair, which reads as a perfect match.
       "nomic-embed-text"
     ];
-    package = pkgs.ollama-vulkan;
+    # Pinned: nixpkgs' ollama-vulkan 0.40.25 fails to build (see the
+    # nixpkgs-last-good input in flake.nix). Back to pkgs.ollama-vulkan when fixed.
+    package = inputs.nixpkgs-last-good.legacyPackages.x86_64-linux.ollama-vulkan;
     environmentVariables = {
       # Enable Vulkan backend
       OLLAMA_VULKAN = "1";

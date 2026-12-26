@@ -76,7 +76,9 @@ in
     # ABSync: AudioBookshelf -> USB MP3 players / Yoto cards (flake input
     # `absync`). Built against our pkgs rather than the flake's packages output,
     # so it shares FFmpeg etc. with everything else here.
-    (pkgs.callPackage "${inputs.absync}/nix/package.nix" { })
+    # Pinned to nixpkgs-last-good (flake.nix): an old crate in its lockfile no
+    # longer compiles with today's rustc (const-eval overflow, E0080).
+    (inputs.nixpkgs-last-good.legacyPackages.x86_64-linux.callPackage "${inputs.absync}/nix/package.nix" { })
     # oscar-rebuild: applies phones/*.nix (androidConfigurations in flake.nix)
     # to a phone over USB, approved on the phone. The udev rules it needs are
     # in nixos/sierra/default.nix.

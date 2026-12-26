@@ -1,7 +1,10 @@
 { lib, python3Packages, fetchFromGitHub }:
 
 python3Packages.buildPythonApplication rec {
-  pname = "spec-kit";
+  # The Python project is "specify-cli" (pyproject.toml); nixpkgs'
+  # pythonMetadataCheckPhase requires pname to match it. The repo, attr name
+  # and this file stay spec-kit.
+  pname = "specify-cli";
   version = "0.8.0";
 
   src = fetchFromGitHub {
