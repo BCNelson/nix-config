@@ -23,6 +23,23 @@
 
   networking.firewall.allowedTCPPorts = [ 80 443 ];
 
+  # The nixpkgs nginx module runs gixy over the generated config at build time,
+  # and since the flake.lock bump it fails the nginx.conf derivation (and so the
+  # whole toplevel) on two deliberate patterns here: authentik.nix's
+  # /outpost.goauthentik.io sets its own proxy_set_header lines (it must, to
+  # pass X-Forwarded-Host through; proxy_set_header_redefinition), and
+  # forgejo.nix turns away Meta's crawler with an `if` on the User-Agent
+  # (if_is_evil). Setting `skips` replaces nixpkgs' defaults, so they are
+  # repeated first.
+  services.nginx.checkConfig.skips = [
+    "default_server_flag"
+    "try_files_is_evil_too"
+    "proxy_buffering_off"
+    "ssl_ecdh_curve"
+    "if_is_evil"
+    "proxy_set_header_redefinition"
+  ];
+
   # whiskey holds the shared CrowdSec ban list (roles/crowdsec); romeo's engine
   # and firewall bouncer report to it over the tailnet.
   services.bcnelson.crowdsec = {
