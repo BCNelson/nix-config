@@ -88,11 +88,13 @@
 		// `tailscale whois` on the connecting address and lets it in only if a
 		// grant gives it nel.family/cap/krdp with the RDP user in `users`. The
 		// password the client sends is ignored. Both sierra addresses, so the
-		// capability is there whichever one the client dials.
+		// capability is there whichever one the client dials. 3389 is the
+		// whole desktop (the phone); 3390 and 3391 are one server per monitor
+		// (left, right) for redo-3's sierra-desktops.
 		{
 			"src": ["group:admin"],
 			"dst": ["sierra", "sierra6"],
-			"ip":  ["tcp:3389"],
+			"ip":  ["tcp:3389-3391"],
 			"app": {
 				"nel.family/cap/krdp": [{"users": ["bcnelson"]}]
 			}

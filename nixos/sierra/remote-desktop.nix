@@ -63,6 +63,27 @@ let
   # log in. The name is arbitrary, but must sit under a domain I control.
   krdpCapability = "nel.family/cap/krdp";
 
+  # The per-monitor servers (below). Ports must match sierra-desktops on the
+  # client and the KRDP grant in tailscale-acl.hujson.
+  perMonitorServers = {
+    left = { index = 0; port = 3390; };
+    right = { index = 1; port = 3391; };
+  };
+
+  krdpMonitorService = side:
+    let m = perMonitorServers.${side}; in {
+      description = "KRDP server for sierra's ${side} monitor (port ${toString m.port})";
+      wantedBy = [ "graphical-session.target" ];
+      partOf = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" "krdp-setup.service" ];
+      requires = [ "krdp-setup.service" ];
+      serviceConfig = {
+        ExecStart = "${pkgs.kdePackages.krdp}/bin/krdpserver --plasma --monitor ${toString m.index} --port ${toString m.port} --quality 100";
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+    };
+
   krdpTailscaleAuth = pkgs.writeShellApplication {
     name = "krdp-tailscale-auth";
     runtimeInputs = [ tailscale pkgs.jq pkgs.util-linux pkgs.coreutils ];
@@ -219,5 +240,25 @@ in
     };
   };
 
-  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 3389 ];
+  # One more server per monitor, for desktop clients (redo-3's
+  # `sierra-desktops`, home-manager/bcnelson/_mixins/sierra-desktops.nix).
+  # KRDP sends a single stream and has no RDP multi-monitor support, so the
+  # way to get each screen at its own full resolution, instead of both
+  # squeezed into one 2560-wide strip, is one server per screen, each on its
+  # own port. The phone keeps 3389 and the capped whole-desktop stream.
+  #
+  # --monitor is an index into Qt's screen list, which here is DP-2 (left)
+  # then DP-3 (right), not kscreen-doctor's numbering. Unplugging a monitor
+  # shifts it. The same Tailscale PAM check and TLS certificate apply (the
+  # settings file is shared and only read; krdp-setup writes it, once per
+  # start of any of them). --quality 100 is the upper bound of the adaptive
+  # quality: these clients are on fast links and text should stay sharp.
+  #
+  # Same binary as the main server, so KWin grants it the same privileged
+  # screencast interfaces (keyed on the executable path).
+  systemd.user.services.krdp-monitor-left = krdpMonitorService "left";
+  systemd.user.services.krdp-monitor-right = krdpMonitorService "right";
+
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts =
+    [ 3389 ] ++ lib.mapAttrsToList (_: m: m.port) perMonitorServers;
 }

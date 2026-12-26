@@ -11,6 +11,7 @@
     ./_mixins/herdr/desktop.nix # trial, alongside the herdr TUI
     ./_mixins/herdr/busybar.nix # BUSY Bar on the desk, over USB
     ./_mixins/firefox-home-tailnet.nix # Personal profile -> home tailnet via sidetail
+    ./_mixins/sierra-desktops.nix # sierra's monitors as virtual desktops, over sidetail
     ./_mixins/mcp/aws/support.nix
     ./_mixins/mcp/aws/cloudwatch.nix
     ./_mixins/mcp/datadog.nix
