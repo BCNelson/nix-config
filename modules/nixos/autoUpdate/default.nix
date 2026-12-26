@@ -152,6 +152,14 @@ in
       timerConfig = {
         OnBootSec = "1min";
         OnUnitActiveSec = cfg.refreshInterval;
+        # OnBootSec/OnUnitActiveSec are monotonic: if the single boot elapse is
+        # missed during a slow reboot, nothing ever arms the timer again and
+        # the host stays silent for hours (vor, 2026-12-18 and 12-26: ~8h with
+        # no run). A wall-clock trigger re-fires at the next hour regardless;
+        # Persistent only has an effect on calendar timers. Running service
+        # is not restarted by extra triggers, so this is harmless for hosts
+        # with a shorter refreshInterval.
+        OnCalendar = "hourly";
         Persistent = true;
       };
       wantedBy = [ "timers.target" ];
