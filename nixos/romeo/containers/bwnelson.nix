@@ -111,6 +111,12 @@ in
 
       time.timeZone = "America/Los_Angeles";
 
+      # Installing python3 pulls in its HTML manual (python3.doc), which
+      # fails to build on 2026-12-26 nixpkgs-unstable (nixpkgs issue 607229,
+      # fixed by PR 607275, not yet in the channel). Skip /share/doc here until
+      # then; man pages are a separate option and stay.
+      documentation.doc.enable = false; # workaround: python-doc
+
       environment.systemPackages = with pkgs; [
         # cyclus lives here, via conda-forge. See docs/guest-container.md.
         micromamba
