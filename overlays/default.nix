@@ -46,13 +46,6 @@
       })
     ];
 
-    # nixpkgs PR 607502 (merged 2026-12-26, not yet in nixos-unstable): the
-    # backport of PrusaSlicer eb049a6 so it builds with the newer clang.
-    # Drop once the channel has it.
-    prusa-slicer = prev.prusa-slicer.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ ../patches/prusa-slicer-fix-clang-warnings.patch ];
-    });
-
     # gdal 3.13.1's zarr sharding test expects a `zarr.json.gmac` sidecar that
     # isn't produced in the `useMinimalFeatures = true` build (pulled in by
     # vtk -> freecad), so it fails with `assert None is not None` in
