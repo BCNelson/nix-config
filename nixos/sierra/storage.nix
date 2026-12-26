@@ -64,9 +64,16 @@ in
     ACTION=="add|change", SUBSYSTEM=="block", ATTR{wwid}=="uuid.88146c10-da91-4697-adec-8fe874d79d43", ATTR{queue/max_sectors_kb}="1024"
   '';
 
-  # Not wantedBy anything yet: until the pool exists it is started by hand
-  # (`systemctl start nvme-connect-sierra-tier`). The /home/storage mount will
-  # pull it in with x-systemd.requires once the pool is built.
+  # Checksums are only verified on read; a monthly scrub finds rot in data
+  # nothing has read (and on romeo's tier, which has a single replica).
+  services.bcachefs.autoScrub = {
+    enable = true;
+    fileSystems = [ "/home/storage" ];
+    interval = "monthly";
+  };
+
+  # Not wantedBy anything: the /home/storage mount (2.hardware-configuration.nix)
+  # pulls it in with x-systemd.requires.
   systemd.services.nvme-connect-sierra-tier = {
     description = "Connect romeo's NVMe/TCP cold tier";
     after = [ "network-online.target" ];

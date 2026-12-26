@@ -37,10 +37,22 @@
       fsType = "vfat";
     };
 
+  # bcachefs pool: SATA SSD + romeo's zvol over NVMe/TCP (see storage.nix).
+  # nofail: if romeo is unreachable at boot the connect unit fails and sierra
+  # boots without /home/storage instead of dropping to emergency mode.
+  # The by-uuid link names only one member (whichever udev saw last, usually
+  # the SSD at boot), so also wait for romeo's namespace node itself; without
+  # it the mount can race the NVMe/TCP namespace appearing and fail.
   fileSystems."/home/storage" =
     {
-      device = "/dev/disk/by-uuid/17884a7b-cb8c-4257-956b-786077b61c14";
-      fsType = "btrfs";
+      device = "UUID=1d2554dd-391f-4eb5-b025-afb3e5bfc845";
+      fsType = "bcachefs";
+      options = [
+        "nofail"
+        "x-systemd.requires=nvme-connect-sierra-tier.service"
+        "x-systemd.requires=/dev/disk/by-id/nvme-uuid.88146c10-da91-4697-adec-8fe874d79d43"
+        "x-systemd.device-timeout=30s"
+      ];
     };
 
   swapDevices = [ ];
