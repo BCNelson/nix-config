@@ -32,8 +32,26 @@
     pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
       (_: pyprev: {
         moviepy = pyprev.moviepy.overridePythonAttrs { doCheck = false; };
+
+        # nixpkgs PR 607160 (merged 2026-12-26, not yet in nixos-unstable):
+        # hid-parser pins flit_core < 4 but builds fine with 4.2. Needed for
+        # solaar on sierra. Drop once the channel has it (this then fails
+        # with --replace-fail, which is the reminder).
+        hid-parser = pyprev.hid-parser.overridePythonAttrs (old: {
+          postPatch = (old.postPatch or "") + ''
+            substituteInPlace pyproject.toml \
+              --replace-fail "'flit_core >=3.2,<4'" "'flit_core'"
+          '';
+        });
       })
     ];
+
+    # nixpkgs PR 607502 (merged 2026-12-26, not yet in nixos-unstable): the
+    # backport of PrusaSlicer eb049a6 so it builds with the newer clang.
+    # Drop once the channel has it.
+    prusa-slicer = prev.prusa-slicer.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ../patches/prusa-slicer-fix-clang-warnings.patch ];
+    });
 
     # gdal 3.13.1's zarr sharding test expects a `zarr.json.gmac` sidecar that
     # isn't produced in the `useMinimalFeatures = true` build (pulled in by

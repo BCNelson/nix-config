@@ -175,20 +175,7 @@
       supportedSystems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin" ];
 
       channels.nixpkgs.input = inputs.nixpkgs;
-      # Every host defaults to this channel (lib/default.nix mkHost). The
-      # patches are build fixes merged to master 2026-12-26 but
-      # not yet in nixos-unstable; drop each once the channel has it:
-      #   607160 python3Packages.hid-parser (solaar on sierra)
-      #   607168 platformio: remove marshmallow override (sierra's udev rules)
-      #   607502 prusa-slicer: fix build with newer clang (sierra)
-      channels.nixpkgs-unstable = {
-        input = inputs.nixpkgs-unstable;
-        patches = [
-          ./patches/607160.patch
-          ./patches/607168.patch
-          ./patches/607502.patch
-        ];
-      };
+      channels.nixpkgs-unstable.input = inputs.nixpkgs-unstable;
       channels.nixpkgs-unstable-small.input = inputs.nixpkgs-unstable-small;
       channels.nixpkgs-unstable-small-patched = {
         input = inputs.nixpkgs-unstable-small;
