@@ -1,6 +1,7 @@
 {
   config,
   inputs,
+  lib,
   ...
 }:
 # tendant (Home First) — the household task agent, at tendant.nel.family behind
@@ -23,6 +24,36 @@ let
 
   # 8080 is taken on romeo (audiobookshelf), the upstream default.
   port = 8095;
+
+  # almanac, the knowledge graph (./almanac.nix), over MCP on loopback. Its
+  # tools show up as mcp:almanac/<tool>. tendant's default for an MCP tool is
+  # medium risk + outbound + world effect, so every call would wait on the
+  # gate. Reading the graph changes nothing, so reads are allowed outright;
+  # writes (remember, apply_changes, commit_changeset, uploads, ...) keep the
+  # server-wide default below: they go to the evaluator and may ask. Every
+  # almanac change keeps its history, hence "free" to reverse. New almanac
+  # tools land on the write side until they are listed here.
+  almanacReads = [
+    "ask"
+    "search"
+    "resolve"
+    "get"
+    "find"
+    "neighbors"
+    "path"
+    "events"
+    "history"
+    "catalog"
+    "run_code" # stages changes in a session; only commit_changeset applies them
+    "list_views"
+    "run_view"
+    "document_stores"
+    "search_documents"
+    "read_document"
+    "list_proposals"
+    "list_runs"
+  ];
+  almanacTools = ["mcp:almanac/*"];
 
   # Tools every agent gets; see the tool registry in tendant-tools for names.
   baseTools = [
@@ -73,6 +104,8 @@ in {
     credentials = {
       # tendant's virtual key for the Bifrost gateway (./bifrost.nix).
       llm_gateway_key = config.age-template.files.llm-vk-tendant.path;
+      # almanac's MCP bearer token (the same one the workstations use).
+      almanac_token = config.age.secrets.almanac-token.path;
     };
     oidc.clientSecretFile = config.age.secrets.tendant-oauth-client-secret.path;
 
@@ -184,7 +217,7 @@ in {
           model = "gpt";
           fallback_models = ["gpt-light"];
           front_door = true;
-          tools = ["task_*" "memory_search" "memory_write" "artifact_read"];
+          tools = ["task_*" "memory_search" "memory_write" "artifact_read"] ++ almanacTools;
         }
         {
           id = "assistant";
@@ -192,7 +225,7 @@ in {
           description = "General household tasks: looks things up, keeps notes in household memory, drafts plans and reports.";
           model = "gpt";
           fallback_models = ["gpt-light"];
-          tools = baseTools ++ ["web_search" "web_fetch"];
+          tools = baseTools ++ almanacTools ++ ["web_search" "web_fetch"];
         }
         {
           id = "researcher";
@@ -204,7 +237,7 @@ in {
             You research thoroughly, cite sources with links, and save findings as a
             Markdown report artifact on the task before planning. Prefer primary sources.
           '';
-          tools = baseTools ++ ["web_search" "web_fetch" "sandbox_exec"];
+          tools = baseTools ++ almanacTools ++ ["web_search" "web_fetch" "sandbox_exec"];
         }
       ];
 
@@ -229,6 +262,33 @@ in {
       # romeo's existing SearXNG (./searxng.nix, loopback :8888, JSON enabled),
       # rather than the module's own searxng.enable, which would be a second
       # services.searx on the same port.
+      tools.mcp = [
+        {
+          name = "almanac";
+          url = "http://127.0.0.1:${toString config.services.bcnelson.almanac.port}/mcp";
+          bearer_token_file = "${creds}/almanac_token";
+          # Writes: the household's own records, reversible from history.
+          permissions = {
+            risk = "medium";
+            default = "ask";
+            evaluator = "on_ask";
+            outbound = false;
+            world_effect = false;
+            severity = "minor";
+            reversibility = "free";
+            scope = "household";
+          };
+        }
+      ];
+      tools.builtin = lib.genAttrs (map (t: "mcp:almanac/${t}") almanacReads) (_: {
+        permissions = {
+          risk = "low";
+          default = "allow";
+          evaluator = "never";
+          severity = "none";
+        };
+      });
+
       tools.web_search = {
         backend = "searxng";
         url = "http://127.0.0.1:8888";
@@ -330,8 +390,8 @@ in {
   };
 
   systemd.services.tendant = {
-    after = ["bifrost.service" "ollama.service" "searx.service"];
-    wants = ["bifrost.service" "ollama.service" "searx.service"];
+    after = ["bifrost.service" "ollama.service" "searx.service" "almanac.service"];
+    wants = ["bifrost.service" "ollama.service" "searx.service" "almanac.service"];
   };
 
   # The dump directory is on the vault pool; don't write into an empty
