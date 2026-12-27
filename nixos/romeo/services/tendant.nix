@@ -310,10 +310,10 @@ in {
       # homefirst.cloud push relay. Offline (polling) when unreachable.
       cloud.addr = "connect.homefirst.cloud:443";
 
-      # Gmail now comes in over IMAP ([[ingest.imap]], host imap.gmail.com,
-      # password_file = a Gmail app password delivered as a credential, owner =
-      # "bradley@nel.family"). Not wired up yet: the app password is a
-      # hand-entered secret.
+      # Mail (Gmail etc.) is connected in the app, not here: Settings → Email
+      # takes the address and an app password, checks the login and stores the
+      # password sealed with the server key (/var/lib/tendant/server.key). So
+      # no [[ingest.imap]] entries and no agenix secret for it.
     };
 
     nginx = {
