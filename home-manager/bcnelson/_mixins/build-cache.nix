@@ -1,4 +1,4 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 # Shared Rust/Go build caches plus a nightly sweeper, so per-project build
 # output stops piling up on the root disk. Everything here works without
@@ -11,19 +11,37 @@
 #   handled by the sweeper deleting those caches once the project goes idle;
 #   Go only self-trims a build cache when it runs against it, so abandoned
 #   projects otherwise keep theirs forever.
+#
+# With bcnelson.buildCache.poolDir set (sierra: its bcachefs pool, see
+# nixos/sierra/storage.nix), the caches live there instead, and idle cargo
+# workspaces are demoted to the pool's slow tier rather than deleted:
+#
+# - poolDir/cargo/<xx>/<hash>: idle demoteDays -> background_target=<slow
+#   label> plus a .demoted stamp; bcachefs moves it once and keeps the flash
+#   copy as cache. Written to again -> the target is cleared (data comes back
+#   to flash). Idle deleteDays -> removed.
+# - poolDir/gradle: demoted/un-demoted the same way, as a whole.
+# - poolDir/sccache: never demoted; sccache caps itself at 20G.
+# poolDir's own bcachefs options (set once by hand) keep data on the SSD.
 let
+  cfg = config.bcnelson.buildCache;
+  pool = cfg.poolDir;
+  cargoRoot = if pool == null then "$HOME/.cargo/build" else "${pool}/cargo";
 
   sweep = pkgs.writeShellApplication {
     name = "build-cache-sweep";
-    runtimeInputs = with pkgs; [ coreutils findutils gnugrep gnused go ];
+    runtimeInputs = with pkgs; [ coreutils findutils gnugrep gnused go ] ++ lib.optional (pool != null) bcachefs-tools;
     text = ''
       # DRY_RUN=1 build-cache-sweep  -> report what would be removed
       dry=''${DRY_RUN:-0}
-      cargoBuildDays=14
+      ${lib.optionalString (pool == null) "cargoBuildDays=14"}
       cargoTargetDays=30
       goDays=21
       goModcacheDays=30
       direnvDays=14
+      demoteDays=${toString cfg.demoteDays}
+      deleteDays=${toString cfg.deleteDays}
+      slow=${cfg.slowTarget}
 
       remove() {
         echo "remove $1 ($(du -sh "$1" | cut -f1)): $2"
@@ -33,16 +51,48 @@ let
         fi
       }
 
-      # True when anything under $1 was written in the last $2 days.
+      # True when anything under $1 (other than our .demoted stamp) was
+      # written in the last $2 days.
       recentlyUsed() {
-        [ -n "$(find "$1" -newermt "-$2 days" -print -quit 2>/dev/null)" ]
+        [ -n "$(find "$1" ! -name .demoted -newermt "-$2 days" -print -quit 2>/dev/null)" ]
       }
 
-      # Cargo build-dir: ~/.cargo/build/<xx>/<workspace-hash>
-      for d in "$HOME"/.cargo/build/*/*/; do
+      # Demote-on-idle for a directory on the bcachefs pool (see the header).
+      tier() {
+        local d=$1 stamp=$1/.demoted
+        if recentlyUsed "$d" "$demoteDays"; then
+          if [ -e "$stamp" ] && [ -n "$(find "$d" ! -name .demoted -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+            echo "un-demote $d: written to since $(cat "$stamp")"
+            if [ "$dry" = 0 ]; then
+              bcachefs set-file-option --background_target=- "$d"
+              rm -f "$stamp"
+            fi
+          fi
+        elif recentlyUsed "$d" "$deleteDays"; then
+          if [ ! -e "$stamp" ]; then
+            echo "demote $d ($(du -sh "$d" | cut -f1)) to $slow: idle ''${demoteDays}d"
+            if [ "$dry" = 0 ]; then
+              bcachefs set-file-option --background_target="$slow" "$d"
+              date +%F > "$stamp"
+            fi
+          fi
+        else
+          remove "$d" "idle ''${deleteDays}d"
+        fi
+      }
+
+      # Cargo build-dir: <root>/<xx>/<workspace-hash>
+      for d in "${cargoRoot}"/*/*/; do
         [ -d "$d" ] || continue
-        recentlyUsed "$d" "$cargoBuildDays" || remove "''${d%/}" "cargo build-dir idle ''${cargoBuildDays}d"
+        ${if pool == null then ''
+          recentlyUsed "$d" "$cargoBuildDays" || remove "''${d%/}" "cargo build-dir idle ''${cargoBuildDays}d"
+        '' else ''
+          tier "''${d%/}"
+        ''}
       done
+      ${lib.optionalString (pool != null) ''
+        [ -d "${pool}/gradle" ] && tier "${pool}/gradle"
+      ''}
 
       # Cargo target dirs (tagged by cargo's CACHEDIR.TAG), wherever they live
       mapfile -t targets < <(
@@ -127,7 +177,32 @@ let
   };
 in
 {
+  options.bcnelson.buildCache = {
+    poolDir = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/storage/build";
+      description = ''
+        A directory on a tiered bcachefs pool to hold the cargo build-dir,
+        sccache and Gradle caches, with idle workspaces demoted to the slow
+        tier instead of deleted. null keeps them under $HOME.
+      '';
+    };
+    slowTarget = lib.mkOption {
+      type = lib.types.str;
+      default = "net";
+      description = "bcachefs target (label or group) idle data is demoted to.";
+    };
+    demoteDays = lib.mkOption { type = lib.types.int; default = 14; };
+    deleteDays = lib.mkOption { type = lib.types.int; default = 90; };
+  };
+
+  config = {
   home.packages = [ pkgs.sccache sweep ];
+
+  home.sessionVariables = lib.mkIf (pool != null) {
+    GRADLE_USER_HOME = "${pool}/gradle";
+  };
 
   # build-dir moves cargo's intermediate artifacts out of each project's
   # target/ (which then holds only final binaries) into one place the sweeper
@@ -135,13 +210,13 @@ in
   home.file.".cargo/config.toml".text = ''
     [build]
     rustc-wrapper = "${pkgs.sccache}/bin/sccache"
-    build-dir = "{cargo-cache-home}/build/{workspace-path-hash}"
+    build-dir = "${if pool == null then "{cargo-cache-home}/build" else "${pool}/cargo"}/{workspace-path-hash}"
   '';
 
   # sccache evicts least-recently-used entries past this size on its own.
   xdg.configFile."sccache/config".text = ''
     [cache.disk]
-    dir = "${config.xdg.cacheHome}/sccache"
+    dir = "${if pool == null then "${config.xdg.cacheHome}/sccache" else "${pool}/sccache"}"
     size = ${toString (20 * 1024 * 1024 * 1024)}
   '';
 
@@ -169,4 +244,5 @@ in
     };
     Install.WantedBy = [ "timers.target" ];
   };
+};
 }

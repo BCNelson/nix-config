@@ -67,6 +67,13 @@ in
     ./_mixins/herdr/voice.nix
   ];
 
+  # Cargo build-dir, sccache and Gradle on the bcachefs pool (nixos/sierra/
+  # storage.nix): /home/storage/build keeps data on the SSD (zstd:1, zstd:9
+  # in the background), and the sweeper demotes idle workspaces to romeo's
+  # tier ("net"). The directory's options were set once by hand:
+  #   bcachefs set-file-option --foreground_target=ssd --promote_target=ssd --compression=zstd:1 --background_compression=zstd:9 /home/storage/build
+  bcnelson.buildCache.poolDir = "/home/storage/build";
+
   home.packages = [
     pkgs.android-tools
     pkgs.nixpkgs-review
