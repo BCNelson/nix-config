@@ -200,6 +200,11 @@ in
       # `agenix edit` / `just rekey`, which evaluate every host. Drop this once
       # a system-manager bump evaluates without it.
       allowUnsupportedNixpkgs = true;
+      # system-manager builds its own pkgs and applies no overlays unless
+      # given them, so the fixes in overlays/default.nix (bumps, nixpkgs
+      # breakage workarounds such as hid-parser for solaar) never reached
+      # redo-3's system packages; NixOS hosts get them from the channel.
+      overlays = [ outputs.overlays.modifications ];
       specialArgs = {
         inherit inputs outputs hostname platform stateVersion;
       };
