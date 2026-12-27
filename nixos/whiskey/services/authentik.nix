@@ -294,10 +294,14 @@ in {
     # overwrite that with $host, so the headers are set here instead. A
     # browser that comes here directly sends none, and nginx drops the empty
     # value, so it lands on the shared forward_domain provider as before.
+    # Any proxy_set_header here drops every one inherited from http level,
+    # so X-Forwarded-Server is restated too (gixy 0.13 rejects the build
+    # otherwise: proxy_set_header_redefinition).
     locations."/outpost.goauthentik.io" = {
       proxyPass = "https://localhost:9443";
       recommendedProxySettings = false;
       extraConfig = ''
+        proxy_set_header X-Forwarded-Server $hostname;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

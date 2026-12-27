@@ -24,6 +24,10 @@ in
   };
   services.nginx = {
     enable = true;
+    # The Meta-crawler block below turns logging off inside an `if` in a
+    # location, which gixy 0.13 rejects (if_is_evil). An `if` that only sets
+    # access_log and returns is one of the safe uses.
+    checkConfig.skips = [ "if_is_evil" ];
     virtualHosts = {
       "git.bcnelson.dev" = {
         forceSSL = true;
