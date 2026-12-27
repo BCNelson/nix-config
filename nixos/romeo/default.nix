@@ -210,7 +210,7 @@ in
           "/" = {
             proxyPass = "http://localhost:2283";
           };
-          "~ (/immich)?/api" = {
+          "~ ^(/immich)?/api" = {
             proxyPass = "http://localhost:2283";
             proxyWebsockets = true;
           };

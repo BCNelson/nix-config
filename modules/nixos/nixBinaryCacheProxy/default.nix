@@ -146,6 +146,10 @@ in
         };
       };
     };
+    # The upstream is resolved through 8.8.8.8 on purpose (see the resolver
+    # comment above); gixy 0.13 flags any external resolver.
+    services.nginx.checkConfig.skips = [ "resolver_external" ];
+
     systemd.services.nginx = {
       serviceConfig = {
          ReadWritePaths = "${cfg.cachePath}";

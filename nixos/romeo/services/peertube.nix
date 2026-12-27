@@ -70,6 +70,10 @@ in {
     content = "PT_INITIAL_ROOT_PASSWORD=$password";
   };
 
+  # nixpkgs' peertube module adds headers inside an `if` in its
+  # /static/redundancy/ location, which gixy 0.13 rejects (if_is_evil).
+  services.nginx.checkConfig.skips = [ "if_is_evil" ];
+
   services.peertube = {
     enable = true;
     package = peertubePackage;

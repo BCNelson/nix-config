@@ -264,6 +264,12 @@ in
       rm -f $libdir/node_modules/.pnpm/node_modules/clawdbot \
         $libdir/node_modules/.pnpm/node_modules/moltbot \
         $libdir/node_modules/.pnpm/node_modules/openclaw-control-ui
+      # The pnpm in nixpkgs since 2026-12 also links two workspace packages we
+      # don't install (ui/, examples/ai-chat) into the top-level node_modules.
+      # Earlier builds had no such links at all, so deleting them restores
+      # that; left in, noBrokenSymlinks fails the build.
+      rm -f $libdir/node_modules/openclaw-control-ui \
+        $libdir/node_modules/@openclaw/example-ai-chat
 
       # Remove broken symlinks created by pnpm workspace linking in extensions
       find $libdir/extensions -xtype l -delete

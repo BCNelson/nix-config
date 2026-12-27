@@ -2,7 +2,7 @@
 # your system.  Help is available in the configuration.nix(5) man page
 # and in the NixOS manual (accessible by running ‘nixos-help’).
 
-{ config, pkgs, lib, usernames, ... }:
+{ config, options, pkgs, lib, usernames, ... }:
 
 {
   nix = {
@@ -50,6 +50,15 @@
   # generation, so a long-running host keeps its proven-bootable fallback entry
   # and systemd-bless-boot doesn't fail every switch.
   services.bcnelson.generationRetention.enable = true;
+
+  # gixy checks every nginx.conf at build time. Any definition of
+  # checkConfig.skips replaces the option's default list instead of adding to
+  # it, and nixpkgs' own frigate module defines one, which silently dropped the
+  # default skips (proxy_buffering_off, try_files_is_evil_too, ...) on romeo.
+  # gixy 0.13 (nixpkgs 2026-12-24) then failed the build on exactly those.
+  # Defining the defaults here makes every other skip, ours or a module's,
+  # extend them.
+  services.nginx.checkConfig.skips = options.services.nginx.checkConfig.skips.default;
 
   # Bootloader.
   boot.loader.systemd-boot.enable = true;
