@@ -8,6 +8,20 @@ name: Nix Flake Check
 # The ping has to be a step here rather than a workflow triggered by the push:
 # pushes made with the Actions token don't trigger other workflows.
 
+# One host check at a time on romeo, shared with update.yml (same literal
+# group). check-hosts evaluates 6 hosts at ~2.5G each, ~15G a run, and every CI
+# job shares one memory budget (user-1010.slice, nixos/romeo/services/
+# forgejo-runner.nix). A push landing during the 09:00 bump ran two checks into
+# that ceiling on 2026-12-27: the evaluators thrashed (2 GB/s of page-fault
+# reads, no writes) for 3h until the job timeout, and nothing deployed.
+# cancel-in-progress must be false: with a group, Forgejo defaults it to true
+# for push, and true would cancel a running bump too. Superseded pushes now run
+# to the end in order instead of being cancelled (~6 min each); that is safe,
+# advance-auto-update.sh only moves forward.
+concurrency:
+  group: nix-config-check-hosts
+  cancel-in-progress: false
+
 on:
   pull_request:
     paths:

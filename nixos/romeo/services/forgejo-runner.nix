@@ -122,7 +122,7 @@ in
           "ubuntu-22.04:${image}"
         ];
         # One daemon can execute several jobs concurrently. Bounded by the
-        # 20G slice below, not by CPU: at 8, three herdr-android Gradle builds
+        # CI slice below, not by CPU: at 8, three herdr-android Gradle builds
         # (~2-6G each) plus a nix-config check-hosts (~6G) sat at MemoryHigh,
         # thrashing in reclaim for 25+ minutes while the queue grew (2026-11-30).
         capacity = 5;
@@ -204,13 +204,21 @@ in
   # killer onto immich, jellyfin or postgres. MemoryHigh throttles and reclaims
   # first; at MemoryMax the OOM kill stays inside this slice, where job
   # containers (--oom-score-adj=500 below) are the first victims.
+  #
+  # 28G/32G (was 20G/24G): at 20G a nix-config check-hosts (~15G) plus the
+  # homefirst image jobs sat at MemoryHigh, 65M throttle events, with the
+  # evaluators re-reading their own evicted pages at 2 GB/s for 3h (2026-12-27,
+  # two checks at once; check.yml and update.yml now queue on one concurrency
+  # group). romeo had 16G+ available and the ARC gave memory back the whole
+  # time; this ceiling was the only thing short. MemoryMax keeps the OOM kill
+  # inside this slice.
   # asDropin: user-1010.slice is instantiated from systemd's user-.slice
   # template; a full unit file would replace it rather than extend it.
   systemd.slices."user-${toString runnerUid}" = {
     overrideStrategy = "asDropin";
     sliceConfig = {
-      MemoryHigh = "20G";
-      MemoryMax = "24G";
+      MemoryHigh = "28G";
+      MemoryMax = "32G";
     };
   };
 

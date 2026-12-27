@@ -14,8 +14,10 @@ name: Bump flake.lock
 # deliberately broken evaluation, dry run, romeo-2 only: nothing is pushed),
 # so an edit to the handoff proves itself with a real main-branch token.
 
+# Shared with check.yml: one host check at a time on romeo (see there). Still
+# keeps two bumps from overlapping, which is what this group was for.
 concurrency:
-  group: ${{ forgejo.workflow }}
+  group: nix-config-check-hosts
   cancel-in-progress: false
 
 on:
