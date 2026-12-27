@@ -1,4 +1,4 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 let
   dataDirs = config.data.dirs;
 in
@@ -246,6 +246,16 @@ in
     enableACME = true;
     acmeRoot = null;
   };
+
+  # nginx once lost write access to subdirectories of Frigate's API cache,
+  # and every cached request (/api/stats among them, so both checks below)
+  # got an empty reply until someone stepped in. What broke the permissions
+  # is unknown. The cache only holds responses for seconds, so start clean:
+  # nginx recreates it. "+" runs rm as root, so it works whoever owns the
+  # files; mkBefore puts it ahead of the module's `nginx -t`, which already
+  # creates the cache directory.
+  systemd.services.nginx.serviceConfig.ExecStartPre =
+    lib.mkBefore [ "+${pkgs.coreutils}/bin/rm -rf /var/cache/nginx/frigate" ];
 
   # :5000 is the module's internal, unauthenticated nginx listener; :5001
   # (the API itself) and the public vhost both want a login.
