@@ -74,7 +74,13 @@
     # chardet 6.x is API-compatible for GAM's CSV encoding detection.
     # Setting pythonRelaxDeps via overrideAttrs works because gam uses the
     # finalAttrs fixpoint, so mk-python-derivation auto-adds pythonRelaxDepsHook.
+    #
+    # nixpkgs' pythonMetadataCheck (2026-12) also requires pname to be the
+    # Python project name, which for gam is "gam7" (pyproject.toml); nixpkgs
+    # still says "gam", so the build fails "No package metadata was found for
+    # gam". meta.mainProgram stays "gam".
     gam = prev.gam.overrideAttrs (old: {
+      pname = "gam7"; # workaround: gam-pname
       pythonRelaxDeps = (old.pythonRelaxDeps or [ ]) ++ [ "chardet" ];
     });
 

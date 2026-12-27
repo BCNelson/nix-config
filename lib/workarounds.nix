@@ -75,4 +75,12 @@ in
     check = "cache";
     probe = pkgs.python3.doc;
   };
+
+  gam-pname = {
+    description = "gam's pname set to gam7, its Python project name, for nixpkgs' pythonMetadataCheck.";
+    files = [ "overlays/default.nix" ];
+    undo = "In the gam override, delete the pname line and the comment paragraph about pythonMetadataCheck; keep the chardet relax.";
+    check = "cache";
+    probe = pkgs.gam;
+  };
 }
