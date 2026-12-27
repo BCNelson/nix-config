@@ -102,9 +102,16 @@ in
     requires = [ "sys-kernel-config.mount" ];
     # Skip quietly until the zvol exists (it is created by hand, see above).
     unitConfig.ConditionPathExists = zvol;
+    # network-online.target does not guarantee listenAddr is configured: at
+    # boot it can be reached while the LAN link is still down, and binding the
+    # port then fails with EADDRNOTAVAIL. Keep retrying until the address
+    # shows up; the up script is safe to re-run after a partial attempt.
+    unitConfig.StartLimitIntervalSec = 0;
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
+      Restart = "on-failure";
+      RestartSec = 5;
       ExecStartPre = "${pkgs.kmod}/bin/modprobe -a nvmet nvmet-tcp";
       ExecStart = "${up}/bin/nvmet-sierra-tier-up";
       ExecStop = "${down}/bin/nvmet-sierra-tier-down";
