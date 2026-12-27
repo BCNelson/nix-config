@@ -137,6 +137,13 @@ entries:
       user_creation_mode: always_create
       user_type: internal
       user_path_template: users/nel-family
+      # Everyone who enrolls through an invitation joins extended_family,
+      # which is what lets them sign in to the family apps. The stage adds the
+      # group only when it creates the user, so existing accounts are not
+      # touched. Household, admin and age-tier groups stay manual. The group
+      # is declared in 00-groups.yaml; if this blueprint runs first, !Find
+      # resolves to null and the next discovery run fills it in.
+      create_users_group: !Find [authentik_core.group, [name, extended_family]]
 
   - identifiers:
       name: nel-family-enrollment-user-login
