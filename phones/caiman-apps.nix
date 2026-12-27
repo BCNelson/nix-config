@@ -288,10 +288,6 @@
       label = "Super Productivity";
       way.url = "https://github.com/super-productivity/super-productivity";
     };
-    "nriver.pocket.trilium" = {
-      label = "Pocket Trilium";
-      way.url = "https://github.com/Nriver/pocket-trilium";
-    };
   };
 
   # F-Droid apps (none now: Shelter made its own work profile, and Android allows one per
