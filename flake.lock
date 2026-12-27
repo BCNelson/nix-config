@@ -1587,11 +1587,11 @@
         "rust-overlay": "rust-overlay_7"
       },
       "locked": {
-        "lastModified": 1798358345,
-        "narHash": "sha256-SO2e1k2TzjMQUYHcZDE93BFA6/IAqCB1pdjwA3JXQcQ=",
+        "lastModified": 1798360539,
+        "narHash": "sha256-xu9ZaqQecbZ2/5hD6u5eLKrngGwMRwXiuLo15t4waCE=",
         "ref": "refs/heads/main",
-        "rev": "d510fe21c186349ef1ff781f3981775e7deefe23",
-        "revCount": 339,
+        "rev": "842d3345edb16017356374a25904cd052c1b827b",
+        "revCount": 341,
         "type": "git",
         "url": "https://git.bcnelson.dev/home-first/homefirst"
       },

@@ -65,6 +65,23 @@ let
     "ask_human"
     "propose_plan"
   ];
+
+  # Every agent runs with tool search (homefirst 842d334+): the model is shown
+  # only these, and loads the rest of its `tools` on demand via tool_search.
+  # Without opting in it would get every tool on every call (task_* plus all 26
+  # of almanac's); the old automatic switch above 24 tools
+  # (tools.defer_threshold) is gone. Pinning grants nothing a tool isn't
+  # already granted by `tools`, and ask_human / propose_plan are always shown.
+  pinnedTools = [
+    "task_search"
+    "task_get"
+    "task_create"
+    "task_update"
+    "memory_search"
+    "mcp:almanac/search"
+    "mcp:almanac/get"
+    "mcp:almanac/ask"
+  ];
 in {
   imports = [inputs.homefirst.nixosModules.tendant];
 
@@ -218,6 +235,8 @@ in {
           fallback_models = ["gpt-light"];
           front_door = true;
           tools = ["task_*" "memory_search" "memory_write" "artifact_read"] ++ almanacTools;
+          tool_search = true;
+          pinned_tools = pinnedTools;
         }
         {
           id = "assistant";
@@ -226,6 +245,8 @@ in {
           model = "gpt";
           fallback_models = ["gpt-light"];
           tools = baseTools ++ almanacTools ++ ["web_search" "web_fetch"];
+          tool_search = true;
+          pinned_tools = pinnedTools ++ ["web_search" "web_fetch"];
         }
         {
           id = "researcher";
@@ -238,6 +259,8 @@ in {
             Markdown report artifact on the task before planning. Prefer primary sources.
           '';
           tools = baseTools ++ almanacTools ++ ["web_search" "web_fetch" "sandbox_exec"];
+          tool_search = true;
+          pinned_tools = pinnedTools ++ ["web_search" "web_fetch" "artifact_write"];
         }
       ];
 
