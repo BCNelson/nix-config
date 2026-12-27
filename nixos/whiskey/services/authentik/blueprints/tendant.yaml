@@ -2,6 +2,61 @@ version: 1
 metadata:
   name: tendant
 entries:
+  # Household membership for tendant, as one `tendant` claim in the ID token:
+  #
+  #   {"member": true, "role": "child", "guardians": ["<authentik user uuid>", ...]}
+  #
+  # tendant creates or updates a person from it when they sign in (people in
+  # its Nix `users` list ignore the claim: the config wins for them).
+  #
+  # * member: in `household`. Anyone else is turned away by tendant.
+  # * role: `child` for members of `kids` or `teens` (the same age tiers Silo
+  #   uses), otherwise `adult`.
+  # * guardians: set on the child's user page as the attribute
+  #     guardians: [bcnelson]
+  #   (usernames or email addresses). They are resolved here to user UUIDs,
+  #   which is what the provider sends as `sub` (sub_mode user_uuid), so a
+  #   rename or email change doesn't break the link. Names that don't resolve,
+  #   and guardians who are themselves kids, are dropped.
+  - model: authentik_providers_oauth2.scopemapping
+    id: scope-tendant-household
+    identifiers:
+      name: "nel.family: tendant household role"
+    attrs:
+      name: "nel.family: tendant household role"
+      scope_name: tendant
+      description: "Household role and guardians"
+      expression: |
+        from authentik.core.models import User
+        from django.db.models import Q
+
+        kid_groups = ["kids", "teens"]
+        user = request.user
+        groups = set(user.ak_groups.values_list("name", flat=True))
+        child = bool(groups.intersection(kid_groups))
+
+        guardians = []
+        if child:
+            refs = user.attributes.get("guardians") or []
+            if isinstance(refs, str):
+                refs = [refs]
+            refs = [str(r).strip() for r in refs if str(r).strip()]
+            if refs:
+                guardians = [
+                    str(g.uuid)
+                    for g in User.objects.filter(
+                        Q(username__in=refs) | Q(email__in=refs), is_active=True
+                    ).exclude(pk=user.pk).exclude(ak_groups__name__in=kid_groups).distinct()
+                ]
+
+        return {
+            "tendant": {
+                "member": "household" in groups,
+                "role": "child" if child else "adult",
+                "guardians": guardians,
+            }
+        }
+
   # OAuth2 / OIDC provider
   - model: authentik_providers_oauth2.oauth2provider
     id: provider-tendant
@@ -34,11 +89,16 @@ entries:
       redirect_uris:
         - matching_mode: strict
           url: https://tendant.nel.family/auth/oidc/callback
-      # tendant matches people by the email claim against its [[users]].
+      # tendant matches configured people by subject, and creates everyone
+      # else in the household from the `tendant` claim (above).
       property_mappings:
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, openid]]
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, email]]
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, profile]]
+        - !KeyOf scope-tendant-household
+      # Put the claim in the ID token itself: tendant reads only the ID token,
+      # not the userinfo endpoint.
+      include_claims_in_id_token: true
 
   # Application (dashboard tile + access policy target)
   - model: authentik_core.application
@@ -52,12 +112,21 @@ entries:
       meta_launch_url: https://tendant.nel.family/
       policy_engine_mode: any
 
-  # Only service_admins may reach tendant at all; tendant itself then admits
-  # only the people listed in its settings.users.
+  # service_admins and the household may reach tendant (policy_engine_mode
+  # any). tendant then admits the people in its settings.users, plus anyone
+  # whose `tendant` claim says member (household) -- kids included, so they
+  # can sign in to see their own chores.
   - model: authentik_policies.policybinding
     identifiers:
       target: !KeyOf app-tendant
       group: !Find [authentik_core.group, [name, service_admins]]
       order: 0
+    attrs:
+      enabled: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-tendant
+      group: !Find [authentik_core.group, [name, household]]
+      order: 1
     attrs:
       enabled: true

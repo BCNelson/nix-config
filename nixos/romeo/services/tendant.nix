@@ -90,10 +90,20 @@ in {
       # tendant only trusts a VERIFIED email (it denied sign-in with "email not
       # verified"). The subject is the authentik user's UUID (the provider's
       # sub_mode = user_uuid), stable across renames and email changes.
+      #
+      # Everyone else in the household (kids included) comes from authentik, not
+      # this list: the `tendant` scope adds a claim saying whether they are in
+      # `household`, whether they are a child (`kids`/`teens` groups) and who
+      # their guardians are (the `guardians` attribute on the child's authentik
+      # user, e.g. `guardians: [bcnelson]`). tendant creates them on first
+      # sign-in and follows the claim after that; see the scope mapping in the
+      # blueprint. People listed here ignore the claim.
       auth.oidc = {
         issuer = "https://auth.nel.family/application/o/tendant/";
         client_id = "tendant";
         display_name = "nel.family";
+        scopes = ["openid" "email" "profile" "tendant"];
+        household_claim = "tendant";
       };
       users = [
         {
