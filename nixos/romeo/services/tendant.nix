@@ -201,6 +201,12 @@ in {
           id = "gemma";
           provider = "ollama";
           model = "gemma4:12b";
+          # gemma4 thinks by default, and triage caps a label answer at a few
+          # hundred tokens: the reasoning used the whole cap and left the answer
+          # empty (54 of 58 classifier calls on 2026-12-27). Off, it labels
+          # 16/18 test emails right instead of 6/18. The Go tendant had
+          # reasoning_effort = none; the Rust move (05177b7) lost it.
+          thinking = false;
         }
         # Already pulled for openclaw; small enough to stay resident next to
         # gemma4 on the B580.
@@ -332,7 +338,9 @@ in {
           kind = {
             check = {
               kind = "classifier";
-              question = "What is this input?";
+              # The labels are defined in the question itself: with them gemma got
+              # 18/18 test emails right, without them 16/18.
+              question = "What is this input? task = someone in the household has to do, decide, pay, book, reply to or attend something, including reminders and deadlines. note = a lasting fact worth remembering, with nothing to do. duplicate = says it repeats an earlier item. noise = marketing, newsletters, automatic notices with nothing to do.";
               labels = ["task" "note" "duplicate" "noise"];
             };
             branches = {
