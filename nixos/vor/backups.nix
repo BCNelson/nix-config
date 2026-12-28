@@ -166,9 +166,10 @@ in
   systemd.timers.syncoid-zfs-allow = {
     enable = true;
     timerConfig = {
-      OnBootSec = "1min";
+      # OnActiveSec, not OnBootSec: a slow boot starts the timer after
+      # OnBootSec has elapsed, and then nothing ever runs the service.
+      OnActiveSec = "1min";
       OnUnitActiveSec = "60m";
-      Persistent = true;
     };
     wantedBy = [ "timers.target" ];
   };

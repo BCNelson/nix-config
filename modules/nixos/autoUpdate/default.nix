@@ -150,15 +150,18 @@ in
     systemd.timers.auto-update = {
       enable = true;
       timerConfig = {
-        OnBootSec = "1min";
+        # OnActiveSec, not OnBootSec: vor's boot can take 6+ minutes, so the
+        # timer started after OnBootSec had already elapsed and never ran the
+        # service. This counts from when the timer itself starts.
+        OnActiveSec = "1min";
         OnUnitActiveSec = cfg.refreshInterval;
-        # OnBootSec/OnUnitActiveSec are monotonic: if the single boot elapse is
-        # missed during a slow reboot, nothing ever arms the timer again and
-        # the host stays silent for hours (vor, 2026-12-18 and 12-26: ~8h with
-        # no run). A wall-clock trigger re-fires at the next hour regardless;
-        # Persistent only has an effect on calendar timers. Running service
-        # is not restarted by extra triggers, so this is harmless for hosts
-        # with a shorter refreshInterval.
+        # The triggers above are monotonic: if the first run is ever missed,
+        # OnUnitActiveSec has nothing to count from and the host stays silent
+        # for hours (vor, 2026-12-18 and 12-26: ~8h with no run). A wall-clock
+        # trigger re-fires at the next hour regardless; Persistent only has an
+        # effect on calendar timers. Running service is not restarted by extra
+        # triggers, so this is harmless for hosts with a shorter
+        # refreshInterval.
         OnCalendar = "hourly";
         Persistent = true;
       };
@@ -167,7 +170,7 @@ in
 
     systemd.services.auto-update = {
       enable = true;
-      # The timer fires OnBootSec=1min, which used to beat DNS coming up: the
+      # The timer fires a minute into boot, which used to beat DNS coming up: the
       # run failed with "Could not resolve host: github.com" on every boot.
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
