@@ -1583,15 +1583,14 @@
       "inputs": {
         "devenv": "devenv_5",
         "nixpkgs": "nixpkgs_6",
-        "nixpkgs-desktop": "nixpkgs-desktop",
         "rust-overlay": "rust-overlay_7"
       },
       "locked": {
-        "lastModified": 1798527920,
-        "narHash": "sha256-gShT9VWMTL8enBxeqg3HR0nWWKffaDG5HNebgf/0xfg=",
+        "lastModified": 1798544268,
+        "narHash": "sha256-0AmF5ygqrlUNm+IVC9zvhlYf2Ld/nK08XYekJBpAEfU=",
         "ref": "refs/heads/main",
-        "rev": "03cab018ab804ebfefdf1943b27652a5e1b1661a",
-        "revCount": 358,
+        "rev": "7020e32286e56e268faea6a9a27265ca52294e49",
+        "revCount": 375,
         "type": "git",
         "url": "https://git.bcnelson.dev/home-first/homefirst"
       },
@@ -2319,22 +2318,6 @@
         "owner": "cachix",
         "ref": "rolling",
         "repo": "devenv-nixpkgs",
-        "type": "github"
-      }
-    },
-    "nixpkgs-desktop": {
-      "locked": {
-        "lastModified": 1796840808,
-        "narHash": "sha256-CiN1yJeCXmymj87irCF6TEvUCqZU7dRwN0C91bQ5t/Y=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "a349d4b3ce421fa2a68b233bf13609665ebf0884",
-        "type": "github"
-      },
-      "original": {
-        "owner": "NixOS",
-        "ref": "nixos-unstable",
-        "repo": "nixpkgs",
         "type": "github"
       }
     },

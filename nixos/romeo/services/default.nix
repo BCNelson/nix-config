@@ -50,6 +50,7 @@ in {
     ./peertube.nix
     ./factorio.nix
     ./tendant.nix
+    ./openprm.nix
     ./linkwarden.nix
     ./graphene-ota.nix
     ./silo.nix

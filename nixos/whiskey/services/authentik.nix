@@ -74,6 +74,13 @@ in {
     generator.script = "alnum";
   };
 
+  # OAuth2 client secret for the openPRM provider — same rekeyFile as
+  # nixos/romeo/services/openprm.nix, so the two sides can never drift.
+  age.secrets.openprm-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/openprm_auth_client_secret.age;
+    generator.script = "alnum";
+  };
+
   # OAuth2 client secret for the Linkwarden provider — same rekeyFile as
   # nixos/romeo/services/linkwarden.nix, so the two sides can never drift.
   age.secrets.linkwarden-oauth-client-secret = {
@@ -166,6 +173,7 @@ in {
       SILO_SECRET = config.age.secrets.silo-oauth-client-secret.path;
       HOLYARRS_SECRET = config.age.secrets.holyarrs-oauth-client-secret.path;
       QUI_SECRET = config.age.secrets.qui-oauth-client-secret.path;
+      OPENPRM_SECRET = config.age.secrets.openprm-oauth-client-secret.path;
     };
     content = ''
       AUTHENTIK_SECRET_KEY=$SECRET_KEY
@@ -187,6 +195,7 @@ in {
       SILO_OAUTH_CLIENT_SECRET=$SILO_SECRET
       HOLYARRS_OAUTH_CLIENT_SECRET=$HOLYARRS_SECRET
       QUI_OAUTH_CLIENT_SECRET=$QUI_SECRET
+      OPENPRM_OAUTH_CLIENT_SECRET=$OPENPRM_SECRET
     '';
   };
 

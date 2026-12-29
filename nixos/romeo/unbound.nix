@@ -16,6 +16,7 @@ let
       nixcache.nel.family A 192.168.3.7
       gym.nel.family A 192.168.3.7
       tendant.nel.family A 192.168.3.7
+      prm.nel.family A 192.168.3.7
       tube.nel.family A 192.168.3.7
       links.nel.family A 192.168.3.7
       silo.nel.family A 192.168.3.7

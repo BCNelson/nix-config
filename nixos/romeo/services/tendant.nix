@@ -2,6 +2,7 @@
   config,
   inputs,
   lib,
+  pkgs,
   ...
 }:
 # tendant (Home First) — the household task agent, at tendant.nel.family behind
@@ -451,4 +452,9 @@ in {
   # The dump directory is on the vault pool; don't write into an empty
   # mountpoint on the root disk if the timer fires before ZFS has mounted.
   systemd.services.tendant-backup.unitConfig.RequiresMountsFor = ["${dataDirs.level2}/tendant/db-dumps"];
+  # /var/lib/tendant/server.key seals the stored mail passwords, connected
+  # accounts and the homefirst.cloud link, and is NOT in the dumps; /var/lib is
+  # on the root disk, which borg doesn't cover. Keep a copy next to the dumps
+  # (the backup runs as tendant, which owns both).
+  systemd.services.tendant-backup.serviceConfig.ExecStartPost = "${pkgs.coreutils}/bin/install -m 0600 /var/lib/tendant/server.key ${dataDirs.level2}/tendant/db-dumps/server.key";
 }

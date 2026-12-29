@@ -599,6 +599,14 @@ resource "porkbun_dns_record" "tendant_nel_family-CNAME" {
   content = "h.b.nel.family"
 }
 
+# prm      CNAME  h.b.nel.family.   (openPRM on romeo; LAN answered by romeo's unbound)
+resource "porkbun_dns_record" "prm_nel_family-CNAME" {
+  domain  = "nel.family"
+  name    = "prm"
+  type    = "CNAME"
+  content = "h.b.nel.family"
+}
+
 # silo     CNAME  h.b.nel.family.   (Silo media server on romeo; LAN answered by romeo's unbound)
 resource "porkbun_dns_record" "silo_nel_family-CNAME" {
   domain  = "nel.family"
