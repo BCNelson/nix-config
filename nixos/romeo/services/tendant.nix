@@ -118,6 +118,13 @@ in {
     # schema mistake fails the build rather than crash-looping the service.
     checkConfig = true;
 
+    # People import their own conversations (Beeper / Matrix) in Settings ->
+    # Messages; each person who starts one gets a Beeper Server (~450 MB),
+    # none runs until then. beeper-server is unfree: it comes from romeo's
+    # own pkgs, where channelsConfig.allowUnfree already admits it, and the
+    # host downloads it from Beeper itself (never pushed to a public cache).
+    beeper.enable = true;
+
     credentials = {
       # tendant's virtual key for the Bifrost gateway (./bifrost.nix).
       llm_gateway_key = config.age-template.files.llm-vk-tendant.path;
@@ -333,8 +340,24 @@ in {
             };
             start = "work";
           }
+          # A person's own conversations (beeper) are mostly small talk: only
+          # clear open commitments become tasks, for a person; the rest is
+          # dropped. Without this they would go through `kind` like email.
+          {
+            when.source = "message";
+            start = "conversation";
+          }
         ];
         nodes = {
+          conversation = {
+            check = {
+              kind = "classifier";
+              question = "Did somebody in this conversation ask the owner to do something, or did the owner promise to do something, that is still open?";
+              labels = ["task" "nothing"];
+            };
+            branches.task = "to_person";
+            otherwise = "drop";
+          };
           kind = {
             check = {
               kind = "classifier";
