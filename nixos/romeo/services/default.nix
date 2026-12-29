@@ -43,6 +43,7 @@ in {
     ./immich.nix
     ./immichframe.nix
     ./forgejo-runner.nix
+    ./ci-thrash-guard
     ./openbao.nix
     ./opengym.nix
     ./foreman.nix
