@@ -1,6 +1,7 @@
 {
   config,
   inputs,
+  lib,
   pkgs,
   ...
 }:
@@ -99,7 +100,27 @@ in {
       # the server in the app (Settings -> Home First Cloud); the link is sealed
       # with /var/lib/openprm/server.key, which openprm-backup copies.
       cloud.addr = "connect.homefirst.cloud:443";
+
+      # tendant (./tendant.nix) acts for household members with its app key:
+      # MCP calls, and (relations = true) the background feed of people and
+      # conversations it follows. The private half is the agenix secret
+      # tendant-openprm-app-key; its generator wrote this public half.
+      trusted_apps = [
+        {
+          id = "tendant";
+          public_key = lib.removeSuffix "\n" (builtins.readFile ../../../secrets/store/romeo/tendant_openprm_app_key.pub);
+          relations = true;
+        }
+      ];
     };
+
+    # People import their own conversations (Beeper / Matrix) in Settings ->
+    # Messages; each person who starts one gets a Beeper Server (~450 MB), none
+    # runs until then. State under /var/lib/openprm/beeper. beeper-server is
+    # unfree: it comes from romeo's own pkgs, where channelsConfig.allowUnfree
+    # already admits it, and the host downloads it from Beeper itself (never
+    # pushed to a public cache). Moved here from tendant in homefirst 7c3a16d.
+    beeper.enable = true;
 
     nginx = {
       enable = true;
