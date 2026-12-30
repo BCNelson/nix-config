@@ -77,6 +77,7 @@ let
     "find_person_by_contact"
     "search_messages"
     "advise_contact"
+    "get_person_summary"
   ];
   openprmTools = ["mcp:openprm/*"];
 
@@ -385,7 +386,13 @@ in {
             severity = "none";
             outbound = false;
           };
-        });
+        })
+        // {
+          # Sends as the member in their own Beeper / Matrix chats. High risk:
+          # a person approves each exact call on its task; no evaluator,
+          # default or standing rule can let one through (tendant-gate).
+          "mcp:openprm/send_message".permissions.risk = "high";
+        };
 
       tools.web_search = {
         backend = "searxng";
