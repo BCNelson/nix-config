@@ -18,6 +18,8 @@
 #
 # Adding a channel: add it under its rating below and push. ytdl-sub
 # downloads the channel's whole back catalogue on the next run.
+# That files videos under the year they were uploaded; a channel with real
+# seasons goes in `seasonedShows` instead.
 let
   inherit (config.nixarr) mediaDir;
   name = "youtube";
@@ -42,6 +44,130 @@ let
       "SciShow Kids" = "https://www.youtube.com/channel/UCRFIPG2u1DxKLNuE3y2SjHA";
     };
   };
+
+  # Shows with real seasons, one YouTube playlist each. YouTube has no season
+  # or episode metadata (yt-dlp's season_number is empty), so the numbers are
+  # declared here and the episode number is the position in the playlist.
+  #
+  # A new season needs an entry here; new episodes of a listed season don't.
+  # Only listed playlists are downloaded, which leaves out Jet Lag's trailers.
+  #
+  # Jet Lag's numbers are its own: the Nebula links in the video descriptions
+  # say jetlag-s19e3. The two-part NYC game, between 13 and 14, has no number
+  # there (Snake is s14), so it is season 0.
+  seasonedShows = {
+    "= Travel | = TV-PG" = {
+      "Jet Lag: The Game" = {
+        "0" = {
+          name = "Specials";
+          playlist = "PLB7ZcpBcwdC5aiPqLOh4v2mGGxm2_gmu6";
+        };
+        "1" = {
+          name = "Connect Four Across America";
+          playlist = "PLB7ZcpBcwdC7z1fCZetTI8TPeLlgagF9v";
+        };
+        "2" = {
+          name = "Circumnavigation";
+          playlist = "PLB7ZcpBcwdC7rGYl6StHarkLlgeZX66oL";
+        };
+        "3" = {
+          name = "Tag Eur It";
+          playlist = "PLB7ZcpBcwdC5B-l2FQNOPJVFpqF0QVxfG";
+        };
+        "4" = {
+          name = "Battle 4 America";
+          playlist = "PLB7ZcpBcwdC7ogXbMvwuBSfj3LHVRCqLc";
+        };
+        "5" = {
+          name = "Race To The End Of The World";
+          playlist = "PLB7ZcpBcwdC4SeH7qNw05wgU03HlRGiiS";
+        };
+        "6" = {
+          name = "Capture The Flag Across Japan";
+          playlist = "PLB7ZcpBcwdC6OjHpxnkSL2RzbmC2moNt1";
+        };
+        "7" = {
+          name = "Tag Eur It 2";
+          playlist = "PLB7ZcpBcwdC6wkQRczVE4Fz-4kUOIc3d1";
+        };
+        "8" = {
+          name = "Arctic Escape";
+          playlist = "PLB7ZcpBcwdC6zyXJyImHgVdrC4Vl8SNG9";
+        };
+        "9" = {
+          name = "Hide + Seek";
+          playlist = "PLB7ZcpBcwdC7gTO_IVdiBv8nVPLKbqNa4";
+        };
+        "10" = {
+          name = "AU$TRALIA";
+          playlist = "PLB7ZcpBcwdC4dhXkpNzUVsGFZp72v0UqL";
+        };
+        "11" = {
+          name = "Tag Eur It 3";
+          playlist = "PLB7ZcpBcwdC56V3DHxfFVTMDzera__IFi";
+        };
+        "12" = {
+          name = "Hide + Seek: Japan";
+          playlist = "PLB7ZcpBcwdC79KvPUh76PhFZ8x7q18hOW";
+        };
+        "13" = {
+          name = "Schengen Showdown";
+          playlist = "PLB7ZcpBcwdC64gYhvs3PyyM_fRKpjq1l0";
+        };
+        "14" = {
+          name = "Snake";
+          playlist = "PLB7ZcpBcwdC4ZwbTbCqICVjsZbgn80SaK";
+        };
+        "15" = {
+          name = "Tag: All Stars";
+          playlist = "PLB7ZcpBcwdC7X7UoXDLnT8pPbAH6a45jM";
+        };
+        "16" = {
+          name = "Hide + Seek: UK";
+          playlist = "PLB7ZcpBcwdC5V7encRbWQdst2keI78jyL";
+        };
+        "17" = {
+          name = "Taiwan Rail Rush";
+          playlist = "PLB7ZcpBcwdC7lbptiTx9d-eQLZuYvHeBm";
+        };
+        "18" = {
+          name = "Stateside Scramble";
+          playlist = "PLB7ZcpBcwdC4gFeZSxp55tgVXo4tJCsrv";
+        };
+        "19" = {
+          name = "Japanorama";
+          playlist = "PLKPpLfWggWh0";
+        };
+        "20" = {
+          name = "Hide + Seek: Italy";
+          playlist = "PLEwT9_lQOGB0";
+        };
+      };
+    };
+  };
+
+  # "~" makes ytdl-sub read the value as override variables. Setting
+  # episode_number here wins over the by-date numbering in __preset__.
+  seasonedSubscription =
+    show: seasons:
+    lib.nameValuePair "~${show}" (
+      {
+        episode_number = "{playlist_index}";
+        episode_number_padded = "{ %pad_zero( %int(episode_number), 2 ) }";
+        # The preset puts the upload date in front.
+        episode_title = "{title}";
+      }
+      // lib.concatMapAttrs (
+        number: season:
+        let
+          prefix = "s${lib.fixedWidthString 2 "0" number}";
+        in
+        {
+          "${prefix}_name" = season.name;
+          "${prefix}_url" = "https://www.youtube.com/playlist?list=${season.playlist}";
+        }
+      ) seasons
+    );
 
   ##########################################################################
   # One-time import of Tube Archivist's downloads, so they aren't fetched
@@ -211,6 +337,9 @@ in
           };
         };
         "Jellyfin TV Show by Date" = channels;
+        # 1080p: these are hour-long 4K60 videos, ~10 GB each at the default
+        # best quality (over 1 TB for Jet Lag) against ~2 GB.
+        "Jellyfin TV Show Collection | Max 1080p" = lib.mapAttrs (_: lib.mapAttrs' seasonedSubscription) seasonedShows;
       };
     };
   };
