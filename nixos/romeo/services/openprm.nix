@@ -34,8 +34,11 @@ in {
     oidc.clientSecretFile = config.age.secrets.openprm-oauth-client-secret.path;
 
     settings = {
-      # 8081 is the upstream default and free on romeo (checked 2026-12-29).
-      server.listen = "127.0.0.1:8081";
+      # Not the upstream default 8081: fastenhealth's podman port mapping
+      # (127.0.0.1:8081, fastenhealth.nix) holds it. conmon keeps the port as a
+      # bound socket that never listens, so `ss -l` shows it as free; check
+      # with `ss -tuan` before picking a port here.
+      server.listen = "127.0.0.1:8091";
 
       # Sign-in only through authentik (no password login, no dev_login). The
       # blueprint (nixos/whiskey/services/authentik/blueprints/openprm.yaml)
