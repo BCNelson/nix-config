@@ -93,6 +93,12 @@ in {
         timezone = "America/Denver";
         remind_at = "08:00";
       };
+
+      # homefirst.cloud, as tendant uses it: the Google Contacts import goes
+      # through it. Unset, openPRM never contacts the cloud. An admin then links
+      # the server in the app (Settings -> Home First Cloud); the link is sealed
+      # with /var/lib/openprm/server.key, which openprm-backup copies.
+      cloud.addr = "connect.homefirst.cloud:443";
     };
 
     nginx = {
