@@ -57,6 +57,39 @@ class LiveTV(unittest.TestCase):
         self.app.apply_live_tv("test", dict(self.spec, streamLimit=1, guide="http://fc:5523/new"))
         self.assertEqual(self.writes, [("guide-sources", {"url": "http://fc:5523/new", "allow_private": True})])
 
+    def test_sports_grants_follow_groups_and_exclude_children(self):
+        spec = dict(sportsGroups=["Adults", "Teens"], sportsProfiles={"admin": ["Teens"]})
+        groups = {"Adults": "1", "Teens": "2", "Kids": "3"}
+        users = {name: dict(id=name, access_group_id=group, enabled=True)
+                 for name, group in [("adult", "1"), ("teen", "2"), ("kid", "3"), ("admin", None)]}
+        collection = dict(id="4", name="FastChannels Sports", channel_ids=[],
+                          groups=[dict(source_id="7", group="Sports")])
+        profiles = [dict(id="5", name="Teens", is_child=False), dict(id="6", name="Kids", is_child=True)]
+        grants = []
+
+        def api(method, path, body=None, token=None):
+            if path.endswith("/collections"):
+                return {"items": [collection]}
+            self.assertEqual(path, "/api/v2/admin/tv/collections/4/profiles")
+            if method == "PUT":
+                grants[:] = body["profiles"]
+                self.writes.append(body)
+            return {"profiles": grants}
+
+        self.app.call = api
+        with patch.object(self.app, "profiles_of", return_value=profiles):
+            for _ in range(2):
+                self.app.apply_sports_access("test", "7", spec, groups, users)
+            self.assertEqual(len(self.writes), 1)
+            self.assertEqual([(g["user_id"], g["profile_id"]) for g in grants],
+                             [("admin", "5"), ("adult", "5"), ("teen", "5")])
+            users["teen"]["access_group_id"] = "3"
+            self.app.apply_sports_access("test", "7", spec, groups, users)
+            self.assertEqual([g["user_id"] for g in grants], ["admin", "adult"])
+            collection["channel_ids"] = ["unrelated"]
+            with self.assertRaises(RuntimeError):
+                self.app.apply_sports_access("test", "7", spec, groups, users)
+
     def test_no_import_if_access_update_fails(self):
         def reject(method, *args, **kwargs):
             if method == "PATCH":

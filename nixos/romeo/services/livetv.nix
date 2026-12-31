@@ -88,5 +88,8 @@ in
     playlist = "${origin}/feeds/default/m3u/capture/mixed";
     guide = "${origin}/feeds/default/epg.xml";
     streamLimit = tuners;
+    sportsGroups = [ "Adults" "Teens" ];
+    # Shared profiles belong to the admin account, outside access groups.
+    sportsProfiles.bcnelson = [ "Teens" ];
   };
 }

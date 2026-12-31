@@ -273,6 +273,16 @@ in
             playlist = lib.mkOption { type = lib.types.str; };
             guide = lib.mkOption { type = lib.types.str; };
             streamLimit = lib.mkOption { type = lib.types.ints.between 1 16; };
+            sportsGroups = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "Access groups whose non-child profiles receive FastChannels Sports.";
+            };
+            sportsProfiles = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+              default = { };
+              description = "Additional non-child profiles by username for FastChannels Sports.";
+            };
           };
         });
       };

@@ -183,12 +183,49 @@ def apply_live_tv(token, spec):
                 call("PATCH", path + "/" + current["id"], body, token=token, if_match=current["etag"])
                 print(f"updated {name} {endpoint}")
             else:
-                return
+                return current["id"]
         mark = config_mark("tv", endpoint, current["id"])
         remember(mark, changed(mark, address)[1])
+        return current["id"]
 
     source("guide-sources", spec["guide"])
-    source("sources", spec["playlist"], stream_limit=spec["streamLimit"], new_channels="on", changes_heavily=True)
+    return source("sources", spec["playlist"], stream_limit=spec["streamLimit"], new_channels="on", changes_heavily=True)
+
+
+def apply_sports_access(token, source_id, spec, groups, users):
+    # A group allowance alone hides unrated broadcasts under a rating cap.
+    # Silo's profile grants admit those broadcasts while keeping rating
+    # ceilings for rated programs. Own only this collection's grant list.
+    allowed = {groups[name] for name in spec["sportsGroups"]}
+    extra = spec["sportsProfiles"]
+    path = "/api/v2/admin/tv/collections"
+    name = "FastChannels Sports"
+    matches = [c for c in paged(path, token) if c["name"] == name]
+    if not matches and not (allowed or extra):
+        return
+    if not matches:
+        body = {"name": name, "follows": {"source_id": source_id, "group": "Sports"}}
+        matches = [call("POST", path, body, token=token)]
+    collection = matches[0]
+    follows = [(g["source_id"], g["group"]) for g in collection["groups"]]
+    if len(matches) != 1 or collection["channel_ids"] or follows != [(source_id, "Sports")]:
+        raise RuntimeError(f"{name} must follow only the FastChannels Sports group")
+
+    wanted = set()
+    for username, user in users.items():
+        member = user.get("access_group_id") in allowed
+        if not user["enabled"] or not (member or username in extra):
+            continue
+        for profile in profiles_of(token, user["id"]):
+            if not profile["is_child"] and (member or profile["name"] in extra[username]):
+                wanted.add((user["id"], profile["id"]))
+
+    path += f"/{collection['id']}/profiles"
+    have = call("GET", path, token=token)["profiles"]
+    if wanted != {(p["user_id"], p["profile_id"]) for p in have}:
+        refs = [{"user_id": user, "profile_id": profile} for user, profile in sorted(wanted)]
+        call("PUT", path, {"profiles": refs}, token=token)
+        print(f"granted {name} to {len(refs)} profiles")
 
 
 def metadata_installations(token):
@@ -694,7 +731,7 @@ def main():
     token = sign_in(spec)
     failed = []
     step(failed, "settings", apply_settings, token, spec["settings"])
-    step(failed, "live TV", apply_live_tv, token, spec.get("liveTV"))
+    source_id = step(failed, "live TV", apply_live_tv, token, spec.get("liveTV"))
     step(failed, "API keys", apply_api_keys, token, spec["api_keys"])
     for plugin_id, want in spec["uploaded_plugins"].items():
         step(failed, f"plugin {plugin_id}", apply_uploaded_plugin, token, plugin_id, want)
@@ -709,6 +746,8 @@ def main():
         if users is not None:
             step(failed, "profiles", apply_profiles, token, spec["profiles"], users)
             step(failed, "tiers", apply_tiers, token, spec["tiers"], groups, users)
+            if source_id:
+                step(failed, "sports access", apply_sports_access, token, source_id, spec["liveTV"], groups, users)
     try:
         call("POST", "/api/v2/auth/logout", token=token)
     except RuntimeError:
