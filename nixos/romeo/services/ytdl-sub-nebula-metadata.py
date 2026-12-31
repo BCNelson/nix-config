@@ -140,6 +140,9 @@ def main():
                 root.remove(old)
             if value:
                 ET.SubElement(root, tag).text = value
+        for old in root.findall("uniqueid"):
+            root.remove(old)
+        ET.SubElement(root, "uniqueid", type="tmdb", default="true").text = show["tmdb"]
         changed += write_xml(top / "tvshow.nfo", root)
         # The banner has the show's logo in the middle, small enough for a
         # portrait crop to hold all of it.

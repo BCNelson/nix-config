@@ -29,19 +29,23 @@ let
   # Kept between runs, so most runs don't sign in.
   cookieFile = "/var/lib/ytdl-sub/${name}/cookies.txt";
 
-  # Genre and rating -> show -> its page (watch.dropout.tv/<slug>) and artwork
-  # (the page's og:image). Seasons aren't listed: every run looks up which ones
+  # Genre and rating -> show -> its page (watch.dropout.tv/<slug>), artwork
+  # (the page's og:image) and TMDB id. TMDB numbers the episodes as Dropout
+  # does; with its id Silo also knows the ones still to come. Without, its
+  # calendar calls the latest episode the season's finale. Seasons aren't listed: every run looks up which ones
   # there are, so new ones come by themselves.
   shows = {
     # Silo's Adults tier only.
     "= Comedy | = TV-MA" = {
       "Game Changer" = {
         slug = "game-changer";
+        tmdb = "129412";
         plot = "The game show where there's a new, surprise premise every episode.";
         art = "03ef381c-3292-4cd1-98df-b089ec6c265e";
       };
       "Make Some Noise" = {
         slug = "make-some-noise";
+        tmdb = "204031";
         plot = "A game show where talented contestants compete to bring to life silly prompts.";
         art = "93cf8fba-8364-4048-bf67-1d0c737f1f2d";
       };
@@ -52,10 +56,16 @@ let
   # dropout_slug into the seasons.
   subscription =
     show:
-    { slug, plot, ... }:
+    {
+      slug,
+      plot,
+      tmdb,
+      ...
+    }:
     lib.nameValuePair "~${show}" {
       dropout_slug = slug;
       tv_show_plot = plot;
+      tv_show_tmdb_id = tmdb;
     };
 
   yaml = pkgs.formats.yaml { };
@@ -225,6 +235,13 @@ in
         output_directory_nfo_tags.tags = {
           plot = "{tv_show_plot}";
           studio = "Dropout";
+          uniqueid = {
+            attributes = {
+              type = "tmdb";
+              default = "true";
+            };
+            tag = "{tv_show_tmdb_id}";
+          };
         };
         ytdl_options = {
           cookiefile = cookieFile;

@@ -32,11 +32,15 @@ let
   # Genre and rating -> show -> season number -> name and Nebula season page
   # (nebula.tv/<show>/season/<page>, by default the season's number). The
   # episode number is the position on that page. A new season needs an entry
-  # here; new episodes of a listed season don't.
+  # here; new episodes of a listed season don't. TMDB numbers the seasons the
+  # same (its specials differ, but ours keep their own titles and dates), and
+  # with its id Silo also knows the episodes still to come. Without, its
+  # calendar calls the latest episode the season's finale.
   shows = {
     "= Travel | = TV-PG" = {
       "Jet Lag: The Game" = {
         slug = "jetlag";
+        tmdb = "258321";
         seasons = {
           # The two-part NYC game between 13 and 14.
           "0" = {
@@ -74,7 +78,7 @@ let
   # "~" makes ytdl-sub read the value as override variables.
   subscription =
     show:
-    { slug, seasons }:
+    { slug, seasons, ... }:
     lib.nameValuePair "~${show}" (
       {
         episode_number = "{playlist_index}";
@@ -185,12 +189,16 @@ let
           group:
           lib.mapAttrsToList (
             name:
-            { slug, seasons }:
+            {
+              slug,
+              tmdb,
+              seasons,
+            }:
             let
               tags = map (lib.removePrefix "= ") (lib.splitString " | " group);
             in
             {
-              inherit name slug;
+              inherit name slug tmdb;
               dir = showDir name;
               genre = lib.elemAt tags 0;
               rating = lib.elemAt tags 1;
