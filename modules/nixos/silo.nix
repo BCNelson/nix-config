@@ -54,13 +54,14 @@ let
     pcfg.profiles
     pcfg.uploadedPlugins
     pcfg.requestIntegrations
-  ] || pcfg.apiKeys != [ ];
+  ] || pcfg.apiKeys != [ ] || pcfg.liveTV != null;
   tiered = pcfg.tiers != { };
   provisionFile = json.generate "silo-provision.json" {
     inherit (pcfg)
       username
       email
       libraries
+      liveTV
       profiles
       tiers
       ;
@@ -264,6 +265,17 @@ in
     };
 
     provision = {
+      liveTV = lib.mkOption {
+        default = null;
+        description = "Private Live TV playlist and XMLTV guide. Non-admins need an explicit grant.";
+        type = lib.types.nullOr (lib.types.submodule {
+          options = {
+            playlist = lib.mkOption { type = lib.types.str; };
+            guide = lib.mkOption { type = lib.types.str; };
+            streamLimit = lib.mkOption { type = lib.types.ints.between 1 16; };
+          };
+        });
+      };
       username = lib.mkOption {
         type = lib.types.str;
         default = "nixos-provision";

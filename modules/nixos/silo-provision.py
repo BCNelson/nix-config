@@ -143,6 +143,54 @@ def apply_settings(token, wanted):
         print("changed settings: " + ", ".join(sorted(changed)))
 
 
+def apply_live_tv(token, spec):
+    if not spec:
+        return
+    base = "/api/v2/admin/tv"
+    # Silo defaults to everyone. Restrict access before importing any channels.
+    etag = []
+    settings = call("GET", base + "/settings", token=token, etag=etag)
+    wanted = {"access_mode": "restricted", "enabled": True, "live_enabled": True}
+    patch = {k: v for k, v in wanted.items() if settings.get(k) != v}
+    if patch:
+        call("PATCH", base + "/settings", patch, token=token, if_match=etag[0])
+
+    def source(endpoint, url, **fields):
+        path = base + "/" + endpoint
+        name = "FastChannels"
+        matches = [row for row in paged(path, token) if row["name"] == name]
+        if len(matches) > 1 or (matches and matches[0].get("kind", "playlist") != "playlist"):
+            raise RuntimeError(f"ambiguous {name} entry in {endpoint}")
+        current = matches[0] if matches else None
+        config = {"url": url, "allow_private": True}
+        address = {"playlist": config} if endpoint == "sources" else config
+        fields.update(enabled=True, refresh_interval_seconds=900)
+        if not current:
+            body = {"name": name, **fields, **address}
+            if endpoint == "sources":
+                body["kind"] = "playlist"
+            current = call("POST", path, body, token=token)
+            print(f"created {name} {endpoint}")
+        else:
+            # Only the origin is readable. Replacing the URL resets refresh
+            # state, so keep a digest per source instead of writing every tick.
+            mark = config_mark("tv", endpoint, current["id"])
+            dirty, _ = changed(mark, address)
+            body = {k: v for k, v in fields.items() if current.get(k) != v}
+            if dirty or not url.startswith(current.get("address_origin", "") + "/"):
+                body.update(address)
+            if body:
+                call("PATCH", path + "/" + current["id"], body, token=token, if_match=current["etag"])
+                print(f"updated {name} {endpoint}")
+            else:
+                return
+        mark = config_mark("tv", endpoint, current["id"])
+        remember(mark, changed(mark, address)[1])
+
+    source("guide-sources", spec["guide"])
+    source("sources", spec["playlist"], stream_limit=spec["streamLimit"], new_channels="on", changes_heavily=True)
+
+
 def metadata_installations(token):
     """Metadata capability id -> the installation serving it.
 
@@ -646,6 +694,7 @@ def main():
     token = sign_in(spec)
     failed = []
     step(failed, "settings", apply_settings, token, spec["settings"])
+    step(failed, "live TV", apply_live_tv, token, spec.get("liveTV"))
     step(failed, "API keys", apply_api_keys, token, spec["api_keys"])
     for plugin_id, want in spec["uploaded_plugins"].items():
         step(failed, f"plugin {plugin_id}", apply_uploaded_plugin, token, plugin_id, want)
