@@ -294,6 +294,10 @@ func TypicalDuration(runs []forgejo.Run, workflow string) time.Duration {
 		if r.Started.Unix() <= 0 || !r.Stopped.After(r.Started) {
 			continue
 		}
+		// Too short to have checked anything: stopped as superseded.
+		if r.Stopped.Sub(r.Started) < 30*time.Second {
+			continue
+		}
 		ds = append(ds, r.Stopped.Sub(r.Started))
 	}
 	if len(ds) < 2 {

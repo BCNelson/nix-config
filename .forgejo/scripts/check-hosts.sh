@@ -27,9 +27,11 @@ logs=$(mktemp -d)
 # `nix flake archive` up front: it fetches all ~86 transitive inputs, most of
 # which no host evaluates, and took 147s on its own.
 hosts=$(nix eval --raw "$flake#nixosConfigurations" --apply 'c: builtins.concatStringsSep " " (builtins.attrNames c)')
-# Slowest first, so they don't end up alone at the tail: iso_console builds a
-# patched nixpkgs, and the desktops evaluate far more than the servers.
-order=$(printf '%s\n' $hosts | grep -x iso_console; printf '%s\n' $hosts | grep -vx iso_console)
+# Slowest first, so they don't end up alone at the tail: romeo-2 is by far the
+# biggest configuration (58s of a 95s run, 2026-12-31), and iso_console builds
+# a patched nixpkgs when romeo's store doesn't have it.
+first='romeo-2|iso_console'
+order=$(printf '%s\n' $hosts | grep -xE "$first" | sort -r; printf '%s\n' $hosts | grep -vxE "$first")
 
 check() {
   local name=$1 attr=$2 start=$SECONDS result=FAILED
@@ -62,6 +64,18 @@ for host in $order devShell; do
   echo "::endgroup::"
   [ -e "$logs/$host.ok" ] || failed="$failed $host"
 done
+
+# affected_hosts.py is on trial (report only): SKIPPABLE_FILE lists the hosts it
+# would not have checked. One of them failing means it can't be trusted yet --
+# unless that host was already broken in the commit it compared against.
+if [ -s "${SKIPPABLE_FILE:-}" ]; then
+  for host in $failed; do
+    if grep -qxF "$host" "$SKIPPABLE_FILE"; then
+      echo "::warning::affected_hosts.py WRONG SKIP: $host failed but would have been skipped"
+    fi
+  done
+  echo "affected_hosts.py (report only): would have skipped $(wc -l <"$SKIPPABLE_FILE") hosts"
+fi
 
 if [ -n "$failed" ]; then
   echo "Failed:$failed"

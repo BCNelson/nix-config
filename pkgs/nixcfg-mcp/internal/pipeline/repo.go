@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,14 @@ func (r RunObs) job(name string) (forgejo.RunJob, bool) {
 		}
 	}
 	return forgejo.RunJob{}, false
+}
+
+// stoppedAsSuperseded: check.yml found a newer commit with a run of its own
+// (.forgejo/scripts/superseded.py), so it checked nothing and skipped the
+// auto-update job, yet the run as a whole counts as a success.
+func (r RunObs) stoppedAsSuperseded() bool {
+	j, ok := r.job("auto-update")
+	return ok && r.Run.Status == "success" && j.Status == "skipped"
 }
 
 func jobDone(status string) bool {
@@ -99,6 +108,10 @@ func EvalRepo(o RepoObs) RepoVerdict {
 		set(AutoUpdateAdvanced, Succeeded, detail)
 		return v
 	}
+
+	// A run that stopped because a newer push replaced it says nothing about
+	// sha: that push's run is the one that decides.
+	o.CheckRuns = slices.DeleteFunc(slices.Clone(o.CheckRuns), RunObs.stoppedAsSuperseded)
 
 	// ci_started
 	switch {

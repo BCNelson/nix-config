@@ -76,6 +76,24 @@ func TestEvalRepo(t *testing.T) {
 			}
 			return o
 		}, CIPassed, Succeeded, "later commit"},
+		{"own run stopped for a newer push, which is running", func(o RepoObs) RepoObs {
+			o.CheckRuns = []RunObs{
+				run(5, sha, "success", job("check-hosts", "success"), job("auto-update", "skipped")),
+				run(6, "bbbb", "running", job("check-hosts", "running")),
+			}
+			return o
+		}, CheckHostsPassed, Pending, "later commit"},
+		{"own run stopped for a newer push, not started", func(o RepoObs) RepoObs {
+			o.CheckRuns = []RunObs{run(5, sha, "success", job("check-hosts", "success"), job("auto-update", "skipped"))}
+			return o
+		}, CIStarted, Pending, "waiting for a check.yml run"},
+		{"own run stopped for a newer push, which failed", func(o RepoObs) RepoObs {
+			o.CheckRuns = []RunObs{
+				run(5, sha, "success", job("check-hosts", "success"), job("auto-update", "skipped")),
+				run(6, "bbbb", "failure", job("check-hosts", "failure")),
+			}
+			return o
+		}, CheckHostsPassed, Failed, "later commit"},
 		{"other job failed", func(o RepoObs) RepoObs {
 			r := run(5, sha, "failure", job("check-hosts", "success"), job("check-scripts", "failure"), job("auto-update", "skipped"))
 			r.FailJob = "check-scripts"

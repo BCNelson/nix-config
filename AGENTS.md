@@ -87,6 +87,11 @@ always pass a real machine.
    the daily flake bump (`update.yml`, 09:00 UTC). `nixcfg explain` tells you.
 2. `check-hosts` **evaluates** every host (`--dry-run`). It does not build, so a
    build failure first shows up on the hosts themselves.
+   It first prints which hosts the change can reach
+   (`.forgejo/scripts/affected_hosts.py`; on trial, report only -- every host
+   is still checked). A run that starts when `main` already has a newer commit
+   with its own run stops there (`superseded.py`): only the newest is checked
+   and deployed.
 3. If that passes, CI advances `auto-update` to the checked commit --
    **forward only** (`.forgejo/scripts/advance-auto-update.sh`): if a newer
    commit has already shipped, an older run is a no-op -- and pings ntfy.

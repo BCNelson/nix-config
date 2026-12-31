@@ -15,9 +15,10 @@ name: Nix Flake Check
 # that ceiling on 2026-12-27: the evaluators thrashed (2 GB/s of page-fault
 # reads, no writes) for 3h until the job timeout, and nothing deployed.
 # cancel-in-progress must be false: with a group, Forgejo defaults it to true
-# for push, and true would cancel a running bump too. Superseded pushes now run
-# to the end in order instead of being cancelled (~6 min each); that is safe,
-# advance-auto-update.sh only moves forward.
+# for push, and true would cancel a running bump too. Pushes in quick
+# succession queue instead; a run whose turn comes when main already has a
+# newer commit with a run of its own stops there (superseded.py), so only the
+# newest is checked and deployed.
 concurrency:
   group: nix-config-check-hosts
   cancel-in-progress: false
@@ -78,8 +79,12 @@ jobs:
     defaults:
       run:
         shell: bash
+    outputs:
+      superseded: ${{ steps.superseded.outputs.superseded }}
     env:
       NIX_REMOTE: daemon
+      # __pycache__ would end up in the path: flake the hosts are checked from.
+      PYTHONDONTWRITEBYTECODE: "1"
       NIX_CONFIG: |
         experimental-features = nix-command flakes
         accept-flake-config = true
@@ -94,7 +99,33 @@ jobs:
           git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" "${{ forgejo.sha }}"
           git checkout -q FETCH_HEAD
           git log --oneline -1
+      # Commits and trees of recent history only, in a repository of its own so
+      # the checkout stays shallow. A sha older than that counts as not
+      # superseded and is checked.
+      - name: Stop if a newer push replaces this one
+        id: superseded
+        if: forgejo.event_name == 'push'
+        run: |
+          history=$(mktemp -d)
+          git init -q --bare "$history"
+          git -C "$history" fetch -q --depth 50 --filter=blob:none \
+            "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" main:main || true
+          GIT_DIR=$history python3 .forgejo/scripts/superseded.py "${{ forgejo.sha }}" main
+      # On trial: prints which hosts the change can reach and which could have
+      # been skipped; every host is still checked, and check-hosts.sh warns
+      # "WRONG SKIP" if a skippable one fails. Compared with auto-update, the
+      # last commit whose hosts all passed, not with the previous push.
+      - name: Which hosts are affected (report only)
+        if: steps.superseded.outputs.superseded != 'true'
+        continue-on-error: true
+        run: |
+          python3 -m unittest discover -s test -p test_affected_hosts.py
+          git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" auto-update
+          skippable=$(mktemp)
+          python3 .forgejo/scripts/affected_hosts.py --base FETCH_HEAD --skippable "$skippable"
+          echo "SKIPPABLE_FILE=$skippable" >> "$GITHUB_ENV"
       - name: Check hosts
+        if: steps.superseded.outputs.superseded != 'true'
         run: .forgejo/scripts/check-hosts.sh
 
   check-scripts:
@@ -104,6 +135,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check auto-update only moves forward
         run: .forgejo/scripts/test-advance-auto-update.sh
+      - name: Check which runs count as superseded
+        run: python3 -m unittest discover -s test -p test_superseded.py
       - name: Check PeerTube provisioning and role mapping
         run: |
           python3 -m unittest discover -s test -p test_peertube_provision.py
@@ -113,7 +146,8 @@ jobs:
     runs-on: docker
     timeout-minutes: 5
     needs: [check-hosts, check-scripts]
-    if: forgejo.ref == 'refs/heads/main'
+    # A superseded run checked nothing, so it must not deploy anything.
+    if: forgejo.ref == 'refs/heads/main' && needs.check-hosts.outputs.superseded != 'true'
 
     steps:
       # Only the script is needed from the checkout; it does its own
