@@ -48,19 +48,21 @@ jobs:
           git checkout -q -B main FETCH_HEAD
           git log --oneline -1
 
-      - name: Update and build Silo
+      - name: Update and build Silo and check romeo-2
         id: pins
         if: env.FOREMAN_TEST != 'true'
         run: |
+          git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" auto-update
+          if ! bash .forgejo/scripts/silo-only.sh FETCH_HEAD; then
+            echo "::notice::Deferring Silo until other changes on main have deployed"
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           bash pkgs/silo/update.sh
           if ! git diff --quiet -- pkgs/silo/server.json pkgs/silo/ffmpeg.json; then
-            nix build --no-link "path:$PWD#silo-server"
+            bash .forgejo/scripts/check-silo.sh
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Check hosts
-        if: steps.pins.outputs.changed == 'true'
-        run: .forgejo/scripts/check-hosts.sh
 
       # The main push is a plain fast-forward; auto-update goes through the
       # same forward-only script check.yml uses, so a bump can never roll
@@ -97,7 +99,7 @@ jobs:
         run: bash .forgejo/scripts/bump-failure.sh silo-bump-fix
 
       - name: Close stale silo-fix PRs
-        if: success() && env.FOREMAN_TEST != 'true'
+        if: success() && env.FOREMAN_TEST != 'true' && steps.pins.outputs.deferred != 'true'
         env:
           TOKEN: ${{ forgejo.token }}
           API: ${{ forgejo.server_url }}/api/v1/repos/${{ forgejo.repository }}

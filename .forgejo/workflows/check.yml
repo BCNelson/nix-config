@@ -1,7 +1,7 @@
 name: Nix Flake Check
 
-# The deploy gate: check every host, then advance the auto-update branch
-# (which every auto-updating host builds) and ping ntfy to wake them. The push
+# Check Romeo for Silo-only changes, otherwise every host. On success,
+# advance auto-update and ping ntfy to wake the hosts. The push
 # mirror carries auto-update on to GitHub, where hosts that haven't switched to
 # Forgejo yet pick it up.
 #
@@ -113,22 +113,35 @@ jobs:
           git -C "$history" fetch -q --depth 50 --filter=blob:none \
             "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" main:main || true
           GIT_DIR=$history python3 .forgejo/scripts/superseded.py "${{ forgejo.sha }}" main
+      - name: Identify Silo-only changes since auto-update
+        id: scope
+        if: steps.superseded.outputs.superseded != 'true'
+        run: |
+          if git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" auto-update &&
+             ! git diff --quiet FETCH_HEAD HEAD -- pkgs/silo &&
+             bash .forgejo/scripts/silo-only.sh FETCH_HEAD; then
+            echo "silo=true" >> "$GITHUB_OUTPUT"
+          fi
       # On trial: prints which hosts the change can reach and which could have
       # been skipped; every host is still checked, and check-hosts.sh warns
       # "WRONG SKIP" if a skippable one fails. Compared with auto-update, the
       # last commit whose hosts all passed, not with the previous push.
       - name: Which hosts are affected (report only)
-        if: steps.superseded.outputs.superseded != 'true'
+        if: steps.superseded.outputs.superseded != 'true' && steps.scope.outputs.silo != 'true'
         continue-on-error: true
         run: |
           python3 -m unittest discover -s test -p test_affected_hosts.py
-          git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" auto-update
           skippable=$(mktemp)
           python3 .forgejo/scripts/affected_hosts.py --base FETCH_HEAD --skippable "$skippable"
           echo "SKIPPABLE_FILE=$skippable" >> "$GITHUB_ENV"
       - name: Check hosts
         if: steps.superseded.outputs.superseded != 'true'
-        run: .forgejo/scripts/check-hosts.sh
+        run: |
+          if [ "${{ steps.scope.outputs.silo }}" = true ]; then
+            bash .forgejo/scripts/check-silo.sh
+          else
+            .forgejo/scripts/check-hosts.sh
+          fi
 
   check-scripts:
     runs-on: docker
@@ -139,6 +152,8 @@ jobs:
         run: .forgejo/scripts/test-advance-auto-update.sh
       - name: Check which runs count as superseded
         run: python3 -m unittest discover -s test -p test_superseded.py
+      - name: Check Silo deployment scope
+        run: python3 -m unittest discover -s test -p test_silo_scope.py
       - name: Check PeerTube provisioning and role mapping
         run: |
           python3 -m unittest discover -s test -p test_peertube_provision.py
