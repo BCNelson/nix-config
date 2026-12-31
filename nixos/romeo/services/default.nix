@@ -56,6 +56,7 @@ in {
     ./graphene-ota.nix
     ./silo.nix
     ./ytdl-sub.nix
+    ./ytdl-sub-nebula.nix
     ./boardgames.nix
     ./fray.nix
   ];
