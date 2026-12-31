@@ -12,6 +12,9 @@
 # password on its second. ./ytdl-sub-dropout-prepare.py signs in when the last
 # session no longer works, and fails the unit (SystemdUnitFailed reports it)
 # when it can't; ytdl-sub itself ignores login errors and exits 0.
+#
+# After each run ytdl-sub-dropout-av1 re-encodes new episodes to AV1 and replaces the
+# downloads with the result.
 let
   inherit (config.nixarr) mediaDir;
   name = "dropout";
@@ -98,6 +101,89 @@ let
       '') (lib.mergeAttrsList (lib.attrValues shows))
     )}
   '';
+
+  # On the ytdl-sub units' one bind mount (see baseDir), so the finished file
+  # is renamed over the original. Not workDir: ytdl-sub empties that.
+  av1Dir = "${baseDir}/.work-${name}-av1";
+  # The Arc A380, which Silo transcodes on too.
+  gpu = "/dev/dri/by-driver/i915-render";
+
+  # Dropout's H.264 (4-5 Mbit/s) to 10-bit AV1 of the same resolution, at
+  # about 40% of the size. Which files are left to do is read from the files.
+  # ytdl-sub goes by its download archive and the file names, so it doesn't
+  # notice. global_quality runs from 1 (best) to 255; measured on Game Changer
+  # (VMAF): 90 gives 97.6, 110 gives 95.9 on an easy minute but 91-95 across a
+  # whole episode, 130 gives 93.3.
+  av1 = pkgs.writeShellApplication {
+    name = "${unit}-av1";
+    runtimeInputs = [
+      pkgs.ffmpeg
+      pkgs.findutils
+      pkgs.jq
+    ];
+    text = ''
+      new=${av1Dir}/new.mp4
+      failed=0
+
+      # Codec, audio streams, video frames and whole seconds of a file.
+      probe() {
+        ffprobe -v error -count_packets \
+          -show_entries stream=codec_type,codec_name,nb_read_packets:format=duration -of json "$1"
+      }
+
+      encode() {
+        ffmpeg -nostdin -v error -y \
+          -init_hw_device vaapi=va:${gpu} -hwaccel vaapi -hwaccel_output_format vaapi \
+          -i "$1" -map 0:v:0 -map 0:a -map 0:s? -map_metadata 0 -map_chapters 0 \
+          -vf scale_vaapi=format=p010 -c:v av1_vaapi -rc_mode CQP -global_quality 90 -g 240 \
+          -c:a copy -c:s copy -movflags +faststart+use_metadata_tags "$new"
+      }
+
+      # The original is deleted, so be sure of the new file: nothing missing,
+      # and every frame decodes.
+      check() {
+        jq -en --argjson old "$2" --argjson new "$(probe "$new")" '
+          def video: [.streams[] | select(.codec_type == "video")][0];
+          def audio: [.streams[] | select(.codec_type == "audio") | .nb_read_packets];
+          ($new | video.codec_name) == "av1"
+          and ($new | video.nb_read_packets) == ($old | video.nb_read_packets)
+          and ($new | audio) == ($old | audio)
+          and (($new.format.duration | tonumber) - ($old.format.duration | tonumber) | fabs) < 1
+        ' > /dev/null \
+          && ffmpeg -nostdin -v error -xerror -hwaccel vaapi -hwaccel_device ${gpu} \
+            -i "$new" -map 0:v -map 0:a -f null -
+      }
+
+      while IFS= read -r -d "" file; do
+        rm -f "$new"
+        codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$file") || codec=unreadable
+        [ "$codec" != av1 ] || continue
+        if ! { old=$(probe "$file") && encode "$file" && check "$file" "$old"; }; then
+          echo "FAILED, original kept: $file" >&2
+          failed=1
+          continue
+        fi
+        before=$(stat -c %s "$file")
+        after=$(stat -c %s "$new")
+        if [ "$after" -ge "$before" ]; then
+          echo "not smaller, original kept: $file"
+          continue
+        fi
+        touch -r "$file" "$new"
+        chmod --reference="$file" "$new"
+        # Flushed first, or a power cut could leave neither file.
+        sync "$new"
+        mv -f "$new" "$file"
+        echo "$((before / 1000000)) MB -> $((after / 1000000)) MB: $file"
+      done < <(find ${
+        lib.escapeShellArgs (
+          map (show: "${showsDir}/${show}") (lib.concatMap lib.attrNames (lib.attrValues shows))
+        )
+      } -name "*.mp4" -print0 2>/dev/null | sort -z)
+      rm -f "$new"
+      exit "$failed"
+    '';
+  };
 in
 {
   # Hand-entered; see the top of this file.
@@ -159,11 +245,17 @@ in
     };
   };
 
-  systemd.tmpfiles.rules = [ "d ${workDir} 0750 ${cfg.user} ${cfg.group} - -" ];
+  systemd.tmpfiles.rules = map (dir: "d ${dir} 0750 ${cfg.user} ${cfg.group} - -") [
+    workDir
+    av1Dir
+  ];
 
   systemd.services.${unit} = {
     # A first run takes hours; a deploy must not kill it halfway.
     restartIfChanged = false;
+    # Also after a failed run, which may have downloaded something.
+    onSuccess = [ "${unit}-av1.service" ];
+    onFailure = [ "${unit}-av1.service" ];
     unitConfig.RequiresMountsFor = [ baseDir ];
     serviceConfig = {
       LoadCredential = [ "login:${config.age.secrets.dropout-login.path}" ];
@@ -171,6 +263,31 @@ in
       # The module's command, with the seasons filled in.
       ExecStart = lib.mkForce "${lib.getExe cfg.package} --config ${configFile} sub ${subscriptionsFile}";
       ExecStopPost = finish;
+    };
+  };
+
+  systemd.services."${unit}-av1" = {
+    description = "Re-encode Dropout episodes to AV1";
+    restartIfChanged = false;
+    unitConfig.RequiresMountsFor = [ baseDir ];
+    environment = {
+      LIBVA_DRIVERS_PATH = "/run/opengl-driver/lib/dri";
+      LIBVA_DRIVER_NAME = "iHD";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = lib.getExe av1;
+      User = cfg.user;
+      Group = cfg.group;
+      SupplementaryGroups = [ "render" ];
+      Nice = 15;
+      IOSchedulingClass = "idle";
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateNetwork = true;
+      NoNewPrivileges = true;
+      ReadWritePaths = [ baseDir ];
     };
   };
 }
