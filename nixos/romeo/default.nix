@@ -23,6 +23,18 @@ let
           --data-binary @- \
           "$url" || true
   '';
+  # A single Docker Hub token timeout (auth.docker.io) fails the whole
+  # `--pull always` run, so retry before paging. Retry here rather than with
+  # systemd Restart=: ExecStopPost would send Cadence a fail ping after every
+  # failed attempt.
+  refreshServices = pkgs.writeShellScript "auto-update-services" ''
+    for attempt in 1 2 3; do
+      ${services.networkBacked}/bin/dockerStack-general up -d --remove-orphans --pull always --quiet-pull && exit 0
+      echo "stack refresh attempt $attempt of 3 failed"
+      [ "$attempt" = 3 ] || sleep 60
+    done
+    exit 1
+  '';
 in
 {
   imports =
@@ -93,7 +105,7 @@ in
       Type = "oneshot";
       User = "root";
       ExecStartPre = "${cadencePingStartExec "auto-update-services-romeo"}";
-      ExecStart = "${services.networkBacked}/bin/dockerStack-general up -d --remove-orphans --pull always --quiet-pull";
+      ExecStart = "${refreshServices}";
       ExecStopPost = "${cadencePingResultExec "auto-update-services-romeo"}";
     };
     restartTriggers = [ services.networkBacked ];
