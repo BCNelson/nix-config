@@ -53,6 +53,7 @@ in
     ./_mixins/mcp/home-assistant.nix
     ./_mixins/mcp/actual.nix
     ./_mixins/mcp/almanac.nix
+    ./_mixins/mcp/tendant.nix
     ./_mixins/3dprinting.nix
     ./_mixins/programs/voxtype.nix
     # Spool replaces Klipper here first (Meta+V, clipboard history).

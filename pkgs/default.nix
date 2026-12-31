@@ -16,6 +16,7 @@ pkgs: rec {
   config-merge = pkgs.callPackage ./config-merge { };
   mcpproxy = pkgs.callPackage ./mcpproxy { };
   ssh-mcp = pkgs.callPackage ./ssh-mcp { };
+  tendant-mcp = pkgs.callPackage ./tendant-mcp { };
   actual-mcp = pkgs.callPackage ./actual-mcp { };
   sidetail = pkgs.callPackage ./sidetail { };
   nixcfg-mcp = pkgs.callPackage ./nixcfg-mcp { };

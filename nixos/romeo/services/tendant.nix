@@ -210,6 +210,14 @@ in {
         scopes = ["openid" "email" "profile" "tendant"];
         household_claim = "tendant";
       };
+      # Where a native sign-in may send its one-time code. Setting this replaces
+      # the default, so the Android app's two are repeated. The loopback one is
+      # `tendant-mcp login` (pkgs/tendant-mcp); any port matches.
+      auth.native_redirect_uris = [
+        "dev.homefirst.tendant:/auth"
+        "dev.homefirst.tendant.dev:/auth"
+        "http://127.0.0.1/tendant-mcp/callback"
+      ];
       users = [
         {
           display_name = "Bradley";
