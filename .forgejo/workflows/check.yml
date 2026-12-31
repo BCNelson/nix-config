@@ -43,6 +43,7 @@ on:
       - ".forgejo/workflows/check.yml"
       - ".forgejo/scripts/**"
       - "flake.lock"
+      - "pkgs/silo/**"
   push:
     branches:
       - main
@@ -59,6 +60,7 @@ on:
       - ".forgejo/workflows/check.yml"
       - ".forgejo/scripts/**"
       - "flake.lock"
+      - "pkgs/silo/**"
   workflow_dispatch:
 
 jobs:

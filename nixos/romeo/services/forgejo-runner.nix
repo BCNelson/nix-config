@@ -58,6 +58,8 @@ let
   # makeWrapper's `exec -a "$0"` keeps that intact.
   ciNix = pkgs.runCommand "forgejo-ci-nix" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
     mkdir -p $out/bin
+    # The daily Silo updater uses jq even in the minimal job container.
+    ln -s ${lib.getExe pkgs.jq} $out/bin/jq
     for f in ${config.nix.package}/bin/*; do
       makeWrapper "$f" "$out/bin/$(basename "$f")" \
         --set-default NIX_USER_CONF_FILES ${ciNixConf}

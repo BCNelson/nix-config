@@ -15,6 +15,11 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
+# Forgejo and Foreman both use shallow disposable clones.
+flake=$root
+if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+  flake="path:$root"
+fi
 dir=$root/pkgs/silo
 server=$dir/server.json
 ffmpeg=$dir/ffmpeg.json
@@ -30,7 +35,7 @@ edit() { # file jq-args...
 
 learn() { # flake attr built with a fake hash -> the real one
   local log
-  log=$(nix build --no-link "$root#$1" 2>&1) || true
+  log=$(nix build --no-link "$flake#$1" 2>&1) || true
   sed -n 's/^ *got: *//p' <<<"$log" | head -n1 | grep . || {
     printf '%s\n' "$log" >&2
     echo "building $1 reported no hash" >&2
@@ -73,7 +78,9 @@ edit "$server" --arg v "0-unstable-$(date -ud "$date" +%F)" --arg r "$rev" --arg
   --arg h "$(jq -r .hash <<<"$info")" --arg gv "$gov" --arg gh "$goh" --arg f "$fake" \
   '.version = $v | .rev = $r | .commitDate = $d | .hash = $h
    | .go = {version: $gv, hash: $gh} | .pnpmDepsHash = $f | .vendorHash = $f'
-edit "$server" --arg h "$(learn silo-server.web.pnpmDeps)" '.pnpmDepsHash = $h'
-edit "$server" --arg h "$(learn silo-server.goModules)" '.vendorHash = $h'
+hash=$(learn silo-server.web.pnpmDeps)
+edit "$server" --arg h "$hash" '.pnpmDepsHash = $h'
+hash=$(learn silo-server.goModules)
+edit "$server" --arg h "$hash" '.vendorHash = $h'
 
 echo "silo-server -> ${rev:0:12} ($date)"

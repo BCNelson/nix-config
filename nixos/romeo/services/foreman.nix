@@ -54,19 +54,20 @@ in {
     # Forgejo Authorized Integrations trust JWTs from
     # https://foreman.h.b.nel.family/.well-known/openid-configuration.
     issuer.enable = true;
-    # The daily flake bump (.forgejo/workflows/update.yml) reports a failed
-    # bump with a Forgejo Actions ID token instead of a stored foreman
-    # token: only that workflow, on main of nix-config, signed by our Forgejo,
-    # and it may only trigger flake-bump-fix.
+    # Foreman selects one trust rule per issuer. Only these two bump jobs on
+    # main may trigger the repair workflows with a Forgejo Actions ID token.
     trustedIssuers.forgejo-ci = {
       issuer = "${forge.url}/api/actions";
       audience = forge.issuer;
       claims = {
         repository = "bcnelson/nix-config";
         ref = "refs/heads/main";
-        workflow_ref = "bcnelson/nix-config/.forgejo/workflows/update.yml@*";
+        workflow_ref = [
+          "bcnelson/nix-config/.forgejo/workflows/update.yml@*"
+          "bcnelson/nix-config/.forgejo/workflows/silo.yml@*"
+        ];
       };
-      scopes = ["workflow:flake-bump-fix:trigger"];
+      scopes = ["workflow:flake-bump-fix:trigger" "workflow:silo-bump-fix:trigger"];
     };
     workflows = [./foreman/workflows];
 

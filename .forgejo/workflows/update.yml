@@ -109,8 +109,7 @@ jobs:
           }
 
       # foreman checks the token's signature (Forgejo's JWKS), audience,
-      # repository, ref and workflow, and lets it trigger only
-      # flake-bump-fix. Job containers reach romeo's nginx only through
+      # repository, ref and workflow. Job containers reach romeo's nginx through
       # pasta's host.containers.internal; the direct name is the fallback for
       # a runner elsewhere.
       - name: Hand the failure to foreman
@@ -118,24 +117,7 @@ jobs:
         env:
           RUN_URL: ${{ forgejo.server_url }}/${{ forgejo.repository }}/actions/runs/${{ forgejo.run_number }}
           FOREMAN: https://foreman.h.b.nel.family
-        run: |
-          [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || { echo "no ID token (enable-openid-connect)"; exit 1; }
-          resp=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$FOREMAN")
-          # {"value":"<jwt>"}, taken apart in plain shell.
-          jwt=${resp#*\"value\":\"}
-          jwt=${jwt%%\"*}
-          case "$jwt" in eyJ*) ;; *) echo "unexpected ID token response shape"; exit 1 ;; esac
-          if [ "$FOREMAN_TEST" = true ]; then
-            input="{\"run_url\": \"$RUN_URL\", \"inject\": true, \"dry_run\": true, \"hosts\": [\"romeo-2\"]}"
-          else
-            input="{\"run_url\": \"$RUN_URL\"}"
-          fi
-          trigger() {
-            curl -fsS -m 30 "$@" -H "Authorization: Bearer $jwt" -H 'Content-Type: application/json' \
-              -d "{\"input\": $input}" "$FOREMAN/api/v1/workflows/flake-bump-fix/trigger"
-          }
-          trigger --connect-to "foreman.h.b.nel.family:443:host.containers.internal:443" || trigger
-          echo
+        run: bash .forgejo/scripts/bump-failure.sh flake-bump-fix
 
       # main now has a lock that checks out, so foreman's fix PR for an
       # earlier failed bump is stale: close it rather than leave it to
@@ -148,14 +130,4 @@ jobs:
           TOKEN: ${{ forgejo.token }}
           API: ${{ forgejo.server_url }}/api/v1/repos/${{ forgejo.repository }}
           RUN_URL: ${{ forgejo.server_url }}/${{ forgejo.repository }}/actions/runs/${{ forgejo.run_number }}
-        run: |
-          api() { curl -fsS -m 30 -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' "$@"; }
-          api "$API/pulls?state=open&limit=50" > /tmp/prs.json || { echo "::warning::could not list PRs"; exit 0; }
-          # nix parses the JSON.
-          prs=$(nix eval --raw --impure --expr 'toString (map (p: p.number) (builtins.filter (p: builtins.substring 0 17 p.head.ref == "foreman/flake-fix") (builtins.fromJSON (builtins.readFile /tmp/prs.json))))') || { echo "::warning::could not parse PRs"; exit 0; }
-          for n in $prs; do
-            echo "closing #$n"
-            api -X POST -d "{\"body\": \"The daily flake bump succeeded on its own ($RUN_URL), so this fix for an earlier failed bump is stale. Closing; foreman opens a fresh one if a later bump fails.\"}" "$API/issues/$n/comments" >/dev/null || true
-            api -X PATCH -d '{"state": "closed"}' "$API/pulls/$n" >/dev/null || echo "::warning::could not close #$n"
-          done
-          [ -n "$prs" ] || echo "no open flake-fix PR"
+        run: bash .forgejo/scripts/close-bump-prs.sh flake
