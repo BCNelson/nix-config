@@ -365,6 +365,10 @@ in {
         url = "http://127.0.0.1:8888";
       };
 
+      # What comes from people's chats only goes to `local` models (Bradley,
+      # 2026-12-31). This is tendant's default; set here because it was decided.
+      privacy.local_chats = true;
+
       triage = {
         root = "own_repo_alert";
         entry = [
@@ -404,8 +408,13 @@ in {
               question = "Do the NEW messages leave Me with something to do later that Me would want a reminder for? task = somebody asked Me in particular (by name, or in a direct chat) for something that takes real effort or has a date, or Me promised it, and no later message shows it done, answered or settled. nothing = everything else: small talk, thanks, advice, news and photos; a question that only needs a chat reply, such as how something is going; a favour for right now, such as helping with a child for a moment; a wish or request to a whole group that does not name Me; something already done, agreed or handled in the earlier messages. When in doubt, answer nothing.";
               labels = ["task" "nothing"];
             };
-            branches.task = "to_person";
-            otherwise = "drop";
+            branches = {
+              task = "to_person";
+              nothing = "drop";
+            };
+            # No usable answer from the local model: a person decides, rather
+            # than the conversation vanishing.
+            otherwise = "to_person";
           };
           kind = {
             check = {
@@ -447,13 +456,9 @@ in {
             check.kind = "leaf";
             leaf = {
               outcome = "issue";
-              # Email and conversations have no parent to inherit from, so
-              # without a name here the task had no assignee and nobody was
-              # notified. Only Bradley has connected any so far; tendant skips
-              # an assignee who can't see the task, so another member's private
-              # task stays unassigned, not misassigned. Replace with "owner"
-              # (the person the item came from) once tendant has it.
-              assignees = ["Bradley"];
+              # Email and conversations have no parent to inherit from: give
+              # those to whoever the item came from, or nobody is notified.
+              assignees = ["owner_if_empty"];
               inherit_assignees = true;
               reason = "needs a person";
             };
