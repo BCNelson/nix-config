@@ -42,6 +42,9 @@ pkgs: rec {
   family-cluster-test = pkgs.callPackage ../modules/nixos/familyCluster/nixos-test.nix {
     inherit fam;
   };
+  family-runners-test = pkgs.callPackage ../modules/nixos/familyCluster/runners-test.nix {
+    inherit fam;
+  };
   gamestream-agent = pkgs.callPackage ./gamestream-agent { };
   gamestream-agent-test = pkgs.callPackage ./gamestream-agent/nixos-test.nix {
     inherit gamestream-agent;

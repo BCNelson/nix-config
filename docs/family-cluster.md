@@ -54,6 +54,7 @@ git push main (a repo in the tenant's org on git.bcnelson.dev)
 | `fam-controller` | romeo (host) | FamilyApp -> Kubernetes objects; Live = new pods ready, old ones gone, route answering |
 | `famd` | romeo, `https://fam.apps.nel.family` | CI deploys, sign-in gateway, OAuth server, MCP server, CLI API, CLI downloads |
 | family runner | romeo, user `fam-runner` | Forgejo runner, label `family` (`runner.nix`) |
+| general runner | romeo, user `fam-jobs` | Forgejo runner, label `family-ubuntu`: tenants' tests and builds (`runner.nix`) |
 | Forgejo side | whiskey (`services/forgejo.nix`) | org per tenant, runner registration, one Authorized Integration per member |
 | Authentik side | whiskey blueprints `fam.yaml` | OIDC client `fam` (public, PKCE), group `fam-users` |
 | `fam` CLI | family members' computers | `login`, `new`, `clone`, `apps`, `status`, `logs`, `restart`, `mcp`, `doctor` |
@@ -140,12 +141,22 @@ other ports. Registered globally (Forgejo can't scope a runner to several
 orgs); a non-tenant repo that asks for `family` gets the same locked box and
 famd refuses to deploy it.
 
+The general runner (`family-ubuntu`) is for everything else tenants run in
+CI. Same isolation, its own user (uid 1012), any image, `services:` and
+actions/cache, but no Docker socket and no famd. Two jobs at once and 6 GB
+for all tenants together; images and caches live on a 40 GB filesystem in
+`/var/lib/fam-jobs.img`, so jobs can't fill romeo's root disk. Also global:
+any Forgejo account can use it.
+
 ## Adding a tenant
 
-1. Add it to `nixos/romeo/services/family-cluster/tenants.nix` (name: no
-   dashes; members: Authentik = Forgejo usernames).
-2. Put the members in Authentik group `fam-users`.
-3. Push. whiskey creates the org and their integrations, romeo the
+1. Put the members in Authentik group `fam-users`.
+2. Have each member sign in once at https://git.bcnelson.dev with
+   "authentik": that creates their Forgejo account, which step 3 needs
+   (forgejo-provision fails for a member without one).
+3. Add the tenant to `nixos/romeo/services/family-cluster/tenants.nix` (name:
+   no dashes; members: Authentik = Forgejo usernames).
+4. Push. whiskey creates the org and their integrations, romeo the
    namespaces and builder.
 
 ## What phase 1 guarantees (and the test checks)

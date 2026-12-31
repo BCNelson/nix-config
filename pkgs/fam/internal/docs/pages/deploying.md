@@ -37,6 +37,28 @@ app with a [volume](data) stops its old version before starting the new one
 start, the app is down until you push a fix or [undo the
 deploy](#undoing-a-deploy).
 
+## Running tests
+
+The family runner only deploys. For tests, builds and other checks, add a
+workflow that runs on `family-ubuntu`, for example
+`.forgejo/workflows/test.yml`:
+
+```yml
+on: [push]
+jobs:
+  test:
+    runs-on: family-ubuntu
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./test.sh
+```
+
+It's an Ubuntu machine with internet access; name another image under
+`container:` if you need one. `ubuntu-latest` doesn't work here: a job that
+asks for it waits forever. Docker isn't available inside a job. Everyone
+shares two jobs at a time and 6 GB of memory, and a job may take an hour at
+most. A failing test doesn't stop the deploy, which is a separate workflow.
+
 ## Undoing a deploy
 
 Push the old code back:

@@ -69,6 +69,8 @@ let
   runnerSecretFile = ../../../secrets/store/shared/forgejo_runner_romeo.age;
   # Written by the generator (modules/nixos/forgejoProvision/runner-secret.nix).
   runnerUuidFile = ../../../secrets/store/shared/forgejo_runner_romeo.pub;
+  homeFirstSecretFile = ../../../secrets/store/shared/forgejo_runner_romeo_home_first.age;
+  homeFirstUuidFile = ../../../secrets/store/shared/forgejo_runner_romeo_home_first.pub;
 in
 {
   # The runner's secret is generated, and shared with whiskey (same rekeyFile in
@@ -77,6 +79,11 @@ in
   # and its UUID is derived from it and committed next to it as the .pub.
   age.secrets.forgejo-runner-romeo = {
     rekeyFile = runnerSecretFile;
+    generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
+  };
+
+  age.secrets.forgejo-runner-romeo-home-first = {
+    rekeyFile = homeFirstSecretFile;
     generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
   };
 
@@ -169,12 +176,26 @@ in
           "/nix"
         ];
       };
-      server.connections.forgejo = {
-        url = "https://git.bcnelson.dev/";
-        uuid = lib.removeSuffix "\n" (builtins.readFile runnerUuidFile);
+      # One registration per repository owner (scoped in
+      # nixos/whiskey/services/forgejo.nix), so other accounts' repos can't
+      # run jobs here. They share `capacity`. The daemon exits if any of them
+      # isn't registered yet: deploy a new one on whiskey first.
+      server.connections = {
+        # The `bcnelson` user's repos.
+        forgejo = {
+          url = "https://git.bcnelson.dev/";
+          uuid = lib.removeSuffix "\n" (builtins.readFile runnerUuidFile);
+        };
+        home-first = {
+          url = "https://git.bcnelson.dev/";
+          uuid = lib.removeSuffix "\n" (builtins.readFile homeFirstUuidFile);
+        };
       };
     };
-    secrets.server.connections.forgejo.token_url = config.age.secrets.forgejo-runner-romeo.path;
+    secrets.server.connections = {
+      forgejo.token_url = config.age.secrets.forgejo-runner-romeo.path;
+      home-first.token_url = config.age.secrets.forgejo-runner-romeo-home-first.path;
+    };
   };
 
   # The stable path jobs put on PATH (see ciNix above). Part of the system

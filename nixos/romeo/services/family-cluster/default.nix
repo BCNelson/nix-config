@@ -45,6 +45,17 @@ in {
       secretFile = config.age.secrets.forgejo-runner-family.path;
       uuidFile = ../../../../secrets/store/shared/forgejo_runner_family.pub;
     };
+    # Registered on whiskey (services/forgejo.nix), like the one above.
+    jobsRunner = {
+      enable = true;
+      secretFile = config.age.secrets.forgejo-runner-family-jobs.path;
+      uuidFile = ../../../../secrets/store/shared/forgejo_runner_family_jobs.pub;
+    };
+  };
+
+  age.secrets.forgejo-runner-family-jobs = {
+    rekeyFile = ../../../../secrets/store/shared/forgejo_runner_family_jobs.age;
+    generator.script = import ../../../../modules/nixos/forgejoProvision/runner-secret.nix;
   };
 
   # A dataset of its own (created on first boot, see below), under level4's
