@@ -366,7 +366,7 @@ in {
       };
 
       triage = {
-        root = "kind";
+        root = "own_repo_alert";
         entry = [
           {
             when = {
@@ -384,10 +384,24 @@ in {
           }
         ];
         nodes = {
+          # Dependabot mail for a repository Bradley maintains is always his. A
+          # rule, not a line in `kind`'s question: saying so there made gemma
+          # call other security alerts and notices tasks as well.
+          own_repo_alert = {
+            check = {
+              kind = "script";
+              expr = ''meta.from_address == "noreply@github.com" and contains("dependabot") and contains("github.com/selfhostedshow/wiki")'';
+            };
+            branches."true" = "to_person";
+            otherwise = "kind";
+          };
           conversation = {
             check = {
               kind = "classifier";
-              question = "Did somebody in this conversation ask the owner to do something, or did the owner promise to do something, that is still open?";
+              # Checked by replaying real conversations through gemma: the looser
+              # "asked or promised ... still open?" also made tasks of check-ins,
+              # advice and favours needed right then.
+              question = "Do the NEW messages leave Me with something to do later that Me would want a reminder for? task = somebody asked Me in particular (by name, or in a direct chat) for something that takes real effort or has a date, or Me promised it, and no later message shows it done, answered or settled. nothing = everything else: small talk, thanks, advice, news and photos; a question that only needs a chat reply, such as how something is going; a favour for right now, such as helping with a child for a moment; a wish or request to a whole group that does not name Me; something already done, agreed or handled in the earlier messages. When in doubt, answer nothing.";
               labels = ["task" "nothing"];
             };
             branches.task = "to_person";
@@ -398,7 +412,7 @@ in {
               kind = "classifier";
               # The labels are defined in the question itself: with them gemma got
               # 18/18 test emails right, without them 16/18.
-              question = "What is this input? task = someone in the household has to do, decide, pay, book, reply to or attend something, including reminders and deadlines. note = a lasting fact worth remembering, with nothing to do. duplicate = says it repeats an earlier item. noise = marketing, newsletters, automatic notices with nothing to do.";
+              question = "What is this input? task = someone in the household has to do, decide, pay, book, reply to or attend one specific thing, and something goes wrong or is missed if they do not, including bills, failed payments, appointments and deadlines. note = a lasting fact worth remembering, with nothing to do, such as a change to who is on a plan or account. duplicate = says it repeats an earlier item. noise = marketing, newsletters, receipts, shipping updates, digests and reports, and automatic notices that only suggest or warn, such as usage alerts below the limit or security alerts about software dependencies.";
               labels = ["task" "note" "duplicate" "noise"];
             };
             branches = {
@@ -412,7 +426,9 @@ in {
           work = {
             check = {
               kind = "llm";
-              question = "Who should work this?";
+              # An agent that can't finish hands the task back, so only pick one
+              # for work its tools can complete.
+              question = "Who should work this? Choose an agent only when it can finish the whole task by looking things up on the web, reading and writing household notes, or writing a report. Agents cannot sign in to accounts, pay, buy, book, phone, change code or merge pull requests: for those, and for anything the owner has to decide or do, choose person.";
               labels = ["person"];
               choose_agent = true;
             };
@@ -431,7 +447,13 @@ in {
             check.kind = "leaf";
             leaf = {
               outcome = "issue";
-              assignees = [];
+              # Email and conversations have no parent to inherit from, so
+              # without a name here the task had no assignee and nobody was
+              # notified. Only Bradley has connected any so far; tendant skips
+              # an assignee who can't see the task, so another member's private
+              # task stays unassigned, not misassigned. Replace with "owner"
+              # (the person the item came from) once tendant has it.
+              assignees = ["Bradley"];
               inherit_assignees = true;
               reason = "needs a person";
             };
