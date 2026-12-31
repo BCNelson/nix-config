@@ -98,6 +98,13 @@ in {
     mode = "0440";
   };
 
+  # OAuth2 client secret for the Forgejo provider. Forgejo (forgejo.nix) is on
+  # this host too; its provisioner gets the file through LoadCredential.
+  age.secrets.forgejo-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/forgejo_auth_client_secret.age;
+    generator.script = "alnum";
+  };
+
   # OAuth2 client secrets for apps that came over from kanidm. Each reuses the
   # shared store file its app reads on romeo, so the two sides can never
   # drift; the names are kept from kanidm.nix so the rekeyed outputs still
@@ -174,6 +181,7 @@ in {
       HOLYARRS_SECRET = config.age.secrets.holyarrs-oauth-client-secret.path;
       QUI_SECRET = config.age.secrets.qui-oauth-client-secret.path;
       OPENPRM_SECRET = config.age.secrets.openprm-oauth-client-secret.path;
+      FORGEJO_SECRET = config.age.secrets.forgejo-oauth-client-secret.path;
     };
     content = ''
       AUTHENTIK_SECRET_KEY=$SECRET_KEY
@@ -196,6 +204,7 @@ in {
       HOLYARRS_OAUTH_CLIENT_SECRET=$HOLYARRS_SECRET
       QUI_OAUTH_CLIENT_SECRET=$QUI_SECRET
       OPENPRM_OAUTH_CLIENT_SECRET=$OPENPRM_SECRET
+      FORGEJO_OAUTH_CLIENT_SECRET=$FORGEJO_SECRET
     '';
   };
 

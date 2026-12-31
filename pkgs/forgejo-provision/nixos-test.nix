@@ -20,7 +20,7 @@ testers.runNixOSTest {
     imports = [../../modules/nixos/forgejoProvision];
 
     virtualisation.memorySize = 2048;
-    environment.systemPackages = [pkgs.curl];
+    environment.systemPackages = [pkgs.curl pkgs.sqlite];
 
     environment.etc = {
       "provision/alice-password" = {
@@ -34,6 +34,83 @@ testers.runNixOSTest {
       "provision/runner" = {
         text = "0123456789abcdef0123456789abcdef01234567";
         mode = "0400";
+      };
+    };
+
+    # A stand-in OpenID provider that signs in whoever /tmp/oidc-user names.
+    # Forgejo's OIDC client doesn't check the ID token's signature.
+    systemd.services.mock-oidc = {
+      wantedBy = ["multi-user.target"];
+      serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${pkgs.writeText "mock-oidc.py" ''
+        import base64, json, time, urllib.parse
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        ISS = "http://localhost:9900"
+
+        def claims():
+            name = open("/tmp/oidc-user").read().strip()
+            return {"iss": ISS, "aud": "forgejo", "sub": "uuid-" + name,
+                    "exp": int(time.time()) + 600, "iat": int(time.time()),
+                    "preferred_username": name, "name": name.title(),
+                    "email": name + "@family.example"}
+
+        def b64(x):
+            return base64.urlsafe_b64encode(json.dumps(x).encode()).rstrip(b"=").decode()
+
+        class H(BaseHTTPRequestHandler):
+            def reply(self, obj):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(obj).encode())
+
+            def do_GET(self):
+                url = urllib.parse.urlparse(self.path)
+                if url.path == "/.well-known/openid-configuration":
+                    self.reply({"issuer": ISS, "authorization_endpoint": ISS + "/authorize",
+                                "token_endpoint": ISS + "/token", "userinfo_endpoint": ISS + "/userinfo"})
+                elif url.path == "/authorize":
+                    q = dict(urllib.parse.parse_qsl(url.query))
+                    self.send_response(302)
+                    self.send_header("Location", q["redirect_uri"] + "?" + urllib.parse.urlencode(
+                        {"code": "c", "state": q["state"]}))
+                    self.end_headers()
+                else:
+                    self.reply(claims())
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                basic = base64.b64decode(self.headers.get("Authorization", "Basic ").split()[-1] if self.headers.get("Authorization") else "").decode()
+                if "oidc-s3cret" not in body + basic:
+                    self.send_error(401)
+                    return
+                self.reply({"access_token": "a", "token_type": "Bearer", "expires_in": 600,
+                            "id_token": b64({"alg": "none"}) + "." + b64(claims()) + ".x"})
+
+        HTTPServer(("127.0.0.1", 9900), H).serve_forever()
+      ''}";
+    };
+    environment.etc."provision/movable-runner" = {
+      text = "fedcba9876543210fedcba9876543210fedcba98";
+      mode = "0400";
+    };
+    environment.etc."provision/oidc-secret" = {
+      text = "oidc-s3cret\n";
+      mode = "0400";
+    };
+    services.forgejo.provision.loginSources.authentik = {
+      clientId = "forgejo";
+      clientSecretFile = "/etc/provision/oidc-secret";
+      discoveryUrl = "http://localhost:9900/.well-known/openid-configuration";
+    };
+    # As on whiskey (nixos/whiskey/services/forgejo.nix).
+    services.forgejo.settings = {
+      service.DISABLE_REGISTRATION = true;
+      admin.DISABLE_REGULAR_ORG_CREATION = true;
+      oauth2_client = {
+        ENABLE_AUTO_REGISTRATION = true;
+        USERNAME = "preferred_username";
+        ACCOUNT_LINKING = "login";
       };
     };
 
@@ -59,6 +136,10 @@ testers.runNixOSTest {
           email = "alice@example.com";
           fullName = "Alice";
           admin = true;
+          passwordFile = "/etc/provision/alice-password";
+        };
+        carol = {
+          email = "carol@example.com";
           passwordFile = "/etc/provision/alice-password";
         };
         bot = {
@@ -104,6 +185,8 @@ testers.runNixOSTest {
         };
       };
       runners.testrunner.secretFile = "/etc/provision/runner";
+      # Global here, scoped to an org by the specialisation.
+      runners.movable.secretFile = "/etc/provision/movable-runner";
     };
 
     specialisation.removed.configuration.services.forgejo.provision = {
@@ -111,7 +194,12 @@ testers.runNixOSTest {
         secrets = lib.mkForce {};
         variables = lib.mkForce {};
       };
-      runners = lib.mkForce {};
+      runners = lib.mkForce {
+        movable = {
+          secretFile = "/etc/provision/movable-runner";
+          scope = "acme";
+        };
+      };
       repos."acme/infra".settings.description = lib.mkForce "changed";
       repos."acme/infra".tagProtections = lib.mkForce {"v*".users = ["alice" "bot"];};
     };
@@ -181,8 +269,53 @@ testers.runNixOSTest {
         runners = [r for r in everything if r["name"] == "testrunner"]
         assert [r["uuid"] for r in runners] == [want], everything
 
+    def movable():
+        return machine.succeed(
+            "sqlite3 /var/lib/forgejo/data/forgejo.db \"select r.id, r.uuid, coalesce(u.name, 'global')"
+            " from action_runner r left join user u on u.id = r.owner_id where r.name = 'movable'\""
+        ).strip().split("|")
+
+    before = movable()
+    assert before[2] == "global", before
+
+    with subtest("only admins create organizations"):
+        code = machine.succeed(
+            "curl -s -o /dev/null -w '%{http_code}' -u 'carol:correct horse battery' -X POST"
+            " -H 'Content-Type: application/json' -d '{\"username\": \"carolorg\"}'"
+            " http://localhost:3000/api/v1/orgs"
+        ).strip()
+        assert code == "403", code
+        assert status("/orgs/carolorg") == "404"
+
     with subtest("the run's token is gone"):
         assert get("/admin/users/nix-provision/tokens") == []
+
+    def sso(user):
+        """Sign in through the mock provider; where the browser ends up."""
+        machine.succeed(f"echo {user} > /tmp/oidc-user; rm -f /tmp/jar")
+        return machine.succeed(
+            "curl -sS -L -c /tmp/jar -b /tmp/jar -o /tmp/page -w '%{http_code} %{url_effective}'"
+            " http://localhost:3000/user/oauth2/authentik"
+        ).strip()
+
+    with subtest("first SSO sign-in creates the account, with registration closed"):
+        machine.wait_for_open_port(9900)
+        assert "/user/oauth2/authentik" in machine.succeed("curl -sf http://localhost:3000/user/login")
+        where = sso("aaron")
+        assert where.startswith("200 ") and "link_account" not in where, where
+        aaron = get("/users/aaron")
+        assert aaron["email"] == "aaron@family.example" and not aaron["is_admin"], aaron
+        assert "aaron" in machine.succeed("curl -sfL -b /tmp/jar http://localhost:3000/user/settings")
+        # And again, now as an existing account.
+        assert "link_account" not in sso("aaron")
+
+    with subtest("SSO can't take over an existing account by name"):
+        where = sso("nix-provision")
+        assert where.endswith("/user/link_account"), where
+        settings = machine.succeed(
+            "curl -s -o /dev/null -w '%{http_code}' -b /tmp/jar http://localhost:3000/user/settings"
+        ).strip()
+        assert settings == "303", settings
 
     with subtest("a second run changes nothing"):
         machine.succeed("systemctl restart forgejo-provision.service")
@@ -201,6 +334,8 @@ testers.runNixOSTest {
         assert status("/orgs/acme/actions/variables/REGION") == "404"
         assert "TOKEN" not in [s["name"] for s in get("/orgs/acme/actions/secrets")]
         assert [r for r in get("/admin/actions/runners") if r["name"] == "testrunner"] == []
+        # Same registration, now limited to acme's repos.
+        assert movable() == [before[0], before[1], "acme"], movable()
         assert get("/repos/acme/infra")["description"] == "changed"
         # rel-* dropped, v* gained a user, manual-* never declared.
         assert tag_protections() == {"v*": ["alice", "bot"], "manual-*": ["alice"]}, tag_protections()

@@ -103,7 +103,23 @@ in
         # Clone URLs are ssh://forgejo@git.bcnelson.dev/<owner>/<repo>.git
       };
       # You can temporarily allow registration to create an admin user.
+      # This closes the sign-up forms only: a first sign-in through authentik
+      # still creates an account (oauth2_client below), and authentik decides
+      # who gets that far (authentik/blueprints/forgejo.yaml).
       service.DISABLE_REGISTRATION = true;
+      # Only site admins create organizations: tenants' come from
+      # provision.orgs below, and nobody can take a future tenant's name.
+      admin.DISABLE_REGULAR_ORG_CREATION = true;
+      oauth2_client = {
+        ENABLE_AUTO_REGISTRATION = true;
+        # The family cluster relies on Forgejo usernames being authentik's.
+        USERNAME = "preferred_username";
+        # An existing account with the same name or email is linked only after
+        # its owner enters its password. Never "auto": people pick their own
+        # authentik username when they enroll, so picking `nix-provision`
+        # would hand them that site admin account.
+        ACCOUNT_LINKING = "login";
+      };
       # Add support for actions, based on act: https://github.com/nektos/act
       actions = {
         ENABLED = true;
@@ -161,12 +177,33 @@ in
     # declared too and are then kept in sync.
     provision = {
       enable = true;
-      runners.romeo.secretFile = config.age.secrets.forgejo-runner-romeo.path;
+      # The name is in the redirect URI authentik allows.
+      loginSources.authentik = {
+        clientId = "forgejo";
+        clientSecretFile = config.age.secrets.forgejo-oauth-client-secret.path;
+        discoveryUrl = "https://auth.nel.family/application/o/forgejo/.well-known/openid-configuration";
+      };
+      # romeo's main runner (nixos/romeo/services/forgejo-runner.nix), one
+      # registration per owner whose repos may use it. Never global: its jobs
+      # can mount romeo's /nix, and with SSO above, anyone who may sign in can
+      # create a repository with a workflow in it. Another owner needs another
+      # registration here and connection there.
+      runners.romeo = {
+        secretFile = config.age.secrets.forgejo-runner-romeo.path;
+        scope = "bcnelson";
+      };
+      runners.romeo-home-first = {
+        secretFile = config.age.secrets.forgejo-runner-romeo-home-first.path;
+        scope = "home-first";
+      };
       # The family cluster's runner (modules/nixos/familyCluster/runner.nix):
       # label `family`, a locked-down box whose jobs can only fetch the
       # commit and hand it to famd. Global, since Forgejo can't scope one
       # runner to several organizations; famd only deploys tenants' repos.
       runners.family.secretFile = config.age.secrets.forgejo-runner-family.path;
+      # Tenants' general CI (label `family-ubuntu`), global for the same
+      # reason and just as isolated.
+      runners.family-jobs.secretFile = config.age.secrets.forgejo-runner-family-jobs.path;
 
       # One organization per family cluster tenant; its members own it. They
       # make repositories there with `fam new` (or the web UI).
@@ -298,10 +335,20 @@ in
     generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
   };
 
+  age.secrets.forgejo-runner-romeo-home-first = {
+    rekeyFile = ../../../secrets/store/shared/forgejo_runner_romeo_home_first.age;
+    generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
+  };
+
   # The family cluster runner's secret (nixos/romeo/services/forgejo-runner.nix),
   # registered above.
   age.secrets.forgejo-runner-family = {
     rekeyFile = ../../../secrets/store/shared/forgejo_runner_family.age;
+    generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
+  };
+
+  age.secrets.forgejo-runner-family-jobs = {
+    rekeyFile = ../../../secrets/store/shared/forgejo_runner_family_jobs.age;
     generator.script = import ../../../modules/nixos/forgejoProvision/runner-secret.nix;
   };
 

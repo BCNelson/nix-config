@@ -36,6 +36,10 @@
 #                        to the database (sqlite3 only), keyed by issuer and
 #                        audience; declared fields and resource repos are kept
 #                        in sync.
+#   login sources        OpenID Connect sign-in, keyed by name. Also written to
+#                        the database (sqlite3 only): there is no API, and the
+#                        CLI takes the client secret on its command line.
+#                        Never deleted, since accounts hang off them.
 #   removal              secrets, variables, runners, integrations and tag protections this module created
 #                        are deleted once they leave the config (autoRemove),
 #                        tracked in ${stateDir}/nix-provision.json.
@@ -257,6 +261,31 @@
     };
   };
 
+  loginSourceType = types.submodule {
+    options = {
+      clientId = mkOption {type = types.str;};
+      clientSecretFile = mkOption {
+        type = types.str;
+        description = "File holding the OIDC client secret (read at run time, never copied into the store).";
+      };
+      discoveryUrl = mkOption {
+        type = types.str;
+        example = "https://auth.example.com/application/o/forgejo/.well-known/openid-configuration";
+        description = "The provider's OpenID Connect discovery document.";
+      };
+      scopes = mkOption {
+        type = types.listOf types.str;
+        default = ["email" "profile"];
+        description = "Scopes to request besides openid.";
+      };
+      iconUrl = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Icon for the sign-in button.";
+      };
+    };
+  };
+
   runnerType = types.submodule {
     options = {
       secretFile = mkOption {
@@ -288,6 +317,7 @@
   secretPaths =
     lib.concatMap (u: lib.optional (u.passwordFile != null) u.passwordFile) (lib.attrValues cfg.users)
     ++ lib.concatMap (x: lib.attrValues x.actions.secrets) (lib.attrValues cfg.orgs ++ lib.attrValues cfg.repos)
+    ++ map (s: s.clientSecretFile) (lib.attrValues cfg.loginSources)
     ++ map (r: r.secretFile) (lib.attrValues cfg.runners);
 
   actionsSpec = a: {
@@ -324,6 +354,12 @@
       })
       cfg.repos;
     integrations = lib.mapAttrs (_: i: {inherit (i) owner issuer audience scopes repos claimRules description;}) cfg.integrations;
+    loginSources =
+      lib.mapAttrs (_: s: {
+        inherit (s) clientId discoveryUrl scopes iconUrl;
+        secretCredential = credName s.clientSecretFile;
+      })
+      cfg.loginSources;
     runners =
       lib.mapAttrs (_: r: {
         inherit (r) scope labels;
@@ -402,6 +438,14 @@ in {
       default = {};
       description = "Authorized Integrations keyed by name (sqlite3 databases only; see the header).";
     };
+    loginSources = mkOption {
+      type = types.attrsOf loginSourceType;
+      default = {};
+      description = ''
+        OpenID Connect login sources keyed by name (sqlite3 databases only).
+        The name is part of the redirect URI, <ROOT_URL>user/oauth2/<name>/callback.
+      '';
+    };
   };
 
   config = mkIf cfg.enable {
@@ -412,9 +456,9 @@ in {
           message = "services.forgejo.provision needs services.forgejo.enable.";
         }
       ]
-      ++ lib.optional (cfg.integrations != {}) {
+      ++ lib.optional (cfg.integrations != {} || cfg.loginSources != {}) {
         assertion = fcfg.database.type == "sqlite3";
-        message = "services.forgejo.provision.integrations writes to Forgejo's database directly and supports only sqlite3.";
+        message = "services.forgejo.provision.integrations and .loginSources write to Forgejo's database directly and support only sqlite3.";
       }
       ++ map (name: {
         assertion = builtins.match "[^/]+/[^/]+" name != null;

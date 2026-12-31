@@ -438,6 +438,50 @@ class Provisioner:
             con.close()
         self.managed["integrations"].append(f"{it['issuer']} {it['audience']}")
 
+    # -- OpenID Connect login sources (database) -----------------------------------
+
+    def login_source(self, name, s):
+        # The CLI can write these too, but only with the client secret in argv.
+        want = {
+            "Provider": "openidConnect",
+            "ClientID": s["clientId"],
+            "ClientSecret": self.cred(s["secretCredential"]),
+            "OpenIDConnectAutoDiscoveryURL": s["discoveryUrl"],
+            "Scopes": s["scopes"],
+            "IconURL": s.get("iconUrl") or "",
+        }
+        oauth2 = 6  # models/auth/source.go
+        now = int(time.time())
+        con = self.db()
+        try:
+            with con:
+                row = con.execute(
+                    "SELECT id, type, is_active, cfg FROM login_source WHERE name = ?", (name,)
+                ).fetchone()
+                if row is None:
+                    # Forgejo loads a source it doesn't know yet on first use.
+                    con.execute(
+                        "INSERT INTO login_source (type, name, is_active, is_sync_enabled, cfg, created_unix, updated_unix)"
+                        " VALUES (?, ?, 1, 0, ?, ?, ?)",
+                        (oauth2, name, json.dumps(want), now, now),
+                    )
+                    log(f"login source {name}: created")
+                    return
+                source_id, kind, active, raw = row
+                if kind != oauth2:
+                    raise RuntimeError(f"a login source called {name} exists and is not OAuth2")
+                have = json.loads(raw)
+                # Fields not managed here (say, set in the UI) are kept.
+                merged = {**have, **want}
+                if merged != have or not active:
+                    con.execute(
+                        "UPDATE login_source SET is_active = 1, cfg = ?, updated_unix = ? WHERE id = ?",
+                        (json.dumps(merged), now, source_id),
+                    )
+                    log(f"login source {name}: updated; a running Forgejo uses it after its next restart")
+        finally:
+            con.close()
+
     # -- runners ----------------------------------------------------------------
 
     def runner(self, name, rn):
@@ -513,6 +557,8 @@ class Provisioner:
         self.ensure_admin_account()
         self.open_token()
         try:
+            for name, s in sorted(self.spec.get("loginSources", {}).items()):
+                self.step(f"login source {name}", self.login_source, name, s)
             # Users before orgs (owners), orgs before repos (owners), repos
             # before runners (scope).
             for name, u in sorted(self.spec["users"].items()):
