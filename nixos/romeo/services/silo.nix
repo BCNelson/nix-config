@@ -104,8 +104,8 @@ in
           # TheIntroDB (installed by default) has no markers.
           intro_detection_enabled = true;
         };
-        # YouTube channels and Nebula shows (./ytdl-sub.nix,
-        # ./ytdl-sub-nebula.nix) as shows. Only the NFOs ytdl-sub
+        # YouTube channels, Nebula and Dropout shows (./ytdl-sub.nix,
+        # ./ytdl-sub-nebula.nix, ./ytdl-sub-dropout.nix). Only the NFOs ytdl-sub
         # writes: TMDB/TVDB would match channel names to unrelated shows.
         # Each channel's NFO carries the content rating its tier cap reads.
         YouTube = {

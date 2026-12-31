@@ -57,6 +57,7 @@ in {
     ./silo.nix
     ./ytdl-sub.nix
     ./ytdl-sub-nebula.nix
+    ./ytdl-sub-dropout.nix
     ./boardgames.nix
     ./fray.nix
   ];
