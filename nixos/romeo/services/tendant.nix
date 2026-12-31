@@ -56,31 +56,6 @@ let
   ];
   almanacTools = ["mcp:almanac/*"];
 
-  # openPRM (./openprm.nix), over MCP and gRPC on loopback, as the member a run
-  # is for (signed with tendant's app key). Private facts reach only runs whose
-  # outcome that person alone sees. Its tools start medium risk + outbound;
-  # these only read, so they are allowed outright like almanac's. The writing
-  # ones stay outbound, so visibility_outbound keeps private task text out.
-  openprmPort = lib.last (lib.splitString ":" config.services.homefirst.openprm.settings.server.listen);
-  openprmAuth = {
-    audience = config.services.homefirst.openprm.settings.server.public_url;
-    key_file = "${creds}/openprm_app_key";
-  };
-  openprmReads = [
-    "search_entities"
-    "get_entity"
-    "get_person_context"
-    "query_graph"
-    "list_facts"
-    "list_fields"
-    "list_reminders"
-    "find_person_by_contact"
-    "search_messages"
-    "advise_contact"
-    "get_person_summary"
-  ];
-  openprmTools = ["mcp:openprm/*"];
-
   # Tools every agent gets; see the tool registry in tendant-tools for names.
   baseTools = [
     "task_*"
@@ -140,9 +115,10 @@ in {
   # tendant's Ed25519 app key for openPRM (./openprm.nix): it signs short-lived
   # tokens to act as one household member there (MCP and the relations feed).
   # The generator runs `tendant app-key` itself, so the key is made exactly
-  # the way tendant reads it, and writes the public half next to the .age file
-  # as the .pub that openPRM's trusted_apps reads at evaluation time (the
-  # runner-secret.nix pattern). Rotate with `agenix generate -f -t` (human).
+  # the way tendant reads it. It also writes the public half next to the .age
+  # file (the runner-secret.nix pattern); nothing reads that .pub any more
+  # (services.homefirst.tendant.openprm derives it at boot), it's kept as a
+  # record. Rotate with `agenix generate -f -t` (human).
   age.secrets.tendant-openprm-app-key = {
     rekeyFile = ../../../secrets/store/romeo/tendant_openprm_app_key.age;
     generator.script = {
@@ -169,11 +145,21 @@ in {
 
     # Conversations (Beeper / Matrix) are imported by openPRM now
     # (./openprm.nix, beeper.enable there); tendant follows openPRM's feed of
-    # them (settings.openprm below) and still triages them as source "message".
+    # them and still triages them as source "message".
+    #
+    # The link to openPRM on this host. The module wires both ends: openPRM's
+    # trusted_apps entry, tendant's [openprm] (url, audience, key), the
+    # openPRM MCP server for the agents (reads allowed, send_message high
+    # risk: a person approves each), and unit ordering. The root oneshot
+    # homefirst-link-tendant-openprm derives the public half from keyFile
+    # into /var/lib/homefirst-links/tendant-openprm/. keyFile keeps the
+    # agenix key, so the key openPRM already trusted doesn't change.
+    openprm = {
+      enable = true;
+      keyFile = config.age.secrets.tendant-openprm-app-key.path;
+    };
 
     credentials = {
-      # tendant's key for acting as household members in openPRM.
-      openprm_app_key = config.age.secrets.tendant-openprm-app-key.path;
       # tendant's virtual key for the Bifrost gateway (./bifrost.nix).
       llm_gateway_key = config.age-template.files.llm-vk-tendant.path;
       # almanac's MCP bearer token (the same one the workstations use).
@@ -295,7 +281,7 @@ in {
           model = "gpt";
           fallback_models = ["gpt-light"];
           front_door = true;
-          tools = ["task_*" "memory_search" "memory_write" "artifact_read"] ++ almanacTools ++ openprmTools;
+          tools = ["task_*" "memory_search" "memory_write" "artifact_read"] ++ almanacTools;
           tool_search = true;
           pinned_tools = pinnedTools;
         }
@@ -305,7 +291,7 @@ in {
           description = "General household tasks: looks things up, keeps notes in household memory, drafts plans and reports.";
           model = "gpt";
           fallback_models = ["gpt-light"];
-          tools = baseTools ++ almanacTools ++ openprmTools ++ ["web_search" "web_fetch"];
+          tools = baseTools ++ almanacTools ++ ["web_search" "web_fetch"];
           tool_search = true;
           pinned_tools = pinnedTools ++ ["web_search" "web_fetch"];
         }
@@ -319,7 +305,7 @@ in {
             You research thoroughly, cite sources with links, and save findings as a
             Markdown report artifact on the task before planning. Prefer primary sources.
           '';
-          tools = baseTools ++ almanacTools ++ openprmTools ++ ["web_search" "web_fetch" "sandbox_exec"];
+          tools = baseTools ++ almanacTools ++ ["web_search" "web_fetch" "sandbox_exec"];
           tool_search = true;
           pinned_tools = pinnedTools ++ ["web_search" "web_fetch" "artifact_write"];
         }
@@ -363,11 +349,6 @@ in {
             scope = "household";
           };
         }
-        {
-          name = "openprm";
-          url = "http://127.0.0.1:${openprmPort}/mcp";
-          principal_auth = openprmAuth;
-        }
       ];
       tools.builtin =
         lib.genAttrs (map (t: "mcp:almanac/${t}") almanacReads) (_: {
@@ -377,22 +358,7 @@ in {
             evaluator = "never";
             severity = "none";
           };
-        })
-        // lib.genAttrs (map (t: "mcp:openprm/${t}") openprmReads) (_: {
-          permissions = {
-            risk = "low";
-            default = "allow";
-            evaluator = "never";
-            severity = "none";
-            outbound = false;
-          };
-        })
-        // {
-          # Sends as the member in their own Beeper / Matrix chats. High risk:
-          # a person approves each exact call on its task; no evaluator,
-          # default or standing rule can let one through (tendant-gate).
-          "mcp:openprm/send_message".permissions.risk = "high";
-        };
+        });
 
       tools.web_search = {
         backend = "searxng";
@@ -492,16 +458,6 @@ in {
 
       # homefirst.cloud push relay. Offline (polling) when unreachable.
       cloud.addr = "connect.homefirst.cloud:443";
-
-      # openPRM (./openprm.nix): tendant follows its feed of people and
-      # conversations, pushes the email it reads there, and adds people's
-      # context to triage, tasks and chat. Loopback, so the gRPC (h2c) skips
-      # nginx; the audience must equal openPRM's server.public_url. Defaults:
-      # every adult, record_email, enrich, 30-day retention.
-      openprm = {
-        url = "http://127.0.0.1:${openprmPort}";
-        principal_auth = openprmAuth;
-      };
 
       # Mail (Gmail etc.) is connected in the app, not here: Settings → Email
       # takes the address and an app password, checks the login and stores the
