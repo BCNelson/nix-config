@@ -63,16 +63,31 @@ on:
 jobs:
   check-hosts:
     runs-on: docker
+    # Evaluates through romeo's nix-daemon and store (see ciNixDir in
+    # nixos/romeo/services/forgejo-runner.nix), not a nixos/nix container:
+    # that one started every run with an empty store, so each run unpacked all
+    # the flake inputs, wrote every .drv and rebuilt the patched nixpkgs, then
+    # deleted it all -- ~19 GB of writes to romeo's root NVMe per push
+    # (2026-12-31). Here only what the commit changed is written. update.yml
+    # does the same.
     container:
-      image: nixos/nix:latest
+      image: ghcr.io/catthehacker/ubuntu:act-22.04
+      volumes: ["/nix:/nix:ro"]
     timeout-minutes: 180
+    # A job with its own container defaults to sh, which is dash here.
+    defaults:
+      run:
+        shell: bash
     env:
+      NIX_REMOTE: daemon
       NIX_CONFIG: |
         experimental-features = nix-command flakes
         accept-flake-config = true
     steps:
-      # No actions/checkout: the nixos/nix image has no node. The repo is
-      # public, so a plain shallow fetch of the triggering commit is enough.
+      - name: Use romeo's Nix
+        run: echo /nix/var/ci/bin >> "$GITHUB_PATH"
+      # The repo is public, so a plain shallow fetch of the triggering commit
+      # is enough.
       - name: Checkout
         run: |
           git init -q .

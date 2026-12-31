@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Dry-run every nixosConfiguration. Used by check.yml and update.yml. Run
-# inside nixos/nix: one process store, so flake inputs are fetched once.
+# Dry-run every nixosConfiguration. Used by check.yml and update.yml, which
+# run it against romeo's nix-daemon so inputs and .drv files are reused
+# between runs.
 #
 # Evaluation is single-threaded and ~2.5G per host, so hosts run CHECK_JOBS at
 # a time (default 6) -- one after another took ~7.5 minutes for 17 hosts while
