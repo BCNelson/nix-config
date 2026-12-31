@@ -13,7 +13,13 @@ in
   # through SSH to Romeo, forwarding to the bridge IP.
   virtualisation.oci-containers.containers.fastchannels = {
     image = "ghcr.io/kineticman/fastchannels:v6.5.6";
-    volumes = [ "${data}:/data" ];
+    # The browser and PulseAudio run as fccapture. Give them a path to
+    # their own home without granting traversal of the provider database.
+    volumes = [
+      "${data}:/data"
+      "${data}/addons/capture:/fc-capture"
+    ];
+    environment.FC_CAPTURE_DIR = "/fc-capture";
     environment.PUBLIC_BASE_URL = origin;
     extraOptions = [
       "--network=livetv"
@@ -23,7 +29,10 @@ in
     ];
   };
 
-  systemd.tmpfiles.rules = [ "d ${data} 0700 root root - -" ];
+  systemd.tmpfiles.rules = [
+    "d ${data} 0700 root root - -"
+    "d ${data}/addons/capture 0755 root root - -"
+  ];
   systemd.services.podman-fastchannels = {
     unitConfig.RequiresMountsFor = [ data ];
     serviceConfig.ExecStartPre =
