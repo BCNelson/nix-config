@@ -21,11 +21,23 @@ in
     ];
     environment.FC_CAPTURE_DIR = "/fc-capture";
     environment.PUBLIC_BASE_URL = origin;
+    # The i915 render node can trade numbers with xe at boot. FastChannels
+    # probes renderD* against sysfs, and libva needs the actual DRM minor.
+    # Expose only the A380 and derive its kernel name inside the container.
+    entrypoint = "/bin/sh";
+    cmd = [
+      "-ec"
+      ''
+        minor=$(printf '%d' "0x$(stat -c %T /dev/dri/i915)")
+        ln -s i915 "/dev/dri/renderD$minor"
+        exec /app/entrypoint.sh
+      ''
+    ];
     extraOptions = [
       "--network=livetv"
       "--ip=${ip}"
       "--shm-size=2g"
-      "--device=/dev/dri/by-driver/i915-render:/dev/dri/renderD128"
+      "--device=/dev/dri/by-driver/i915-render:/dev/dri/i915"
     ];
   };
 
