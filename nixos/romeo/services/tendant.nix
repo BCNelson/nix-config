@@ -56,20 +56,6 @@ let
   ];
   almanacTools = ["mcp:almanac/*"];
 
-  # openPRM's reading tools (./openprm.nix) that answer with people's messages,
-  # or with summaries, facts and follow-ups made from them. tendant allows them for
-  # every agent, and the agents run on GPT, while chats are to stay on local
-  # models (Bradley, 2026-12-31). privacy.local_chats doesn't cover tool calls,
-  # so nobody gets these.
-  openprmChatTools = [
-    "search_messages"
-    "get_person_context"
-    "get_person_summary"
-    "get_entity"
-    "list_facts"
-    "list_reminders"
-  ];
-
   # Tools every agent gets; see the tool registry in tendant-tools for names.
   baseTools = [
     "task_*"
@@ -294,11 +280,10 @@ in {
         front_door_agent = "concierge";
         default_agent = "assistant";
         # Writes what comes in up as a task (title, steps, due date, duplicates)
-        # before triage chooses who does it. Chats go to `classifier` instead,
-        # because this model isn't local.
+        # before triage chooses who does it.
         expander = "gpt";
-        # `preparer` (researching a task for the person it lands on) waits until
-        # tendant keeps chat-derived tasks and memories from agents on GPT.
+        # Researches a task for the person it lands on, before they are told.
+        preparer = "preparer";
       };
 
       agents = [
@@ -336,6 +321,21 @@ in {
           tools = baseTools ++ almanacTools ++ ["web_search" "web_fetch" "sandbox_exec"];
           tool_search = true;
           pinned_tools = pinnedTools ++ ["web_search" "web_fetch" "artifact_write"];
+        }
+        # roles.preparer. tendant only gives it the tools here that read,
+        # whatever is listed, and never offers it for tasks. As a helper it
+        # doesn't get openPRM's tools by itself, so they are named.
+        {
+          id = "preparer";
+          name = "Preparer";
+          description = "Finds out what helps a person act on a new task.";
+          model = "gpt";
+          fallback_models = ["gpt-light"];
+          instructions = "You prepare tasks for people in this household. Be brief and concrete.";
+          tools = ["task_get" "task_search" "memory_search" "artifact_list" "artifact_read" "web_search" "web_fetch" "mcp:openprm/*"] ++ almanacTools;
+          tool_search = true;
+          pinned_tools = ["task_search" "task_get" "memory_search" "mcp:almanac/search" "mcp:almanac/get" "mcp:almanac/ask" "web_search" "web_fetch"];
+          max_steps = 12;
         }
       ];
 
@@ -386,9 +386,6 @@ in {
             evaluator = "never";
             severity = "none";
           };
-        })
-        // lib.genAttrs (map (t: "mcp:openprm/${t}") openprmChatTools) (_: {
-          permissions.default = "deny";
         });
 
       tools.web_search = {
@@ -396,9 +393,12 @@ in {
         url = "http://127.0.0.1:8888";
       };
 
-      # What comes from people's chats only goes to `local` models (Bradley,
-      # 2026-12-31). This is tendant's default; set here because it was decided.
-      privacy.local_chats = true;
+      # Chats, and tasks made from them, may go to the GPT models like everything
+      # else (Bradley, 2026-12-31: see tendant at its best first, optimize from
+      # there). tendant's default is true: chats on `local` models only. Going
+      # back also means denying the agents openPRM's tools that return messages,
+      # which this setting doesn't cover (see 7de05c9).
+      privacy.local_chats = false;
 
       triage = {
         root = "own_repo_alert";
