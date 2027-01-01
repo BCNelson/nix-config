@@ -53,7 +53,14 @@ in
     etc."nvme/hostid".text = "${hostId}\n";
   };
 
-  # Cap the request size on romeo's namespace (both the multipath head
+  # Two rules. The first is for the pool's SATA SSD, a DRAM-less BX500 that
+  # stalls for 30 s and more when it is nearly full and gets a queue of large
+  # writes. On 2026-12-30 two writes hit the kernel's 30 s command timeout; one
+  # was a btree node, so bcachefs went emergency read-only. Nearly all the
+  # commands that timed out were writes, mostly 4 MiB (the default cap), so send
+  # smaller ones, and wait out a stall for 120 s before failing the IO.
+  #
+  # The second: cap the request size on romeo's namespace (both the multipath head
   # nvme1n1 and its path node nvme1c1n1; matched by wwid, which is the fixed
   # nsUuid). nvmet-tcp advertises no MDTS, so the host allows 32 MiB requests
   # and merges 1 MiB writes up to ~15 MiB; romeo's nvmet_tcp (6.12) rejects
@@ -61,6 +68,7 @@ in
   # the write fails with EIO (fio baseline 2026-12-25). 1 MiB is far above
   # anything bcachefs issues (extents <=128k, btree nodes 256k).
   services.udev.extraRules = ''
+    ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_MODEL}=="CT1000BX500SSD1", ATTR{queue/max_sectors_kb}="512", ATTR{device/timeout}="120"
     ACTION=="add|change", SUBSYSTEM=="block", ATTR{wwid}=="uuid.88146c10-da91-4697-adec-8fe874d79d43", ATTR{queue/max_sectors_kb}="1024"
   '';
 
