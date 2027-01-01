@@ -6,9 +6,8 @@ let
   famTenants = import ../../romeo/services/family-cluster/tenants.nix;
   famIssuer = "https://fam.apps.nel.family";
   famMembers = lib.unique (lib.concatMap (t: t.members) (lib.attrValues famTenants));
-  dataDirs = {
-    level3 = "/data/level3"; # High
-  };
+  forgejo = config.services.forgejo;
+  backupDir = "/data/level3/forgejo";
 in
 {
   age.secrets.cloudflare_dns_api_token.rekeyFile = ../../../secrets/store/cloudflare_dns_api_token.age;
@@ -161,16 +160,6 @@ in
       # Nothing of ours fetches source archives (hosts and CI clone over git).
       repository.DISABLE_DOWNLOAD_SOURCE_ARCHIVES = true;
     };
-    dump = {
-      enable = true;
-      type = "tar.zst";
-      backupDir = "${dataDirs.level3}/forgejo";
-      # The module's tmpfiles cleanup defaults to 4w, and daily dumps of several
-      # GB filled the 78G root disk. borg (backup.nix) ships /data/level3
-      # off-site every 6h without pruning, so older dumps still exist there.
-      age = "3d";
-    };
-
     # Declarative users/orgs/repos/runners/integrations
     # (modules/nixos/forgejoProvision). Anything not declared here is left
     # alone, so this can grow one object at a time; existing objects can be
@@ -358,10 +347,31 @@ in
   age.secrets.amo-jwt-issuer.rekeyFile = ../../../secrets/store/whiskey/amo_jwt_issuer.age;
   age.secrets.amo-jwt-secret.rekeyFile = ../../../secrets/store/whiskey/amo_jwt_secret.age;
 
-  # The dump otherwise includes the repo-archive cache: regenerable downloads,
-  # and the reason dump sizes swung between 0.5 and 6GB.
-  systemd.services.forgejo-dump.serviceConfig.ExecStart = lib.mkForce (
-    "${lib.getExe config.services.forgejo.package} dump"
-    + " --type ${config.services.forgejo.dump.type} --skip-repo-archives"
-  );
+  # Keep three days locally. Borg ships level3 off-site every six hours.
+  systemd.tmpfiles.rules = [
+    "d ${backupDir} 0750 ${forgejo.user} ${forgejo.group} 3d -"
+    "z ${backupDir} 0750 ${forgejo.user} ${forgejo.group} - -"
+  ];
+
+  systemd.services.forgejo-dump = {
+    description = "Back up Forgejo";
+    startAt = "04:31";
+    after = [ "forgejo.service" "systemd-tmpfiles-setup.service" ];
+    unitConfig.RequiresMountsFor = backupDir;
+    environment = {
+      USER = forgejo.user;
+      HOME = forgejo.stateDir;
+      FORGEJO_WORK_DIR = forgejo.stateDir;
+      FORGEJO_CUSTOM = forgejo.customDir;
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = forgejo.user;
+      Group = forgejo.group;
+      WorkingDirectory = backupDir;
+      UMask = "0077";
+      # The cache contains regenerable downloads that made dumps several GB larger.
+      ExecStart = "${lib.getExe forgejo.package} dump --type tar.zst --skip-repo-archives";
+    };
+  };
 }
