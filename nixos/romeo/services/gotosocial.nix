@@ -130,6 +130,8 @@ in {
       http2 = true;
       # GoToSocial's default media limits top out around 40M.
       extraConfig = "client_max_body_size 40M;";
+      # Opened by the authentik tile.
+      locations."= /authentik-login" = import ../../_mixins/sso-launch { inherit pkgs; } "gotosocial";
       locations."/" = {
         proxyPass = "http://127.0.0.1:8087";
         proxyWebsockets = true;

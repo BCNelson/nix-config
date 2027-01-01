@@ -46,7 +46,9 @@ entries:
       name: HolyArrs
       slug: holyarrs
       provider: !KeyOf provider-holyarrs
-      meta_launch_url: https://holyarrs.arr.b.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://holyarrs.arr.b.nel.family/login?sso=start
       policy_engine_mode: any
 
   # The household and extended family may sign in (as members who can ask

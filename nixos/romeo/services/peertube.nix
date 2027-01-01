@@ -5,7 +5,8 @@
   renderDevice = "/dev/dri/by-driver/i915-render";
   # Upstream 1.1.0 only sets roles at account creation. Its supported userUpdater
   # hook lets existing SSO accounts follow Authentik group changes on login.
-  oidcPlugin = pkgs.runCommand "peertube-oidc-1.1.0-rc.1001" {
+  oidcVersion = "1.1.0-rc.1001";
+  oidcPlugin = pkgs.runCommand "peertube-oidc-${oidcVersion}" {
     src = pkgs.fetchurl {
       url = "https://registry.npmjs.org/peertube-plugin-auth-openid-connect/-/peertube-plugin-auth-openid-connect-1.1.0.tgz";
       hash = "sha256-YlV/7g0fYJfwyyOabNSOOXGDfojK4YapO8eQVe62DU4=";
@@ -16,7 +17,7 @@
     mkdir -p "$plugin"
     tar -xzf "$src" --strip-components=1 -C "$plugin"
     substituteInPlace "$plugin/package.json" \
-      --replace-fail '"version": "1.1.0"' '"version": "1.1.0-rc.1001"'
+      --replace-fail '"version": "1.1.0"' '"version": "${oidcVersion}"'
     # PeerTube permits only rc/alpha/beta prerelease suffixes, not arbitrary
     # valid semver labels. Check against the pinned application's validator.
     ${pkgs.peertube.nodejs}/bin/node --input-type=module -e '
@@ -117,6 +118,10 @@ in {
     forceSSL = true;
     enableACME = true;
     acmeRoot = null;
+    # Opened by the authentik tile: PeerTube's sign-in URL for the plugin,
+    # which has the plugin's version in it.
+    locations."= /authentik-login".return =
+      "302 /plugins/auth-openid-connect/${oidcVersion}/auth/openid-connect";
   };
 
   networking.firewall.allowedTCPPorts = [1936];

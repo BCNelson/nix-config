@@ -46,7 +46,9 @@ entries:
       name: Grafana
       slug: grafana
       provider: !KeyOf provider-grafana
-      meta_launch_url: https://grafana.b.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://grafana.b.nel.family/login/generic_oauth
       policy_engine_mode: any
 
   - model: authentik_policies.policybinding

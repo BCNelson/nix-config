@@ -47,7 +47,9 @@ entries:
       name: Linkwarden
       slug: linkwarden
       provider: !KeyOf provider-linkwarden
-      meta_launch_url: https://links.nel.family/
+      # Starts the sign-in, so the tile lands signed in: a launcher page on
+      # the app's own host (nixos/_mixins/sso-launch).
+      meta_launch_url: https://links.nel.family/authentik-login
       policy_engine_mode: any
 
   # Linkwarden creates an account for anyone authentik lets through (SSO

@@ -56,7 +56,9 @@ entries:
       name: Audiobookshelf
       slug: audiobookshelf
       provider: !KeyOf provider-audiobookshelf
-      meta_launch_url: https://audiobooks.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://audiobooks.nel.family/auth/openid?callback=https://audiobooks.nel.family/audiobookshelf/login
       policy_engine_mode: any
 
   # Audiobookshelf auto-registers anyone authentik lets through, so these

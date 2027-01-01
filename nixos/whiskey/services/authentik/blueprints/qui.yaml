@@ -44,7 +44,9 @@ entries:
       name: qBittorrent
       slug: qui
       provider: !KeyOf provider-qui
-      meta_launch_url: https://qbit.arr.b.nel.family/
+      # Starts the sign-in, so the tile lands signed in: a launcher page on
+      # the app's own host (nixos/_mixins/sso-launch).
+      meta_launch_url: https://qbit.arr.b.nel.family/authentik-login
       policy_engine_mode: any
 
   - model: authentik_policies.policybinding

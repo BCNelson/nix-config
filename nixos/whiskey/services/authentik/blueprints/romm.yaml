@@ -62,7 +62,9 @@ entries:
       name: RomM
       slug: romm
       provider: !KeyOf provider-romm
-      meta_launch_url: https://rom.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://rom.nel.family/api/login/openid
       policy_engine_mode: any
 
   # RomM registers anyone authentik lets through, so these bindings are the

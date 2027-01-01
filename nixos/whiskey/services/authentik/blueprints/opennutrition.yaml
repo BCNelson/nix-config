@@ -44,7 +44,9 @@ entries:
       name: openNutrition
       slug: opennutrition
       provider: !KeyOf provider-opennutrition
-      meta_launch_url: https://nutrition.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://nutrition.nel.family/api/v1/auth/oidc/start
       policy_engine_mode: any
 
   # Same people as openGym. These bindings are the only gate: openNutrition

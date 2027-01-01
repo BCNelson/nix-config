@@ -46,7 +46,9 @@ entries:
       name: GoToSocial
       slug: gotosocial
       provider: !KeyOf provider-gotosocial
-      meta_launch_url: https://social.nel.family/
+      # Starts the sign-in, so the tile lands signed in: a launcher page on
+      # the app's own host (nixos/_mixins/sso-launch).
+      meta_launch_url: https://social.nel.family/authentik-login
       policy_engine_mode: any
 
   # Access restricted to household + extended_family (kanidm scopeMaps keys)

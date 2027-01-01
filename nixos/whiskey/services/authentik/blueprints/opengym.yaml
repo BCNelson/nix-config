@@ -52,7 +52,9 @@ entries:
       name: openGym
       slug: opengym
       provider: !KeyOf provider-opengym
-      meta_launch_url: https://gym.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://gym.nel.family/api/oidc/start
       policy_engine_mode: any
 
   # Access restricted to household + extended_family. openGym has no access

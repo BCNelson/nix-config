@@ -109,7 +109,9 @@ entries:
       name: tendant
       slug: tendant
       provider: !KeyOf provider-tendant
-      meta_launch_url: https://tendant.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://tendant.nel.family/auth/oidc/start
       policy_engine_mode: any
 
   # service_admins and the household may reach tendant (policy_engine_mode

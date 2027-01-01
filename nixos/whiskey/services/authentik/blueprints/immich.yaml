@@ -57,7 +57,9 @@ entries:
       name: Immich
       slug: immich
       provider: !KeyOf provider-immich
-      meta_launch_url: https://photos.h.b.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://photos.h.b.nel.family/auth/login?autoLaunch=1
       policy_engine_mode: any
 
   # Immich auto-registers anyone authentik lets through, so this binding is the

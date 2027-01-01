@@ -110,7 +110,9 @@ entries:
       name: openPRM
       slug: openprm
       provider: !KeyOf provider-openprm
-      meta_launch_url: https://prm.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://prm.nel.family/auth/oidc/start
       policy_engine_mode: any
 
   # service_admins and the household may reach openPRM (policy_engine_mode

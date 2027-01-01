@@ -44,7 +44,9 @@ entries:
       name: Mealie
       slug: mealie
       provider: !KeyOf provider-mealie
-      meta_launch_url: https://recipes.nel.family/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://recipes.nel.family/api/auth/oauth
       policy_engine_mode: any
 
   # Mealie signs up anyone authentik lets through (OIDC_SIGNUP_ENABLED), so

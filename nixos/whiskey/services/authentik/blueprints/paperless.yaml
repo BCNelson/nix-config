@@ -44,7 +44,9 @@ entries:
       name: Paperless
       slug: paperless
       provider: !KeyOf provider-paperless
-      meta_launch_url: https://docs.h.b.nel.family/
+      # Starts the sign-in, so the tile lands signed in: a launcher page on
+      # the app's own host (nixos/_mixins/sso-launch).
+      meta_launch_url: https://docs.h.b.nel.family/authentik-login
       policy_engine_mode: any
 
   - model: authentik_policies.policybinding

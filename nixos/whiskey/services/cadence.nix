@@ -1,4 +1,4 @@
-{ config, inputs, lib, ... }:
+{ config, inputs, lib, pkgs, ... }:
 let
   dataDirs = {
     level3 = "/data/level3"; # High
@@ -114,6 +114,8 @@ in
           "/" = {
             proxyPass = "http://127.0.0.1:8090";
           };
+          # Opened by the authentik tile.
+          "= /authentik-login" = import ../../_mixins/sso-launch { inherit pkgs; } "cadence";
         };
       };
     };

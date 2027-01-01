@@ -347,6 +347,8 @@ in
         deny all;
       ''}
     '';
+    # Opened by the authentik tile.
+    locations."= /authentik-login" = import ../../_mixins/sso-launch { inherit pkgs; } "silo";
     locations."/" = {
       proxyPass = "http://127.0.0.1:${toString cfg.port}";
       proxyWebsockets = true;

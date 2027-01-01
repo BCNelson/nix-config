@@ -51,7 +51,9 @@ entries:
       name: PeerTube
       slug: peertube
       provider: !KeyOf provider-peertube
-      meta_launch_url: https://tube.nel.family/
+      # Starts the sign-in, so the tile lands signed in (a redirect in
+      # nixos/romeo/services/peertube.nix).
+      meta_launch_url: https://tube.nel.family/authentik-login
       policy_engine_mode: any
 
   # Family members can sign in; service administrators can also sign in without

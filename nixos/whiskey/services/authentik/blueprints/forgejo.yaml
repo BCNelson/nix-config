@@ -46,7 +46,9 @@ entries:
       name: Forgejo
       slug: forgejo
       provider: !KeyOf provider-forgejo
-      meta_launch_url: https://git.bcnelson.dev/
+      # Starts the sign-in, so the tile lands signed in (the bare URL would
+      # show the app's login page).
+      meta_launch_url: https://git.bcnelson.dev/user/oauth2/authentik
       policy_engine_mode: any
 
   # People who host apps on the family cluster (group from fam.yaml), and

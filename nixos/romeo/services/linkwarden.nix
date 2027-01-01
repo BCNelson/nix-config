@@ -164,6 +164,8 @@ in {
     enableACME = true;
     acmeRoot = null;
     http2 = true;
+    # Opened by the authentik tile.
+    locations."= /authentik-login" = import ../../_mixins/sso-launch { inherit pkgs; } "linkwarden";
     locations."/" = {
       proxyPass = "http://127.0.0.1:${toString port}";
       proxyWebsockets = true;

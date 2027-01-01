@@ -58,7 +58,9 @@ entries:
       name: Silo
       slug: silo
       provider: !KeyOf provider-silo
-      meta_launch_url: https://media.nel.family/
+      # Starts the sign-in, so the tile lands signed in: a launcher page on
+      # the app's own host (nixos/_mixins/sso-launch).
+      meta_launch_url: https://media.nel.family/authentik-login
       policy_engine_mode: any
 
   # The household and extended family may sign in; Silo makes

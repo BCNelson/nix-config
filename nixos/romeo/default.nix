@@ -227,6 +227,8 @@ in
           "/" = {
             proxyPass = "http://localhost:8000";
           };
+          # Opened by the authentik tile.
+          "= /authentik-login" = import ../_mixins/sso-launch { inherit pkgs; } "paperless";
         };
       };
       "homeassistant.h.b.nel.family" = {
@@ -265,6 +267,9 @@ in
           "/" = {
             proxyPass = "http://localhost:5006";
           };
+          # Opened by the authentik tile. Under /openid/ because Actual's
+          # service worker answers most other paths with the app itself.
+          "= /openid/launch" = import ../_mixins/sso-launch { inherit pkgs; } "actual";
         };
       };
       # Reverse-proxy *.cwnel.com (Carter's portfolio apps) to bulbasaur's k3s

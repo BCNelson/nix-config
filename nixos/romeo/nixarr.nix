@@ -378,6 +378,23 @@ in
             "/" = proxyTo nixarr.qbittorrent.webuiPort "";
           }
           // {
+            # Opened by the authentik tile. Behind the same forward auth as
+            # qui: the page calls qui's API, and a fetch can't follow the
+            # outpost's redirect to authentik.
+            "= /authentik-login" =
+              let
+                launch = import ../_mixins/sso-launch { inherit pkgs; } "qui";
+              in
+              launch
+              // {
+                extraConfig = ''
+                  ${launch.extraConfig}
+                  auth_request /outpost.goauthentik.io/auth/nginx;
+                  error_page 401 = @goauthentik_proxy_signin;
+                  auth_request_set $auth_cookie $upstream_http_set_cookie;
+                  add_header Set-Cookie $auth_cookie;
+                '';
+              };
             # qui answers /favicon.ico with its app page (HTML); its icon is
             # /favicon.png. Outside the auth gate, like the other icon paths
             # (./favicon).
