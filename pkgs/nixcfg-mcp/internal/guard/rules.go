@@ -194,6 +194,20 @@ func secretFileBlock() Decision {
 		"")
 }
 
+const searchAdvice = "Search with plain `rg PATTERN [DIR]` (`-t nix` for Nix files only): it skips them through .ignore, as long as you don't pass -u/--no-ignore or a positive -g '*.nix', which override it. With grep: grep -rn PATTERN DIR --include='*.nix' --exclude=sensitive.nix (exclude last)."
+
+func searchBlock() Decision {
+	return block("secret-read",
+		"that search would read git-crypt secrets (**/sensitive.nix, plaintext in this checkout). "+searchAdvice,
+		"")
+}
+
+func globBlock() Decision {
+	return block("secret-read",
+		"that glob expands to a git-crypt secrets file (**/sensitive.nix, plaintext in this checkout). Name the files you want, or search the directory instead. "+searchAdvice,
+		"")
+}
+
 func agenixRunBlock() Decision {
 	return block("secret-read", "/run/agenix holds decrypted secrets; agents never read them. Check a secret exists with `ls -l` or `nixcfg secrets-status <host>`.", "")
 }
@@ -425,21 +439,40 @@ func ruleSecretArgs(c call) Decision {
 	}
 
 	// grep-likes: the first positional word is a pattern, not a file.
+	args, filters := splitFilters(name, args)
+	// GNU grep applies --exclude to files named on the command line too, so a
+	// shell glob is harmless then. rg does not.
+	globsSafe := false
+	if isGrep(name) {
+		included, matched := verdict(c, filters)
+		globsSafe = matched && !included
+	}
+	sub, _, _ := gitSub(c)
+	if sub == "grep" {
+		globsSafe = true // pathspecs: ruleRecursiveSearch resolves them
+	}
+	grepLike := isGrep(name) || name == "rg" || name == "ag"
 	skipPattern := (name == "grep" || name == "egrep" || name == "fgrep" || name == "rg" || name == "ag") &&
 		!hasFlag(args, 'e', "regexp") && !hasFlag(args, 'f', "file")
-	for _, a := range args {
+	for i, a := range args {
 		if strings.HasPrefix(a, "-") && !strings.Contains(a, "=") {
 			continue
 		}
-		if skipPattern {
+		if grepLike && i > 0 && (args[i-1] == "-e" || args[i-1] == "--regexp") {
+			continue // a pattern
+		}
+		if skipPattern && !strings.HasPrefix(a, "-") {
 			skipPattern = false
 			continue
 		}
-		if strings.HasPrefix(a, ":!") || strings.HasPrefix(a, ":^") || strings.HasPrefix(a, ":(exclude)") {
+		if strings.HasPrefix(a, ":!") || strings.HasPrefix(a, ":^") || strings.HasPrefix(a, ":(exclude") {
 			continue // a git pathspec that leaves the file out
 		}
-		if isSensitivePath(a) || globHitsSensitive(c.resolve(a)) {
+		if isSensitivePath(a) {
 			return secretFileBlock()
+		}
+		if !globsSafe && globHitsSensitive(c.resolve(a)) {
+			return globBlock()
 		}
 		if strings.HasPrefix(a, "/run/agenix") && name != "ls" {
 			return agenixRunBlock()
@@ -468,49 +501,44 @@ func ruleRecursiveSearch(c call) Decision {
 		return allow
 	}
 	name := c.name()
-	args := c.args[1:]
-	excludes := false
-	for _, a := range args {
-		if strings.Contains(a, "sensitive") && (strings.HasPrefix(a, "--exclude") || strings.HasPrefix(a, "-g") ||
-			strings.HasPrefix(a, "--glob") || strings.HasPrefix(a, "--iglob") || strings.HasPrefix(a, ":!") || strings.HasPrefix(a, ":(exclude)") || strings.HasPrefix(a, ":^")) {
-			excludes = true
-		}
-	}
-	if excludes {
-		return allow
-	}
+	args, filters := splitFilters(name, c.args[1:])
+	included, matched := verdict(c, filters)
 	var targets []string
 	switch {
-	case name == "grep" || name == "egrep" || name == "fgrep":
+	case isGrep(name):
 		if !hasFlag(args, 'r', "recursive", "dereference-recursive") && !hasFlag(args, 'R') {
 			return allow
 		}
-		pos := positional(args, "efmABCdD", []string{"regexp", "file", "max-count", "after-context", "before-context", "context", "directories", "devices", "include", "exclude", "exclude-dir", "label", "color", "colour", "binary-files"})
-		if !hasFlag(args, 'e', "regexp") && !hasFlag(args, 'f', "file") && len(pos) > 0 {
-			pos = pos[1:]
+		if !included {
+			return allow
 		}
-		targets = pos
-		if len(targets) == 0 {
-			targets = []string{"."}
-		}
+		targets = searchTargets(c, args, positional(args, "efmABCdD", []string{"regexp", "file", "max-count", "after-context", "before-context", "context", "directories", "devices", "exclude-dir", "exclude-from", "label", "binary-files"}))
 	case name == "rg":
-		noIgnore := hasFlag(args, 0, "no-ignore", "no-ignore-dot", "no-ignore-files")
+		noIgnore := hasFlag(args, 0, "no-ignore", "no-ignore-dot", "no-ignore-files", "unrestricted")
 		for _, a := range args {
 			if strings.HasPrefix(a, "-u") && strings.Trim(a[1:], "u") == "" {
 				noIgnore = true
 			}
 		}
-		if !noIgnore {
+		// A glob that selects the file beats .ignore, so it reads it even
+		// without --no-ignore.
+		if !included || (!noIgnore && !matched) || hasFlag(args, 0, "files") {
 			return allow
 		}
-		targets = []string{"."}
+		targets = searchTargets(c, args, positional(args, "efmABCEjMrtTd", []string{"regexp", "file", "max-count", "after-context", "before-context", "context", "encoding", "threads", "max-columns", "replace", "type", "type-not", "max-depth", "sort", "sortr", "color", "colors", "max-filesize", "ignore-file", "engine"}))
 	case name == "git":
 		sub, rest, _ := gitSub(c)
 		if sub != "grep" || hasFlag(rest, 0, "cached") {
 			return allow
 		}
-		targets = []string{"."}
+		if gitGrepReads(c, rest) {
+			return searchBlock()
+		}
+		return allow
 	case name == "find":
+		if matched && !included && !contains(args, "-o") && !contains(args, "-or") {
+			return allow
+		}
 		for _, a := range args {
 			if a == "-exec" || a == "-execdir" {
 				if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -526,9 +554,7 @@ func ruleRecursiveSearch(c call) Decision {
 	}
 	for _, t := range targets {
 		if coversSensitive(c.resolve(t)) {
-			return block("secret-read",
-				"that recursive search would read git-crypt secrets (**/sensitive.nix, plaintext in this checkout). Use rg without --no-ignore/-u (it honours .ignore), or exclude them: grep -r --exclude=sensitive.nix ...",
-				"")
+			return searchBlock()
 		}
 	}
 	return allow

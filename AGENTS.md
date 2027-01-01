@@ -19,6 +19,11 @@ sections before touching either.
 3. **Never read secrets.** Don't read, grep, cat or `nix eval` any
    `**/sensitive.nix` (git-crypt, and this checkout is usually unlocked), never
    decrypt `.age` files, never read `/run/agenix*` on hosts.
+   **Search with plain `rg PATTERN [DIR]`** (`-t nix` for Nix files only):
+   `.ignore` already leaves `sensitive.nix` out, so add no exclusion. Avoid
+   `grep -r`, `git grep`, `rg -u`, `rg -g '*.nix'` (a positive glob overrides
+   `.ignore`) and shell globs like `nixos/whiskey/*.nix`: they read it, and the
+   guard blocks them. `| grep -v sensitive` doesn't help; the file is still read.
 4. **Some steps belong to the human.** Anything that needs a hardware key
    touch, kicking or resetting auto-update, and activating a system
    (`nixos-rebuild switch`, `just update-os`) are human-only. Hand the human the

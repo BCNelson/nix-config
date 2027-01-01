@@ -53,6 +53,20 @@ func CheckPayload(p Payload) Decision {
 	if tool == "glob" {
 		return allow
 	}
+	// Claude's Grep tool is rg: its glob overrides .ignore like -g does.
+	if g, ok := in["glob"].(string); ok && tool == "grep" {
+		argv := []string{"rg"}
+		for _, one := range strings.Fields(g) {
+			argv = append(argv, "-g", one)
+		}
+		dir, _ := in["path"].(string)
+		if dir == "" {
+			dir = "."
+		}
+		if d := CheckArgv(append(argv, "-e", "x", dir)); d.Block {
+			return d
+		}
+	}
 	if s, ok := firstOf(in, "file_path", "filePath", "path").(string); ok {
 		return CheckReadPath(s)
 	}

@@ -164,7 +164,9 @@ func TestRecursiveSearch(t *testing.T) {
 	run("init", "-q")
 	must(t, os.MkdirAll(filepath.Join(dir, "nixos"), 0o755))
 	must(t, os.MkdirAll(filepath.Join(dir, "pkgs"), 0o755))
-	must(t, os.WriteFile(filepath.Join(dir, "nixos", "sensitive.nix"), []byte("{}"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "nixos", "sensitive.nix"), []byte("token = \"LEAK\";"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, ".ignore"), []byte("**/sensitive.nix\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "nixos", "b.nix"), []byte("token"), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "pkgs", "a.nix"), []byte("{}"), 0o644))
 	run("add", ".")
 
@@ -190,6 +192,40 @@ func TestRecursiveSearch(t *testing.T) {
 		{`git grep token -- ':!**/sensitive.nix'`, false},
 		{`cat nixos/*.nix`, true},
 		{`cat pkgs/*.nix`, false},
+
+		// Exclusions are not reads, wherever they stand.
+		{`grep -rn token . --exclude=sensitive.nix`, false},
+		{`grep -rn token . --exclude sensitive.nix`, false},
+		{`grep -rn --include='*.nix' --exclude=sensitive.nix token .`, false},
+		{`grep -rn token --include='*.md' .`, false},
+		{`grep -n token nixos/*.nix --exclude=sensitive.nix`, false},
+		{`rg -n token -g '!**/sensitive.nix'`, false},
+		{`rg -n token --glob='!sensitive.nix' nixos`, false},
+		{`rg -uu token -g '!sensitive.nix'`, false},
+		{`rg -n token -t nix nixos`, false},
+		{`rg -n token -g '*.nix' -g '!sensitive.nix'`, false},
+		{`rg -n token -g '*.nix' pkgs`, false},
+		{`rg -n token -g 'pkgs/**'`, false},
+		{`find nixos -type f -not -name sensitive.nix`, false},
+		{`find nixos -type f ! -name sensitive.nix -exec grep token {} +`, false},
+		{`git grep token -- pkgs`, false},
+		{`git grep token -- '*.nix' ':!*sensitive.nix'`, false},
+		{`grep -rn -e sensitive.nix pkgs`, false},
+
+		// The last matching filter wins, and a glob beats .ignore.
+		{`grep -rn --exclude=sensitive.nix --include='*.nix' token .`, true},
+		{`rg -n token -g '*.nix'`, true},
+		{`rg -n token -g '*.{nix,md}'`, true},
+		{`rg -n token -g 'nixos/**'`, true},
+		{`rg -n token -g '!sensitive.nix' -g '*.nix'`, true},
+		{`rg -n token nixos/*.nix -g '!sensitive.nix'`, true},
+		// Filtering the output still reads the file, and naming it is a read.
+		{`grep -rn token . | grep -v sensitive`, true},
+		{`grep token nixos/sensitive.nix --exclude=sensitive.nix`, true},
+		{`git grep token -- '*.nix'`, true},
+		{`git grep token HEAD`, true},
+		{`git grep token -- ':!sensitive.nix'`, true},
+		{`find . -name '*.nix' -exec grep token {} +`, true},
 		// cd is followed: the hook runs from the root, the command doesn't.
 		{`cd pkgs && grep -rn token .`, false},
 		{`cd nixos && grep -rn token .`, true},
@@ -199,6 +235,29 @@ func TestRecursiveSearch(t *testing.T) {
 		d := CheckCommand(tc.cmd)
 		if d.Block != tc.block {
 			t.Errorf("%q: got block=%v (%s), want %v", tc.cmd, d.Block, d.Reason, tc.block)
+		}
+		// The rules model what these tools do; check the allowed ones
+		// against the real thing.
+		if _, err := exec.LookPath("rg"); !tc.block && (err == nil || !strings.HasPrefix(tc.cmd, "rg")) {
+			cmd := exec.Command("bash", "-c", tc.cmd)
+			cmd.Dir = dir
+			if out, _ := cmd.CombinedOutput(); strings.Contains(string(out), "LEAK") {
+				t.Errorf("%q is allowed but reads sensitive.nix: %s", tc.cmd, out)
+			}
+		}
+	}
+	for glob, want := range map[string]bool{"*.nix": true, "*.md": false} {
+		d := CheckPayload(Payload{ToolName: "Grep", ToolInput: map[string]any{"pattern": "token", "glob": glob}})
+		if d.Block != want {
+			t.Errorf("Grep glob %q: block=%v want %v", glob, d.Block, want)
+		}
+	}
+	// Why positive globs are blocked at all: rg really does read it.
+	if _, err := exec.LookPath("rg"); err == nil {
+		cmd := exec.Command("rg", "token", "-g", "*.nix", ".")
+		cmd.Dir = dir
+		if out, _ := cmd.Output(); !strings.Contains(string(out), "LEAK") {
+			t.Errorf("rg -g no longer overrides .ignore; the guard can relax: %s", out)
 		}
 	}
 }
