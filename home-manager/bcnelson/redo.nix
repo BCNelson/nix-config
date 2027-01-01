@@ -1,5 +1,24 @@
 { config, pkgs, ... }:
 
+let
+  # Rust image editor with layered PSD support. It renders through wgpu/Vulkan,
+  # and nixGL.wrap only sets up GL here (targets.genericLinux.nixGL.vulkan is
+  # off), so point the Vulkan loader at Nix's own RADV instead: the distro's ICD
+  # manifests name drivers that don't load against Nix's libraries. Same fix,
+  # and the full story, in ./_mixins/herdr/desktop.nix.
+  photocraft = pkgs.symlinkJoin {
+    name = "photocraft-wrapped-${pkgs.photocraft.version}";
+    paths = [ pkgs.photocraft ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      for prog in photocraft photocraft-cli; do
+        wrapProgram $out/bin/$prog \
+          --set VK_DRIVER_FILES ${pkgs.mesa}/share/vulkan/icd.d/radeon_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json
+      done
+    '';
+    inherit (pkgs.photocraft) meta;
+  };
+in
 {
   imports = [
     ../_mixins/work/redo.nix
@@ -27,6 +46,7 @@
     (config.lib.nixGL.wrap pkgs.devpod-desktop)
     pkgs.coder
     pkgs.robocode # Robocode Tank Royale
+    photocraft
   ];
 
   # Fedora's podman-docker sets this from /etc/profile.d, which only a login
