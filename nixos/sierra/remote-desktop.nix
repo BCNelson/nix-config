@@ -179,6 +179,9 @@ in
             # Both monitors in one stream. Without it the whole-desktop
             # capture is 3939 wide here (1.3 scale), the client rounds its
             # desktop to 3938, and drops the video channel: a black screen.
+            # Also maps pointer positions from stream pixels to KWin's desktop
+            # coordinates; stock KRDP with --plasma ignores the 1.3 scale and
+            # the monitor's offset, so the per-monitor servers' mouse was off.
             ../../patches/krdp-workspace-stream.patch
           ];
         });

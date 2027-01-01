@@ -1,22 +1,24 @@
-diff -ru a/src/PlasmaScreencastV1Session.cpp b/src/PlasmaScreencastV1Session.cpp
 --- a/src/PlasmaScreencastV1Session.cpp
 +++ b/src/PlasmaScreencastV1Session.cpp
-@@ -13,6 +13,8 @@
+@@ -13,6 +13,9 @@
  #include <QDBusPendingReply>
  #include <QDBusUnixFileDescriptor>
  #include <QGuiApplication>
 +#include <QMouseEvent>
++#include <QPointer>
 +#include <QScreen>
  
  using namespace Qt::StringLiterals;
  
-@@ -28,8 +30,51 @@
+@@ -28,8 +31,49 @@
      std::unique_ptr<ScreencastingStream> request;
      std::unique_ptr<EiConnection> eiConnection;
      int eisCookie = 0;
-+    // Stream pixels per logical pixel when the whole desktop is captured
-+    // scaled down (see start()); pointer positions are divided by it.
-+    qreal workspaceScale = 1.0;
++    // What the stream shows, in KWin's logical desktop coordinates: one
++    // screen, or (when that is null) a fixed rectangle. Pointer positions are
++    // mapped into it (see sendEvent()). Both unset for a virtual monitor.
++    QPointer<QScreen> capturedScreen;
++    QRect capturedRect;
  };
  
 +// The whole desktop as one region stream. Unlike KWin's workspace stream this
@@ -32,13 +34,9 @@ diff -ru a/src/PlasmaScreencastV1Session.cpp b/src/PlasmaScreencastV1Session.cpp
 +//    (aRDP decodes H.264 in software and silently never acknowledges a
 +//    3938px-wide frame). KRDP_WORKSPACE_MAX_WIDTH caps the stream width by
 +//    capturing at a scale below 1. Unset, the stream is at scale 1 as before.
-+static ScreencastingStream *createScaledWorkspaceStream(Screencasting &screencasting, qreal *scaleOut)
++static ScreencastingStream *createScaledWorkspaceStream(Screencasting &screencasting, QRect *rectOut)
 +{
 +    const auto screens = qGuiApp->screens();
-+    if (screens.size() == 1) {
-+        return screencasting.createOutputStream(screens.first(), Screencasting::Metadata);
-+    }
-+
 +    QRect workspace;
 +    for (QScreen *screen : screens) {
 +        workspace |= screen->geometry();
@@ -55,33 +53,43 @@ diff -ru a/src/PlasmaScreencastV1Session.cpp b/src/PlasmaScreencastV1Session.cpp
 +    }
 +    qCDebug(KRDP) << "Whole-desktop stream" << workspace << "at scale" << scale;
 +
-+    *scaleOut = scale;
++    *rectOut = workspace;
 +    return screencasting.createRegionStream(workspace, scale, Screencasting::Metadata);
 +}
 +
  PlasmaScreencastV1Session::PlasmaScreencastV1Session()
      : AbstractSession()
      , d(std::make_unique<Private>())
-@@ -81,7 +126,7 @@
+@@ -79,9 +123,13 @@
+             return;
+         }
          auto screen = qApp->screens().at(*streamIndex);
++        d->capturedScreen = screen;
          d->request.reset(d->m_screencasting.createOutputStream(screen, Screencasting::Metadata));
++    } else if (qApp->screens().size() == 1) {
++        d->capturedScreen = qApp->screens().first();
++        d->request.reset(d->m_screencasting.createOutputStream(d->capturedScreen, Screencasting::Metadata));
      } else {
 -        d->request.reset(d->m_screencasting.createWorkspaceStream(Screencasting::Metadata));
-+        d->request.reset(createScaledWorkspaceStream(d->m_screencasting, &d->workspaceScale));
++        d->request.reset(createScaledWorkspaceStream(d->m_screencasting, &d->capturedRect));
      }
      connect(d->request.get(), &ScreencastingStream::failed, this, &PlasmaScreencastV1Session::error);
      connect(d->request.get(), &ScreencastingStream::created, this, [this](uint nodeId) {
-@@ -100,6 +145,15 @@
+@@ -100,6 +148,19 @@
  void PlasmaScreencastV1Session::sendEvent(const std::shared_ptr<QEvent> &event)
  {
      if (isStarted() && d->eiConnection) {
-+        // The client points in stream pixels; when the desktop is captured
-+        // scaled down, map back to logical desktop coordinates.
-+        if (d->workspaceScale != 1.0 && event->type() == QEvent::MouseMove) {
++        // The client points in stream pixels, but KWin wants logical desktop
++        // coordinates. They differ by the screen's scale (an output stream is
++        // in physical pixels), by any scaling of the stream itself, and by the
++        // screen's position when it isn't the one at 0,0.
++        const QRectF captured = d->capturedScreen ? d->capturedScreen->geometry() : d->capturedRect;
++        if (event->type() == QEvent::MouseMove && !captured.isEmpty() && !size().isEmpty()) {
 +            const auto me = std::static_pointer_cast<QMouseEvent>(event);
-+            const QPointF logical = me->position() / d->workspaceScale;
-+            auto scaled = std::make_shared<QMouseEvent>(me->type(), logical, logical, me->button(), me->buttons(), me->modifiers());
-+            d->eiConnection->sendEvent(scaled, size(), {});
++            const QPointF logical(captured.x() + me->position().x() * captured.width() / size().width(),
++                                  captured.y() + me->position().y() * captured.height() / size().height());
++            auto mapped = std::make_shared<QMouseEvent>(me->type(), logical, logical, me->button(), me->buttons(), me->modifiers());
++            d->eiConnection->sendEvent(mapped, size(), {});
 +            return;
 +        }
          d->eiConnection->sendEvent(event, size(), {});
