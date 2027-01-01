@@ -22,103 +22,11 @@ index 9a97f0d..58c46a0 100644
  # false = no sign-in at all: whoever opens the app is the one user. ONLY for a server that
  # nothing but you can reach (home network, VPN). Never with a public URL.
  LOGIN_REQUIRED=true
-diff --git a/src/app/(auth)/AppSso.tsx b/src/app/(auth)/AppSso.tsx
-new file mode 100644
-index 0000000..63d8c23
---- /dev/null
-+++ b/src/app/(auth)/AppSso.tsx
-@@ -0,0 +1,76 @@
-+'use client'
-+// Single sign-on in the phone app: it happens in the browser, and this waits for it.
-+import { useEffect, useRef, useState } from 'react'
-+import { api, ApiError } from '@/lib/client/api'
-+import type { useT } from '@/i18n/client'
-+
-+interface Started { url: string; number: number; secret: string }
-+
-+export function AppSso({ name, t, onDone }: { name: string; t: ReturnType<typeof useT>; onDone: (created: boolean) => void }) {
-+  const [started, setStarted] = useState<Started | null>(null)
-+  const [busy, setBusy] = useState(false)
-+  const [error, setError] = useState<string | null>(null)
-+  const done = useRef(onDone)
-+  useEffect(() => { done.current = onDone })
-+
-+  async function start() {
-+    setBusy(true)
-+    setError(null)
-+    try {
-+      setStarted(await api<Started>('/api/v1/auth/oidc/app', { method: 'POST' }))
-+    } catch (e) {
-+      setError((e as ApiError).offline ? t('common.offline') : (e as Error).message)
-+    } finally {
-+      setBusy(false)
-+    }
-+  }
-+
-+  useEffect(() => {
-+    if (!started) return
-+    let stop = false
-+    let asking = false
-+    const ask = async () => {
-+      if (asking || stop) return
-+      asking = true
-+      try {
-+        const r = await api<{ done: boolean; created?: boolean }>('/api/v1/auth/oidc/app/redeem', { body: { secret: started.secret } })
-+        if (r.done && !stop) {
-+          stop = true
-+          done.current(!!r.created)
-+        }
-+      } catch (e) {
-+        // no network for a moment is not the end; only the server saying so is
-+        if (!stop && (e as ApiError).code === 'sso_expired') {
-+          setStarted(null)
-+          setError(t('auth.ssoExpired'))
-+        }
-+      } finally {
-+        asking = false
-+      }
-+    }
-+    const timer = setInterval(ask, 2000)
-+    // timers sleep while the browser is in front: ask as soon as the app is back
-+    document.addEventListener('visibilitychange', ask)
-+    return () => {
-+      stop = true
-+      clearInterval(timer)
-+      document.removeEventListener('visibilitychange', ask)
-+    }
-+  }, [started, t])
-+
-+  return (
-+    <div className="mb-3">
-+      {started ? (
-+        <div className="card text-center">
-+          <p className="small muted">{t('auth.ssoPick')}</p>
-+          <p className="num my-2 text-[2.5rem] font-bold" data-testid="sso-number">{started.number}</p>
-+          {/* another site: the app opens it in the browser and stays on this page */}
-+          <a className="btn primary" href={started.url}>{t('auth.ssoContinue')}</a>
-+        </div>
-+      ) : (
-+        <button type="button" className="btn primary" disabled={busy} onClick={start}>{busy ? t('common.loading') : t('auth.ssoSignIn', { name })}</button>
-+      )}
-+      {error && <div className="banner bad mt-2" role="alert"><span>{error}</span></div>}
-+    </div>
-+  )
-+}
 diff --git a/src/app/(auth)/AuthForm.tsx b/src/app/(auth)/AuthForm.tsx
-index ce3aef1..aef2e0e 100644
+index ce3aef1..8f50aa3 100644
 --- a/src/app/(auth)/AuthForm.tsx
 +++ b/src/app/(auth)/AuthForm.tsx
-@@ -9,7 +9,8 @@ import { Mark } from '@/components/Logo'
- import { Field } from '@/components/ui'
- import Icon from '@/components/Icon'
- import { browserLocale } from '@/i18n/locales'
--import { openServerPicker, useHasPlugin } from '@/lib/client/native'
-+import { isNativeApp, openServerPicker, useHasPlugin } from '@/lib/client/native'
-+import { AppSso } from './AppSso'
- import { IS_LOCAL } from '@/lib/client/local'
- 
- export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
-@@ -44,10 +45,17 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
+@@ -44,10 +44,12 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
      () => '',
    )
    // what this server lets a stranger do: sign up freely, with an invite code, or not at all
@@ -127,24 +35,16 @@ index ce3aef1..aef2e0e 100644
    const [invite, setInvite] = useState(() => params.get('invite') ?? '')
    const needsInvite = mode === 'register' && (server.data?.registration === 'invite' || (!server.data && !!invite))
    const closed = mode === 'register' && server.data?.registration === 'closed'
-+  const sso = server.data?.sso
-+  // the phone app opens other sites in the browser, with no way back: it waits for the sign-in there
-+  const nativeApp = useSyncExternalStore(
-+    () => () => {},
-+    isNativeApp,
-+    () => false,
-+  )
++  // not in the phone app: it opens other sites in the browser, so the way back would end there (it signs in with a code)
++  const sso = inApp ? undefined : server.data?.sso
    const showPassword = withPassword || !canPasskey
  
    const next = params.get('next')
-@@ -131,9 +139,17 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
+@@ -131,9 +133,14 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
            </div>
          )}
        </div>
-+      {sso && nativeApp && (
-+        <AppSso name={sso} t={t} onDone={(created) => { router.replace(created ? '/welcome' : target); router.refresh() }} />
-+      )}
-+      {sso && !nativeApp && (
++      {sso && (
 +        <a className="btn primary mb-3" href={'/api/v1/auth/oidc/start?next=' + encodeURIComponent(target)}>
 +          {t('auth.ssoSignIn', { name: sso })}
 +        </a>
@@ -156,7 +56,7 @@ index ce3aef1..aef2e0e 100644
              <Icon name="key" /> {busy && !showPassword ? t('common.loading') : t('auth.passkeySignIn')}
            </button>
            <p className="text-center small muted mt-2">{t('auth.passkeyHint')}</p>
-@@ -210,7 +226,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
+@@ -210,7 +217,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
        )}
        <p className="text-center muted small mt-6">
          {mode === 'login' ? (
@@ -186,77 +86,14 @@ index b853624..74ecefb 100644
 -  return json({ login: loginRequired(), registration: mode, first })
 +  return json({ login: loginRequired(), registration: mode, first, ...(oidcEnabled() ? { sso: config().OIDC_NAME || 'SSO' } : {}) })
  })
-diff --git a/src/app/api/v1/auth/oidc/app/confirm/route.ts b/src/app/api/v1/auth/oidc/app/confirm/route.ts
-new file mode 100644
-index 0000000..4564545
---- /dev/null
-+++ b/src/app/api/v1/auth/oidc/app/confirm/route.ts
-@@ -0,0 +1,14 @@
-+import { confirmNumber, failurePage, OidcError } from '@/modules/account/oidc'
-+import { route } from '@/server/http'
-+
-+/** The number picked in the browser (a plain form post). */
-+export const POST = route(async (req) => {
-+  try {
-+    const form = await req.formData().catch(() => {
-+      throw new OidcError('That did not work. Start again in the app.')
-+    })
-+    return confirmNumber(String(form.get('confirm') ?? ''), String(form.get('number') ?? ''))
-+  } catch (e) {
-+    return failurePage(e)
-+  }
-+})
-diff --git a/src/app/api/v1/auth/oidc/app/redeem/route.ts b/src/app/api/v1/auth/oidc/app/redeem/route.ts
-new file mode 100644
-index 0000000..d563f9a
---- /dev/null
-+++ b/src/app/api/v1/auth/oidc/app/redeem/route.ts
-@@ -0,0 +1,18 @@
-+import { z } from 'zod'
-+import { getDb } from '@/db'
-+import { redeemHandoff } from '@/modules/account/oidc'
-+import { body, json, route } from '@/server/http'
-+import { createSession, sessionCookie, setupCookie } from '@/server/session'
-+
-+const schema = z.object({ secret: z.string().max(64) })
-+
-+/** The phone app asks every few seconds whether the browser is done. Not rate limited: the secret is 256 bits. */
-+export const POST = route(async (req) => {
-+  const { secret } = await body(req, schema)
-+  const who = redeemHandoff(secret)
-+  if (!who) return json({ done: false })
-+  const s = await createSession(await getDb(), who.user.id, req.headers.get('user-agent'))
-+  const headers: [string, string][] = [['set-cookie', sessionCookie(s.token, s.expiresAt)]]
-+  if (who.created) headers.push(['set-cookie', setupCookie(true)])
-+  return json({ done: true, created: who.created }, { headers })
-+})
-diff --git a/src/app/api/v1/auth/oidc/app/route.ts b/src/app/api/v1/auth/oidc/app/route.ts
-new file mode 100644
-index 0000000..fc7cf0a
---- /dev/null
-+++ b/src/app/api/v1/auth/oidc/app/route.ts
-@@ -0,0 +1,13 @@
-+import { OidcError, startAppFlow } from '@/modules/account/oidc'
-+import { clientIp, HttpError, json, limit, route } from '@/server/http'
-+import { LIMITS } from '@/server/ratelimit'
-+
-+/** The phone app starts a sign-in that happens in the browser: where to go, and the number to pick there. */
-+export const POST = route(async (req) => {
-+  limit('oidc-app', clientIp(req), LIMITS.oidc)
-+  try {
-+    return json(await startAppFlow())
-+  } catch (e) {
-+    throw e instanceof OidcError ? new HttpError(400, 'sso_failed', e.message) : e
-+  }
-+})
 diff --git a/src/app/api/v1/auth/oidc/callback/route.ts b/src/app/api/v1/auth/oidc/callback/route.ts
 new file mode 100644
-index 0000000..3a8a023
+index 0000000..f183dce
 --- /dev/null
 +++ b/src/app/api/v1/auth/oidc/callback/route.ts
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,26 @@
 +import { getDb } from '@/db'
-+import { askNumber, failurePage, finishFlow, flowCookie, flowCookieName, isAppCallback, OidcError } from '@/modules/account/oidc'
++import { failurePage, finishFlow, flowCookie, flowCookieName, OidcError } from '@/modules/account/oidc'
 +import { clientIp, limit } from '@/server/http'
 +import { LIMITS } from '@/server/ratelimit'
 +import { createSession, readCookie, sessionCookie, setupCookie } from '@/server/session'
@@ -270,9 +107,7 @@ index 0000000..3a8a023
 +      throw new OidcError('Too many sign-ins from this address. Try again in a few minutes.')
 +    }
 +    const db = await getDb()
-+    const query = new URL(req.url).searchParams
-+    if (isAppCallback(query)) return await askNumber(db, query)
-+    const { user, created, next } = await finishFlow(db, query, readCookie(req, flowCookieName()))
++    const { user, created, next } = await finishFlow(db, new URL(req.url).searchParams, readCookie(req, flowCookieName()))
 +    const s = await createSession(db, user.id, req.headers.get('user-agent'))
 +    const headers = new Headers({ location: created ? '/welcome' : next, 'cache-control': 'no-store' })
 +    headers.append('set-cookie', sessionCookie(s.token, s.expiresAt))
@@ -301,163 +136,134 @@ index 0000000..479495e
 +  }
 +}
 diff --git a/src/i18n/de.ts b/src/i18n/de.ts
-index 5e202d1..1c2ce63 100644
+index 5e202d1..9b8be8a 100644
 --- a/src/i18n/de.ts
 +++ b/src/i18n/de.ts
-@@ -120,6 +120,10 @@ const de: Record<MessageKey, string> = {
+@@ -120,6 +120,7 @@ const de: Record<MessageKey, string> = {
    'settings.inviteUnnamed': 'Einladung',
    'settings.noLogin': 'Dieser Server läuft ohne Anmeldung. Wer ihn erreicht, sieht und ändert diese Daten. Lass ihn also im Heimnetz oder hinter dem VPN.',
    'settings.noLoginPassword': 'Später doch mit Anmeldung? Setz hier zuerst ein Passwort und schalte dann LOGIN_REQUIRED wieder ein. Du meldest dich als {email} an.',
 +  'auth.ssoSignIn': 'Mit {name} anmelden',
-+  'auth.ssoPick': 'Wähle diese Zahl im Browser, nachdem du dich dort angemeldet hast.',
-+  'auth.ssoContinue': 'Weiter im Browser',
-+  'auth.ssoExpired': 'Das hat zu lange gedauert. Bitte versuch es noch einmal.',
    'auth.passkeySignIn': 'Mit Passkey anmelden',
    'auth.passkeyHint': 'Gesicht, Fingerabdruck oder Bildschirmsperre. Kein Passwort zum Vergessen.',
    'auth.passkeySignUp': 'Konto mit Passkey erstellen',
 diff --git a/src/i18n/en.ts b/src/i18n/en.ts
-index 54b412f..e6e2de9 100644
+index 54b412f..05dd919 100644
 --- a/src/i18n/en.ts
 +++ b/src/i18n/en.ts
-@@ -119,6 +119,10 @@ const en = {
+@@ -119,6 +119,7 @@ const en = {
    'settings.inviteUnnamed': 'Invite',
    'settings.noLogin': 'This server runs without sign-in. Anyone who can reach it sees and changes this data, so keep it on your home network or VPN.',
    'settings.noLoginPassword': 'Want sign-in later? Set a password here first, then turn LOGIN_REQUIRED back on. You sign in as {email}.',
 +  'auth.ssoSignIn': 'Sign in with {name}',
-+  'auth.ssoPick': 'Pick this number in the browser after you sign in there.',
-+  'auth.ssoContinue': 'Continue in the browser',
-+  'auth.ssoExpired': 'That took too long. Please try again.',
    'auth.passkeySignIn': 'Sign in with a passkey',
    'auth.passkeyHint': 'Face, fingerprint or screen lock. No password to forget.',
    'auth.passkeySignUp': 'Create account with a passkey',
 diff --git a/src/i18n/es.ts b/src/i18n/es.ts
-index 3701023..fb11eb1 100644
+index 3701023..ff5138b 100644
 --- a/src/i18n/es.ts
 +++ b/src/i18n/es.ts
-@@ -120,6 +120,10 @@ const es: Record<MessageKey, string> = {
+@@ -120,6 +120,7 @@ const es: Record<MessageKey, string> = {
    'settings.inviteUnnamed': 'Invitación',
    'settings.noLogin': 'Este servidor funciona sin inicio de sesión. Cualquiera que llegue a él ve y cambia estos datos, así que déjalo en tu red de casa o detrás de la VPN.',
    'settings.noLoginPassword': '¿Quieres inicio de sesión más adelante? Pon primero una contraseña aquí y luego vuelve a activar LOGIN_REQUIRED. Entras como {email}.',
 +  'auth.ssoSignIn': 'Iniciar sesión con {name}',
-+  'auth.ssoPick': 'Elige este número en el navegador después de iniciar sesión allí.',
-+  'auth.ssoContinue': 'Continuar en el navegador',
-+  'auth.ssoExpired': 'Ha tardado demasiado. Inténtalo de nuevo.',
    'auth.passkeySignIn': 'Entrar con una llave de acceso',
    'auth.passkeyHint': 'Cara, huella o bloqueo de pantalla. Ninguna contraseña que olvidar.',
    'auth.passkeySignUp': 'Crear cuenta con una llave de acceso',
 diff --git a/src/i18n/fr.ts b/src/i18n/fr.ts
-index 0d8d22f..2c01b32 100644
+index 0d8d22f..147e31f 100644
 --- a/src/i18n/fr.ts
 +++ b/src/i18n/fr.ts
-@@ -120,6 +120,10 @@ const fr: Record<MessageKey, string> = {
+@@ -120,6 +120,7 @@ const fr: Record<MessageKey, string> = {
    'settings.inviteUnnamed': 'Invitation',
    'settings.noLogin': 'Ce serveur tourne sans connexion. Toute personne qui y accède voit et modifie ces données, alors garde-le sur ton réseau local ou derrière ton VPN.',
    'settings.noLoginPassword': "Envie d'une connexion plus tard ? Définis d'abord un mot de passe ici, puis réactive LOGIN_REQUIRED. Tu te connectes avec {email}.",
 +  'auth.ssoSignIn': 'Se connecter avec {name}',
-+  'auth.ssoPick': 'Choisis ce nombre dans le navigateur après t’y être connecté.',
-+  'auth.ssoContinue': 'Continuer dans le navigateur',
-+  'auth.ssoExpired': 'Cela a pris trop de temps. Réessaie.',
    'auth.passkeySignIn': 'Se connecter avec une clé d’accès',
    'auth.passkeyHint': "Visage, empreinte ou verrouillage d'écran. Aucun mot de passe à oublier.",
    'auth.passkeySignUp': 'Créer un compte avec une clé d’accès',
 diff --git a/src/i18n/it.ts b/src/i18n/it.ts
-index 686cf40..44f9d0e 100644
+index 686cf40..7bd8663 100644
 --- a/src/i18n/it.ts
 +++ b/src/i18n/it.ts
-@@ -120,6 +120,10 @@ const it: Record<MessageKey, string> = {
+@@ -120,6 +120,7 @@ const it: Record<MessageKey, string> = {
    'settings.inviteUnnamed': 'Invito',
    'settings.noLogin': 'Questo server funziona senza accesso. Chiunque lo raggiunga vede e modifica questi dati, quindi tienilo nella rete di casa o dietro la VPN.',
    'settings.noLoginPassword': "Vuoi l'accesso più avanti? Imposta prima una password qui, poi riattiva LOGIN_REQUIRED. Accedi come {email}.",
 +  'auth.ssoSignIn': 'Accedi con {name}',
-+  'auth.ssoPick': 'Scegli questo numero nel browser dopo aver effettuato l’accesso.',
-+  'auth.ssoContinue': 'Continua nel browser',
-+  'auth.ssoExpired': 'Ci è voluto troppo tempo. Riprova.',
    'auth.passkeySignIn': 'Accedi con una passkey',
    'auth.passkeyHint': 'Volto, impronta o blocco schermo. Nessuna password da dimenticare.',
    'auth.passkeySignUp': 'Crea account con una passkey',
 diff --git a/src/i18n/pt.ts b/src/i18n/pt.ts
-index 3b48832..ea3fc17 100644
+index 3b48832..92e7e67 100644
 --- a/src/i18n/pt.ts
 +++ b/src/i18n/pt.ts
-@@ -120,6 +120,10 @@ const pt: Record<MessageKey, string> = {
+@@ -120,6 +120,7 @@ const pt: Record<MessageKey, string> = {
    'settings.inviteUnnamed': 'Convite',
    'settings.noLogin': 'Este servidor funciona sem início de sessão. Quem chegar a ele vê e altera estes dados, por isso deixa-o na rede de casa ou atrás da VPN.',
    'settings.noLoginPassword': 'Queres início de sessão mais tarde? Define primeiro uma palavra-passe aqui e depois volta a ligar LOGIN_REQUIRED. Entras como {email}.',
 +  'auth.ssoSignIn': 'Entrar com {name}',
-+  'auth.ssoPick': 'Escolhe este número no navegador depois de entrares.',
-+  'auth.ssoContinue': 'Continuar no navegador',
-+  'auth.ssoExpired': 'Demorou demasiado. Tenta novamente.',
    'auth.passkeySignIn': 'Entrar com uma chave de acesso',
    'auth.passkeyHint': 'Rosto, impressão digital ou bloqueio do ecrã. Nenhuma palavra-passe para esquecer.',
    'auth.passkeySignUp': 'Criar conta com uma chave de acesso',
 diff --git a/src/i18n/vi.ts b/src/i18n/vi.ts
-index d16ccac..14aac16 100644
+index d16ccac..21c4a11 100644
 --- a/src/i18n/vi.ts
 +++ b/src/i18n/vi.ts
-@@ -121,6 +121,10 @@ const vi: Record<MessageKey, string> = {
+@@ -121,6 +121,7 @@ const vi: Record<MessageKey, string> = {
    'settings.inviteUnnamed': 'Lời mời',
    'settings.noLogin': 'Máy chủ này chạy không cần đăng nhập. Ai truy cập được cũng có thể xem và thay đổi dữ liệu này, vì vậy hãy chỉ dùng nó trong mạng gia đình hoặc qua VPN.',
    'settings.noLoginPassword': 'Muốn bật đăng nhập sau này? Hãy đặt mật khẩu ở đây trước, rồi bật lại LOGIN_REQUIRED. Bạn sẽ đăng nhập bằng {email}.',
 +  'auth.ssoSignIn': 'Đăng nhập bằng {name}',
-+  'auth.ssoPick': 'Chọn số này trong trình duyệt sau khi đăng nhập ở đó.',
-+  'auth.ssoContinue': 'Tiếp tục trong trình duyệt',
-+  'auth.ssoExpired': 'Quá thời gian. Vui lòng thử lại.',
    'auth.passkeySignIn': 'Đăng nhập bằng passkey',
    'auth.passkeyHint': 'Khuôn mặt, vân tay hoặc khóa màn hình. Không có mật khẩu nào để quên.',
    'auth.passkeySignUp': 'Tạo tài khoản bằng passkey',
 diff --git a/src/i18n/zh-Hant.ts b/src/i18n/zh-Hant.ts
-index 4f9cec0..2eb125c 100644
+index 4f9cec0..0d8435e 100644
 --- a/src/i18n/zh-Hant.ts
 +++ b/src/i18n/zh-Hant.ts
-@@ -118,6 +118,10 @@ const zhHant: Record<MessageKey, string> = {
+@@ -118,6 +118,7 @@ const zhHant: Record<MessageKey, string> = {
    'settings.inviteUnnamed': '邀請',
    'settings.noLogin': '這台伺服器不需要登入。任何連得到它的人都能看到並修改這些資料，請只在家用網路或 VPN 內使用。',
    'settings.noLoginPassword': '之後想啟用登入嗎？請先在這裡設定密碼，再把 LOGIN_REQUIRED 開回來。你會以 {email} 登入。',
 +  'auth.ssoSignIn': '使用 {name} 登入',
-+  'auth.ssoPick': '在瀏覽器中登入後，選擇這個數字。',
-+  'auth.ssoContinue': '在瀏覽器中繼續',
-+  'auth.ssoExpired': '逾時了，請再試一次。',
    'auth.passkeySignIn': '用通行密鑰登入',
    'auth.passkeyHint': '用臉部、指紋或螢幕鎖定來登入，不用再記密碼。',
    'auth.passkeySignUp': '用通行密鑰建立帳號',
 diff --git a/src/i18n/zh.ts b/src/i18n/zh.ts
-index e2eea39..8ff9258 100644
+index e2eea39..c4d8e27 100644
 --- a/src/i18n/zh.ts
 +++ b/src/i18n/zh.ts
-@@ -121,6 +121,10 @@ const zh: Record<MessageKey, string> = {
+@@ -121,6 +121,7 @@ const zh: Record<MessageKey, string> = {
    'settings.inviteUnnamed': '邀请',
    'settings.noLogin': '这台服务器无需登录即可使用。任何能访问它的人都能查看和修改这些数据，因此请将它放在家庭网络或 VPN 中。',
    'settings.noLoginPassword': '以后想启用登录？请先在这里设置密码，然后重新打开 LOGIN_REQUIRED。你将使用 {email} 登录。',
 +  'auth.ssoSignIn': '使用 {name} 登录',
-+  'auth.ssoPick': '在浏览器中登录后，选择这个数字。',
-+  'auth.ssoContinue': '在浏览器中继续',
-+  'auth.ssoExpired': '超时了，请重试。',
    'auth.passkeySignIn': '使用通行密钥登录',
    'auth.passkeyHint': '面容、指纹或屏幕锁定。不用担心忘记密码。',
    'auth.passkeySignUp': '使用通行密钥注册',
 diff --git a/src/modules/account/oidc.ts b/src/modules/account/oidc.ts
 new file mode 100644
-index 0000000..a80c90f
+index 0000000..f1b7234
 --- /dev/null
 +++ b/src/modules/account/oidc.ts
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,273 @@
 +// Single sign-on with OpenID Connect: authorization code flow with PKCE, next to passkeys and
 +// passwords. Off unless OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are all set. It ends in
 +// the same session cookie as every other sign-in.
-+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
++import { createHash, randomBytes } from 'node:crypto'
 +import { and, eq, sql } from 'drizzle-orm'
 +import { pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core'
 +import { z } from 'zod'
 +import type { Db } from '@/db'
 +import { users } from '@/db/schema'
 +import { config, cookieSecure, oidcEnabled } from '@/server/config'
-+import { HttpError } from '@/server/http'
 +import type { User } from '@/server/session'
 +import { createAccount } from './service'
 +
 +const TIMEOUT_MS = 10_000
 +const FLOW_SECONDS = 600
-+const random = () => randomBytes(32).toString('base64url')
 +
 +/** A reason a person can act on. The message is always one of ours, never the provider's. */
 +export class OidcError extends Error {}
@@ -550,8 +356,7 @@ index 0000000..a80c90f
 +  return v
 +}
 +
-+/** Where to send the browser, and the secrets the callback needs to check what comes back. */
-+async function authorize(statePrefix = '') {
++export async function startFlow(next: string | null): Promise<{ location: string; cookie: string }> {
 +  if (!oidcEnabled()) throw new OidcError('Single sign-on is not set up on this server.')
 +  let meta: Provider
 +  try {
@@ -560,7 +365,7 @@ index 0000000..a80c90f
 +    console.error('oidc discovery:', (e as Error).message)
 +    throw new OidcError('The identity provider could not be reached. Try again in a moment.')
 +  }
-+  const [state, nonce, verifier] = [statePrefix + random(), random(), random()]
++  const [state, nonce, verifier] = [0, 1, 2].map(() => randomBytes(32).toString('base64url'))
 +  const u = new URL(meta.authorization_endpoint)
 +  for (const [k, v] of Object.entries({
 +    response_type: 'code',
@@ -573,12 +378,7 @@ index 0000000..a80c90f
 +    code_challenge_method: 'S256',
 +  }))
 +    u.searchParams.set(k, v)
-+  return { location: u.toString(), state, nonce, verifier }
-+}
-+
-+export async function startFlow(next: string | null): Promise<{ location: string; cookie: string }> {
-+  const { location, state, nonce, verifier } = await authorize()
-+  return { location, cookie: flowCookie([state, nonce, verifier, Buffer.from(safeNext(next)).toString('base64url')].join('.')) }
++  return { location: u.toString(), cookie: flowCookie([state, nonce, verifier, Buffer.from(safeNext(next)).toString('base64url')].join('.')) }
 +}
 +
 +const claimsSchema = z.looseObject({
@@ -607,18 +407,14 @@ index 0000000..a80c90f
 +}
 +
 +export async function finishFlow(db: Db, query: URLSearchParams, cookie: string | null): Promise<{ user: User; created: boolean; next: string }> {
++  if (!oidcEnabled()) throw new OidcError('Single sign-on is not set up on this server.')
 +  const [state, nonce, verifier, next] = (cookie ?? '').split('.')
 +  if (!state || !nonce || !verifier || query.get('state') !== state) throw new OidcError('This sign-in took too long or did not start in this browser. Please try again.')
-+  return { ...(await accountFor(db, await exchange(query, nonce, verifier))), next: safeNext(Buffer.from(next ?? '', 'base64url').toString('utf8')) }
-+}
-+
-+/** The code in the callback, traded for who signed in. */
-+async function exchange(query: URLSearchParams, nonce: string, verifier: string): Promise<Claims> {
-+  if (!oidcEnabled()) throw new OidcError('Single sign-on is not set up on this server.')
 +  if (query.get('error')) {
 +    console.error('oidc provider error:', JSON.stringify(query.get('error')))
 +    throw new OidcError('The identity provider refused the sign-in. Your account may not have access to this app.')
 +  }
++  let claims: Claims
 +  try {
 +    const meta = await provider()
 +    const res = await fetch(meta.token_endpoint, {
@@ -635,107 +431,13 @@ index 0000000..a80c90f
 +      signal: AbortSignal.timeout(TIMEOUT_MS),
 +    })
 +    if (!res.ok) throw new Error('token endpoint: HTTP ' + res.status)
-+    return readIdToken(((await res.json()) as { id_token?: unknown }).id_token, meta, nonce)
++    claims = readIdToken(((await res.json()) as { id_token?: unknown }).id_token, meta, nonce)
 +  } catch (e) {
 +    console.error('oidc exchange:', (e as Error).message)
 +    throw new OidcError('The sign-in with the identity provider could not be completed. Please try again.')
 +  }
-+}
-+
-+// --------------------------------------------------------------- phone apps --
-+
-+/**
-+ * The phone apps open every other site in the browser and register no link that leads back, so the
-+ * sign-in happens there and the app, which holds `secret`, asks for the session meanwhile.
-+ *
-+ * Nothing ties that browser to the app, so a link someone was sent could sign in the sender's phone.
-+ * That is what the number is for: the app shows it, and the person has to pick it in the browser.
-+ *
-+ * In memory, like the passkey challenges: one process serves the app, and these live minutes.
-+ */
-+interface Handoff {
-+  secret: string
-+  nonce: string
-+  verifier: string
-+  number: number
-+  exp: number
-+  /** given to the browser that signed in, to answer with */
-+  confirm?: string
-+  who?: { user: User; created: boolean }
-+  approved?: boolean
-+}
-+const MAX_HANDOFFS = 2000
-+const g = globalThis as unknown as { __onHandoffs?: Map<string, Handoff> }
-+const handoffs = (g.__onHandoffs ??= new Map())
-+const APP_STATE = 'app-'
-+const EXPIRED = 'This sign-in took too long. Start again in the app.'
-+const sameSecret = (a: string | undefined, b: string) => !!a && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
-+
-+function findHandoff(match: (h: Handoff) => boolean): [string, Handoff] | undefined {
-+  for (const [state, h] of handoffs) {
-+    if (h.exp < Date.now()) handoffs.delete(state)
-+    else if (match(h)) return [state, h]
-+  }
-+}
-+
-+export async function startAppFlow(): Promise<{ url: string; number: number; secret: string }> {
-+  const { location, state, nonce, verifier } = await authorize(APP_STATE)
-+  findHandoff(() => false) // drops the expired ones
-+  while (handoffs.size >= MAX_HANDOFFS) handoffs.delete(handoffs.keys().next().value!)
-+  const h: Handoff = { secret: random(), nonce, verifier, number: randomInt(10, 100), exp: Date.now() + FLOW_SECONDS * 1000 }
-+  handoffs.set(state, h)
-+  return { url: location, number: h.number, secret: h.secret }
-+}
-+
-+export const isAppCallback = (query: URLSearchParams) => !!query.get('state')?.startsWith(APP_STATE)
-+
-+/** The browser is back from the provider: ask which number the app shows. Signs in nothing yet. */
-+export async function askNumber(db: Db, query: URLSearchParams): Promise<Response> {
-+  const state = query.get('state')!
-+  const h = handoffs.get(state)
-+  // each sign-in gets this far once
-+  if (!h || h.exp < Date.now() || h.who || h.confirm) throw new OidcError(EXPIRED)
-+  h.confirm = random()
-+  try {
-+    h.who = await accountFor(db, await exchange(query, h.nonce, h.verifier))
-+  } catch (e) {
-+    handoffs.delete(state)
-+    throw e
-+  }
-+  const numbers = new Set([h.number])
-+  while (numbers.size < 3) numbers.add(randomInt(10, 100))
-+  const buttons = [...numbers]
-+    .sort((a, b) => a - b)
-+    .map((n) => `<button name="number" value="${n}" style="font:600 1.5rem system-ui;padding:.7rem 1.4rem;margin:0 .6rem .6rem 0">${n}</button>`)
-+  return page(
-+    200,
-+    'Sign in to the app',
-+    `<p>You are signing in the openNutrition app as <b>${esc(h.who.user.displayName)}</b>. Which number does the app show?</p>` +
-+      `<form method="post" action="/api/v1/auth/oidc/app/confirm"><input type="hidden" name="confirm" value="${h.confirm}">${buttons.join('')}` +
-+      '<p><button name="number" value="">I did not start this</button></p></form>' +
-+      '<p>If someone sent you here, do not pick a number: it would sign them in to your account.</p>',
-+  )
-+}
-+
-+/** One answer only: a wrong number ends the sign-in. */
-+export function confirmNumber(confirm: string, number: string): Response {
-+  const [state, h] = findHandoff((x) => sameSecret(x.confirm, confirm)) ?? []
-+  if (!state || !h?.who || h.approved) throw new OidcError(EXPIRED)
-+  if (number !== String(h.number)) {
-+    handoffs.delete(state)
-+    throw new OidcError('That was not the number in the app, so nothing was signed in.')
-+  }
-+  h.approved = true
-+  return page(200, 'You are signed in', '<p>Go back to the openNutrition app. You can close this page.</p>')
-+}
-+
-+/** The app asks: null while the browser is not done. The session can be fetched once. */
-+export function redeemHandoff(secret: string): { user: User; created: boolean } | null {
-+  const [state, h] = findHandoff((x) => sameSecret(x.secret, secret)) ?? []
-+  if (!state || !h) throw new HttpError(410, 'sso_expired', EXPIRED)
-+  if (!h.approved || !h.who) return null
-+  handoffs.delete(state)
-+  return h.who
++  const { user, created } = await accountFor(db, claims)
++  return { user, created, next: safeNext(Buffer.from(next ?? '', 'base64url').toString('utf8')) }
 +}
 +
 +// ------------------------------------------------------------------ accounts --
@@ -807,18 +509,18 @@ index 0000000..a80c90f
 +
 +const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 +
-+/** These routes are page loads, not fetches, so what they say has to be a page too. */
-+function page(status: number, title: string, body: string): Response {
-+  const html =
-+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${title}</title>` +
-+    `<body style="font:16px/1.6 system-ui,sans-serif;max-width:32rem;margin:16vh auto;padding:0 1.25rem"><h1 style="font-size:1.3rem">${title}</h1>${body}`
-+  return new Response(html, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': flowCookie('') } })
-+}
-+
++/** Both routes are page loads, not fetches, so a failure has to be a page too. */
 +export function failurePage(e: unknown): Response {
-+  const known = e instanceof OidcError
-+  if (!known) console.error(e)
-+  return page(known ? 400 : 500, 'Sign-in failed', `<p>${esc(known ? e.message : 'Something went wrong. Please try again.')}</p><p><a href="/login">Back to openNutrition</a></p>`)
++  if (!(e instanceof OidcError)) console.error(e)
++  const msg = e instanceof OidcError ? e.message : 'Something went wrong. Please try again.'
++  const html =
++    '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Sign-in failed</title>' +
++    '<body style="font:16px/1.6 system-ui,sans-serif;max-width:32rem;margin:16vh auto;padding:0 1.25rem">' +
++    `<h1 style="font-size:1.3rem">Sign-in failed</h1><p>${esc(msg)}</p><p><a href="/login">Back to openNutrition</a></p>`
++  return new Response(html, {
++    status: e instanceof OidcError ? 400 : 500,
++    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': flowCookie('') },
++  })
 +}
 diff --git a/src/modules/account/service.ts b/src/modules/account/service.ts
 index 35039ca..e7e6333 100644
@@ -905,10 +607,10 @@ index fd999a3..9c24a79 100644
    // REGISTER_LIMIT_PER_HOUR: sign-ups per IP and hour (5); the e2e suite creates more than that
 diff --git a/tests/integration/oidc.test.ts b/tests/integration/oidc.test.ts
 new file mode 100644
-index 0000000..88b5b26
+index 0000000..6b4ebe5
 --- /dev/null
 +++ b/tests/integration/oidc.test.ts
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,168 @@
 +// Single sign-on against a provider that checks what a real one checks: the client secret, the
 +// PKCE verifier, the redirect URI and one use per code.
 +import { createHash } from 'node:crypto'
@@ -919,9 +621,6 @@ index 0000000..88b5b26
 +import { clearProvider, safeNext } from '@/modules/account/oidc'
 +import { GET as start } from '@/app/api/v1/auth/oidc/start/route'
 +import { GET as callback } from '@/app/api/v1/auth/oidc/callback/route'
-+import { POST as appStart } from '@/app/api/v1/auth/oidc/app/route'
-+import { POST as appConfirm } from '@/app/api/v1/auth/oidc/app/confirm/route'
-+import { POST as appRedeem } from '@/app/api/v1/auth/oidc/app/redeem/route'
 +import { GET as authConfig } from '@/app/api/v1/auth/config/route'
 +import { GET as me } from '@/app/api/v1/me/route'
 +import { POST as register } from '@/app/api/v1/auth/register/route'
@@ -1068,58 +767,6 @@ index 0000000..88b5b26
 +    expect((await call(start, 'GET', '/x')).status).toBe(400)
 +  })
 +
-+  describe('in the phone app', () => {
-+    async function open() {
-+      const app = (await call(appStart, 'POST', '/x')).json as { url: string; number: number; secret: string }
-+      const sent = new URL(app.url).searchParams
-+      codes.set('c1', sent)
-+      return { ...app, query: `code=c1&state=${sent.get('state')}` }
-+    }
-+    const redeem = (secret: string) => call(appRedeem, 'POST', '/x', { body: { secret } })
-+    const pick = (html: string, number: number | string) => {
-+      const f = new FormData()
-+      f.set('confirm', /name="confirm" value="([^"]+)"/.exec(html)![1])
-+      f.set('number', String(number))
-+      return call(appConfirm, 'POST', '/x', { body: f })
-+    }
-+
-+    it('signs in the app, not the browser, once the right number is picked', async () => {
-+      const app = await open()
-+      expect((await redeem(app.secret)).json).toEqual({ done: false })
-+      const ask = await back(app.query)
-+      expect(ask.json).toContain(`value="${app.number}"`)
-+      expect(ask.headers.getSetCookie().join()).not.toContain('on_session=')
-+      expect((await redeem(app.secret)).json).toEqual({ done: false })
-+      expect((await pick(ask.json, app.number)).status).toBe(200)
-+      const r = await redeem(app.secret)
-+      expect(r.json).toEqual({ done: true, created: true })
-+      const session = r.headers.getSetCookie().find((c) => c.startsWith('on_session='))!.split(';')[0]
-+      expect((await call(me, 'GET', '/x', { cookie: session })).json.user.displayName).toBe('Mia')
-+      // all of it works once
-+      expect((await redeem(app.secret)).status).toBe(410)
-+      expect((await pick(ask.json, app.number)).status).toBe(400)
-+      expect((await back(app.query)).status).toBe(400)
-+    })
-+
-+    it.each([['a wrong number', 7], ['"I did not start this"', '']])('%s ends it', async (_n, answer) => {
-+      const app = await open()
-+      const ask = await back(app.query)
-+      expect((await pick(ask.json, answer)).status).toBe(400)
-+      expect((await pick(ask.json, app.number)).status).toBe(400)
-+      expect((await redeem(app.secret)).status).toBe(410)
-+    })
-+
-+    it('runs out, and knows no made-up secret', async () => {
-+      const app = await open()
-+      expect((await redeem('x'.repeat(43))).status).toBe(410)
-+      const now = Date.now()
-+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000)
-+      expect((await back(app.query)).status).toBe(400)
-+      expect((await redeem(app.secret)).status).toBe(410)
-+      clock.mockRestore()
-+    })
-+  })
-+
 +  it('is off unless everything is set', async () => {
 +    vi.stubEnv('OIDC_CLIENT_SECRET', '')
 +    resetConfig()
@@ -1133,7 +780,7 @@ index 0000000..88b5b26
 +  })
 +})
 diff --git a/tests/integration/route-sweep.test.ts b/tests/integration/route-sweep.test.ts
-index a591dc2..8befd2a 100644
+index a591dc2..90b4127 100644
 --- a/tests/integration/route-sweep.test.ts
 +++ b/tests/integration/route-sweep.test.ts
 @@ -11,7 +11,7 @@ const ROOT = join(__dirname, '../../src/app/api/v1')
@@ -1141,7 +788,7 @@ index a591dc2..8befd2a 100644
  const SKIP = new Set(['integration/opengym/discover', 'integration/opengym/sync', 'push/test', 'admin/ai/test', 'admin/ai/models'])
  // meant to work without a session
 -const PUBLIC = new Set(['health', 'sources', 'supplements/compounds', 'auth/login', 'auth/register', 'auth/logout', 'auth/config', 'auth/passkey', 'auth/passkey/options', 'integration/pair/redeem'])
-+const PUBLIC = new Set(['health', 'sources', 'supplements/compounds', 'auth/login', 'auth/register', 'auth/logout', 'auth/config', 'auth/passkey', 'auth/passkey/options', 'auth/oidc/start', 'auth/oidc/callback', 'auth/oidc/app/confirm', 'integration/pair/redeem'])
++const PUBLIC = new Set(['health', 'sources', 'supplements/compounds', 'auth/login', 'auth/register', 'auth/logout', 'auth/config', 'auth/passkey', 'auth/passkey/options', 'auth/oidc/start', 'auth/oidc/callback', 'integration/pair/redeem'])
  
  function routes(dir = ROOT): string[] {
    const out: string[] = []

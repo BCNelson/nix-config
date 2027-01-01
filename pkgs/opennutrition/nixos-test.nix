@@ -166,18 +166,6 @@ testers.runNixOSTest {
         assert (again["id"], again["role"]) == (first["id"], "user"), again
         assert status(f"{base}/api/v1/me") == "401"
 
-    with subtest("the phone app is signed in from the browser, by the number"):
-        app = json.loads(machine.succeed(f"curl -sSf -X POST {base}/api/v1/auth/oidc/app"))
-        # The browser: no cookies shared with the app.
-        page = machine.succeed(f"curl -sSf -L '{app['url']}'")
-        confirm = page.split('name="confirm" value="')[1].split('"')[0]
-        redeem = f"curl -sSf -c /tmp/app -H 'Content-Type: application/json' -d '{json.dumps({'secret': app['secret']})}' {base}/api/v1/auth/oidc/app/redeem"
-        assert json.loads(machine.succeed(redeem)) == {"done": False}
-        machine.succeed(f"curl -sSf -H 'Origin: {base}' -d 'confirm={confirm}&number={app['number']}' {base}/api/v1/auth/oidc/app/confirm")
-        assert json.loads(machine.succeed(redeem))["done"]
-        me = json.loads(machine.succeed(f"curl -sSf -b /tmp/app {base}/api/v1/me"))["user"]
-        assert me["id"] == first["id"], me
-
     with subtest("the food databases are loaded, once"):
         machine.wait_until_succeeds("test -s /var/lib/opennutrition-import/loaded", timeout=120)
         found = machine.succeed(f"curl -sSf -b /tmp/b '{base}/api/v1/foods?q=zzyzx'")
