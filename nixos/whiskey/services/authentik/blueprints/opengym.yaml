@@ -37,7 +37,7 @@ entries:
         - matching_mode: strict
           url: https://gym.nel.family/api/oidc/callback
       # groups are delivered via the default "profile" scope claim, which is
-      # what OIDC_ADMIN_GROUPS=service_admins on the openGym side reads.
+      # what OIDC_ROLE_MAP=admin=service_admins on the openGym side reads.
       property_mappings:
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, openid]]
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, email]]

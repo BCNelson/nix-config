@@ -42,13 +42,11 @@ in {
 
     environmentFile = config.age-template.files.opengym-env.path;
 
-    # Every door that bypasses the identity provider stays shut. Passkey signup
-    # is closed outright rather than invite-gated, so authentik is the only way
-    # a profile comes into existence at all; guest mode is off; and inviteOnly
-    # is kept as a belt-and-braces default that has nothing left to gate while
-    # allowPasskeySignup is false.
-    allowPasskeySignup = false;
-    inviteOnly = true;
+    # Every door that bypasses the identity provider stays shut: oidc.only refuses
+    # passkey and password sign-up, and guest mode is off. inviteOnly has to be
+    # off, or it would turn away family signing in through authentik for the
+    # first time.
+    inviteOnly = false;
     allowGuest = false;
 
     oidc = {
@@ -56,13 +54,13 @@ in {
       issuer = "https://auth.nel.family/application/o/opengym/";
       clientId = "opengym";
       name = "Authentik";
+      only = true;
       # authentik has no dedicated groups scope; membership rides in the default
       # profile claim, so asking for profile is what makes adminGroups work.
       scopes = ["openid" "profile" "email"];
       adminGroups = ["service_admins"];
-      # Access is already gated by the application's policy bindings in
-      # authentik, so anyone who gets this far is meant to have a profile.
-      autoProvision = true;
+      # Who may have a profile at all is decided by the application's policy
+      # bindings in authentik; openGym makes one for anyone who gets this far.
     };
 
     extraEnvironment = {

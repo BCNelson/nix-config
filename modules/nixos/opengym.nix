@@ -12,6 +12,10 @@
 # exact hostname it was created on, so the moment /api answers somewhere other
 # than the app, every passkey stops verifying.
 #
+# The package is nixpkgs' own. nixpkgs also has a services.opengym module; this
+# one stays because it keeps the data on a dataset of our choosing, sandboxes the
+# API much harder, and fits the shared nginx.
+#
 # Exercised end-to-end by pkgs/opengym/nixos-test.nix — anything added here that
 # can break at runtime should grow an assertion there.
 let
@@ -27,31 +31,72 @@ let
     if b
     then "1"
     else "0";
+
+  # Upstream's security headers, CSP included. The CSP allows index.html's one
+  # inline script by its hash, which changes between releases, so it is read from
+  # the release being served: a copy here would leave a blank page after some
+  # future update. If upstream moves it, the site loses its CSP, which the VM
+  # test catches, rather than romeo failing to build.
+  securityHeaders = pkgs.runCommand "opengym-security-headers.conf" {} ''
+    {
+      echo 'add_header X-Frame-Options "DENY" always;'
+      echo 'add_header X-Content-Type-Options "nosniff" always;'
+      echo 'add_header Referrer-Policy "same-origin" always;'
+      csp=$(sed -n 's/^ENV CONTENT_SECURITY_POLICY="\(.*\)"$/\1/p' ${cfg.package.src}/web/Dockerfile || true)
+      if [ -n "$csp" ]; then
+        echo "add_header Content-Security-Policy \"$csp\" always;"
+      fi
+    } > $out
+  '';
+
+  # One-time move off our old OIDC patch (openGym 1.2.9), which stored the
+  # authentik subject as `oidc_sub`. Upstream looks for `oidc = {iss, sub}` and
+  # would otherwise greet everyone with a new, empty profile. Runs before every
+  # start and does nothing once converted. `oidc_sub` is kept so that going back
+  # to the old version still works. Delete after 2027-03.
+  adoptPatchedProfiles = pkgs.writeShellScript "opengym-adopt-oidc-sub" ''
+    set -eu
+    db=${cfg.dataDir}/db.json
+    [ -e "$db" ] || exit 0
+    jq=${lib.getExe pkgs.jq}
+    "$jq" -e 'any(.users[]?; .oidc_sub and (.oidc | not))' "$db" > /dev/null || exit 0
+    backup=${cfg.dataDir}/before-builtin-oidc
+    if [ ! -e "$backup" ]; then
+      mkdir "$backup.tmp"
+      cp -p ${cfg.dataDir}/*.json "$backup.tmp/"
+      mv "$backup.tmp" "$backup"
+    fi
+    "$jq" --arg iss ${lib.escapeShellArg cfg.oidc.issuer} '
+      .users |= map(
+        if .oidc_sub and (.oidc | not) then
+          .oidc = {iss: $iss, sub: .oidc_sub, linked: (now | todate)}
+          # The group gave them admin, so losing the group has to take it away.
+          | if .admin then .adminFrom = "oidc" else . end
+        else . end
+      )' "$db" > "$db.new"
+    mv "$db.new" "$db"
+    echo "moved profiles to the built-in OIDC sign-in; previous data in $backup"
+  '';
 in {
   options.services.bcnelson.opengym = {
     enable = mkEnableOption "openGym gym and body-weight tracker";
 
-    package = mkOption {
-      type = types.package;
-      default = pkgs.opengym-api;
-      defaultText = lib.literalExpression "pkgs.opengym-api";
-      description = "The openGym API package.";
-    };
+    package = lib.mkPackageOption pkgs "opengym" {};
 
     webPackage = mkOption {
       type = types.package;
-      default = pkgs.opengym-web;
-      defaultText = lib.literalExpression "pkgs.opengym-web";
+      default = cfg.package.frontend;
+      defaultText = lib.literalExpression "config.services.bcnelson.opengym.package.frontend";
       description = "Prebuilt openGym frontend, served as static files.";
     };
 
     mediaPackage = mkOption {
       type = types.package;
-      default = pkgs.opengym-media;
-      defaultText = lib.literalExpression "pkgs.opengym-media";
+      default = cfg.package.media;
+      defaultText = lib.literalExpression "config.services.bcnelson.opengym.package.media";
       description = ''
-        Exercise images and animations. Expected to contain `images/` and
-        `videos/`, which are served at /img/ and /gif/ respectively.
+        Exercise stills and animations, served at /exercise-media/. Licensed by
+        Gym visual for use in openGym only.
       '';
     };
 
@@ -78,7 +123,7 @@ in {
     port = mkOption {
       type = types.port;
       default = 3111;
-      description = "Loopback port the API listens on. Never exposed directly.";
+      description = "Port the API listens on, for nginx. Keep it closed in the firewall.";
     };
 
     dataDir = mkOption {
@@ -94,23 +139,10 @@ in {
       type = types.bool;
       default = true;
       description = ''
-        Require an invite code to create a passkey profile. Defaults on, which is
-        the opposite of upstream's default: an instance built from this module is
-        assumed to be fronted by an identity provider, and an open signup form
-        beside it is a way in that bypasses it.
-      '';
-    };
-
-    allowPasskeySignup = mkOption {
-      type = types.bool;
-      default = true;
-      description = ''
-        Whether anyone can create a profile by registering a passkey. Off
-        removes the button and refuses the registration endpoints outright --
-        hiding the button alone is not a control, since they are unauthenticated
-        and reachable by anyone who can see the instance. Set this off when
-        {option}`oidc` is meant to be the only way an account comes into
-        existence. Existing passkeys keep working either way.
+        Require an invite code for a new profile. This turns away first-time
+        sign-ins through {option}`oidc` too, since there is nowhere to type a
+        code mid-redirect, so turn it off where the provider decides who gets in
+        and use {option}`oidc.only` to close the other doors.
       '';
     };
 
@@ -172,6 +204,16 @@ in {
         '';
       };
 
+      only = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Make the provider the only way in: passkey and password sign-up are
+          refused at the endpoint. Admins can still sign in with a passkey they
+          added earlier, so a provider outage does not lock them out.
+        '';
+      };
+
       scopes = mkOption {
         type = types.listOf types.str;
         default = ["openid" "profile" "email"];
@@ -186,30 +228,9 @@ in {
         default = [];
         example = ["service_admins"];
         description = ''
-          Groups from the id_token's `groups` claim that grant the admin
-          dashboard. Empty leaves admin to whatever the instance already said;
-          non-empty makes this authoritative for SSO users and re-evaluates it at
-          every sign-in, so removing someone from the group actually demotes them.
-        '';
-      };
-
-      autoProvision = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          Create a profile the first time someone the provider vouches for signs
-          in. With this on, the provider's own access policy is the only gate.
-        '';
-      };
-
-      linkExisting = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          Adopt an existing passkey profile whose display name matches instead of
-          creating a second one beside it. This is what makes an instance that
-          already has people on it migratable. Turn it off where two people share
-          a display name.
+          Groups from the `groups` claim whose members are admins, re-evaluated at
+          every sign-in, so removing someone from the group demotes them. The
+          instance's owner, and anyone an admin promoted by hand, stays admin.
         '';
       };
     };
@@ -263,9 +284,9 @@ in {
 
       environment =
         {
-          # Bind to loopback: the only way in is the nginx vhost below. Upstream
-          # defaults to every interface because it expects to be in a container.
-          HOST = "127.0.0.1";
+          # Upstream listens on every interface with no way to narrow it, so the
+          # firewall is what makes nginx the only way in from outside. Never
+          # open this port: TRUST_PROXY below believes whoever connects.
           PORT = toString cfg.port;
           DATA_DIR = cfg.dataDir;
 
@@ -279,21 +300,21 @@ in {
 
           INVITE_ONLY = boolEnv cfg.inviteOnly;
           ALLOW_GUEST = boolEnv cfg.allowGuest;
-          ALLOW_PASSKEY_SIGNUP = boolEnv cfg.allowPasskeySignup;
 
           # nginx overwrites X-Forwarded-For and drops CF-Connecting-IP below, so
           # the addresses reaching the audit log are the real peer. Network only:
           # enough to tell one source from another, not where a person is.
           AUDIT_IP = "net";
+          # Same header, for the per-address sign-in throttle.
+          TRUST_PROXY = "1";
         }
         // optionalAttrs cfg.oidc.enable {
           OIDC_ISSUER = cfg.oidc.issuer;
           OIDC_CLIENT_ID = cfg.oidc.clientId;
-          OIDC_NAME = cfg.oidc.name;
+          OIDC_LABEL = cfg.oidc.name;
+          OIDC_ONLY = boolEnv cfg.oidc.only;
           OIDC_SCOPES = lib.concatStringsSep " " cfg.oidc.scopes;
-          OIDC_ADMIN_GROUPS = lib.concatStringsSep "," cfg.oidc.adminGroups;
-          OIDC_AUTO_PROVISION = boolEnv cfg.oidc.autoProvision;
-          OIDC_LINK_EXISTING = boolEnv cfg.oidc.linkExisting;
+          OIDC_ROLE_MAP = lib.concatMapStringsSep "," (g: "admin=${g}") cfg.oidc.adminGroups;
         }
         // cfg.extraEnvironment;
 
@@ -376,6 +397,9 @@ in {
           TasksMax = 64;
           LimitNOFILE = 4096;
         }
+        // optionalAttrs cfg.oidc.enable {
+          ExecStartPre = adoptPatchedProfiles;
+        }
         // optionalAttrs (cfg.environmentFile != null) {
           EnvironmentFile = cfg.environmentFile;
         };
@@ -393,13 +417,8 @@ in {
         http2 = true;
         root = "${cfg.webPackage}";
 
-        locations = {
-          # ^~ so that the regex location further down can never win over this
-          # one. A regex match beats the longest prefix match in nginx unless
-          # the prefix is marked ^~, which would silently turn any future /api/…
-          # path ending in .json into a static file lookup instead of a proxied
-          # request.
-          "^~ /api/" = {
+        locations = let
+          api = {
             proxyPass = "http://127.0.0.1:${toString cfg.port}";
 
             # Deliberately off. The recommended snippet is appended AFTER
@@ -409,59 +428,93 @@ in {
             # log. Left on, anyone could write any address they liked into the
             # log just by sending the header themselves.
             recommendedProxySettings = false;
+          };
+          apiHeaders = ''
+            proxy_http_version 1.1;
 
-            extraConfig = ''
-              proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            # Never pass a client-supplied Cloudflare header through: it is
+            # first in the API's list of places to look for the caller, ahead
+            # of the two above, so leaving it alone would undo them.
+            proxy_set_header CF-Connecting-IP "";
 
-              proxy_set_header Host $host;
-              proxy_set_header X-Real-IP $remote_addr;
-              proxy_set_header X-Forwarded-For $remote_addr;
-              proxy_set_header X-Forwarded-Proto $scheme;
-              # Never pass a client-supplied Cloudflare header through: it is
-              # first in the API's list of places to look for the caller, ahead
-              # of the two above, so leaving it alone would undo them.
-              proxy_set_header CF-Connecting-IP "";
-
+            proxy_read_timeout 300s;
+            proxy_send_timeout 300s;
+          '';
+          # An add_header in a location drops every inherited one, so each
+          # location below that sets its own repeats the security headers.
+          static = cacheControl: ''
+            include ${securityHeaders};
+            add_header Cache-Control "${cacheControl}";
+          '';
+        in {
+          # These follow upstream's web/nginx.conf.template.
+          #
+          # ^~ so that the regex locations further down can never win over this
+          # one. A regex match beats the longest prefix match in nginx unless
+          # the prefix is marked ^~, which would silently turn any future /api/…
+          # path ending in .json into a static file lookup instead of a proxied
+          # request.
+          "^~ /api/" =
+            api
+            // {
               # The app syncs whole-state JSON documents; the API caps a body at
               # 5 MB itself and answers 413 above that, so match rather than
               # undercut it.
-              client_max_body_size 5M;
+              extraConfig =
+                apiHeaders
+                + ''
+                  client_max_body_size 5M;
+                '';
+            };
+
+          # People's own photos and videos (100 MB at most), passed through as
+          # they arrive: the API checks size, quota and type while it streams.
+          "^~ /api/media/" =
+            api
+            // {
+              extraConfig =
+                apiHeaders
+                + ''
+                  client_max_body_size 112M;
+                  proxy_request_buffering off;
+                  proxy_buffering off;
+                '';
+            };
+
+          # Exercise stills and animations, straight out of the nix store.
+          "^~ /exercise-media/" = {
+            alias = "${cfg.mediaPackage}/";
+            extraConfig = ''
+              access_log off;
+              ${static "public, max-age=2592000, immutable"}
+              add_header Cross-Origin-Resource-Policy "same-origin" always;
             '';
           };
 
-          # Exercise stills and animations, straight out of the nix store. The
-          # filenames carry content hashes and the store path is immutable, so
-          # these can be cached as hard as the browser will allow.
-          "/img/" = {
-            alias = "${cfg.mediaPackage}/images/";
-            extraConfig = ''
-              access_log off;
-              expires 30d;
-              add_header Cache-Control "public, max-age=2592000, immutable";
-            '';
-          };
-          "/gif/" = {
-            alias = "${cfg.mediaPackage}/videos/";
-            extraConfig = ''
-              access_log off;
-              expires 30d;
-              add_header Cache-Control "public, max-age=2592000, immutable";
-            '';
-          };
-
+          # Screens live behind the hash, so an unknown path is a typo or a stale
+          # link. Serving index.html there would be a blank page, because its
+          # asset URLs are relative.
           "/" = {
-            tryFiles = "$uri $uri/ /index.html";
+            tryFiles = "$uri $uri/ @root";
+            extraConfig = "include ${securityHeaders};";
+          };
+          "@root".return = "302 /$is_args$args";
+
+          # Vite puts a content hash in these names. Before the rule below,
+          # since the first matching regex wins.
+          "~* /assets/[^/]+-[A-Za-z0-9_-]+\\.(js|css)$" = {
+            priority = 900;
+            extraConfig = static "public, max-age=31536000, immutable";
           };
 
           # The app shell is revalidated every load so a rebuild shows up
           # immediately rather than after a cache expiry nobody can clear
-          # remotely. Media is on its own prefixes with other extensions, so
-          # this cannot shadow it.
-          "~* \\.(js|css|json|html)$" = {
-            extraConfig = ''
-              add_header Cache-Control "no-cache, must-revalidate";
-            '';
-          };
+          # remotely.
+          "~* \\.(js|css|json|html)$".extraConfig = static "no-cache, must-revalidate";
         };
 
         extraConfig = ''

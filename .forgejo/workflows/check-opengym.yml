@@ -1,7 +1,7 @@
 name: Check openGym
 
-# Runs ONLY when openGym's own code changes: the packages, the OIDC patch, the
-# NixOS module or the VM test. Deliberately NOT triggered on flake.lock, so
+# Runs ONLY when openGym's own code changes: the packages, the NixOS
+# module or the VM test. Deliberately NOT triggered on flake.lock, so
 # routine nixpkgs bumps don't re-run a ~15 minute VM test that has nothing to
 # say about them.
 #
@@ -18,6 +18,7 @@ on:
     # workflow parser does not support anchors or aliases.
     paths:
       - "pkgs/opengym/**"
+      - "overlays/bumps/opengym.nix"
       - "modules/nixos/opengym.nix"
       - "nixos/romeo/services/opengym.nix"
       - ".forgejo/workflows/check-opengym.yml"
@@ -26,6 +27,7 @@ on:
       - "main"
     paths:
       - "pkgs/opengym/**"
+      - "overlays/bumps/opengym.nix"
       - "modules/nixos/opengym.nix"
       - "nixos/romeo/services/opengym.nix"
       - ".forgejo/workflows/check-opengym.yml"
@@ -47,11 +49,10 @@ jobs:
           git init -q .
           git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" "${{ forgejo.sha }}"
           git checkout -q FETCH_HEAD
-      # Proves ./oidc.patch still applies and that both halves still build. The
-      # frontend build is also where a bad patch to Login.jsx or the locale packs
-      # surfaces, since vite fails on a broken import.
       - name: Build openGym packages
-        run: nix build "path:$PWD#opengym-api" "path:$PWD#opengym-web" -L --show-trace
+        run: |
+          og="path:$PWD#nixosConfigurations.romeo-2.pkgs.opengym"
+          nix build "$og" "$og.frontend" -L --show-trace
 
   vm-test:
     if: vars.KVM_RUNNER == 'true'

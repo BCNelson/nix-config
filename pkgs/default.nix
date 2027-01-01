@@ -75,7 +75,6 @@ pkgs: rec {
   # newer. See ./code-cursor/default.nix.
   cursor = pkgs.callPackage ./code-cursor { };
   openclaw = pkgs.callPackage ./openclaw.nix { };
-  inherit (pkgs.callPackage ./opengym { }) opengym-api opengym-web opengym-media;
   inherit (pkgs.callPackage ./opennutrition { }) opennutrition opennutrition-foods;
   # Not `silo`: that nixpkgs attribute is an unrelated MinIO fork.
   inherit (pkgs.callPackage ./silo { }) silo-server silo-ffmpeg;
@@ -85,7 +84,9 @@ pkgs: rec {
     inherit holyarrs silo-server silo-requests-holyarrs;
   };
   opennutrition-test = pkgs.callPackage ./opennutrition/nixos-test.nix { inherit opennutrition; };
+  # openGym itself is nixpkgs' package (../overlays/bumps/opengym.nix until the
+  # channel has it). `pkgs` here may lack our overlays, hence the fallback.
   opengym-test = pkgs.callPackage ./opengym/nixos-test.nix {
-    inherit opengym-api opengym-web opengym-media;
+    opengym = pkgs.opengym or (pkgs.callPackage ./opengym/package.nix { });
   };
 }

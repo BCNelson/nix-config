@@ -1,23 +1,21 @@
 # End-to-end VM test for openGym: boots a machine running modules/nixos/opengym.nix
 # against a stub OpenID Connect provider, and drives a real sign-in through nginx.
 #
-# This is the only place the OIDC patch in ./oidc.patch is actually executed as a
-# whole flow — the packages build fine with a broken auth path, so a build alone
-# proves very little. It also pins the two things that are easy to regress by
-# accident and silent when they do: the systemd hardening, and the fact that
-# nginx must overwrite (not append to) X-Forwarded-For, because openGym reads the
-# first entry of that header as the caller's address for its audit log.
+# The packages build fine with a broken auth path, so a build alone proves very
+# little. The machine starts from data as our old OIDC patch left it (openGym
+# 1.2.9), so this also covers the move to upstream's own OIDC. And it pins what is
+# easy to regress by accident and silent when it does: the systemd hardening, the
+# CSP matching the release being served, and nginx overwriting (not appending to)
+# X-Forwarded-For, because openGym reads the first entry of that header as the
+# caller's address for its audit log.
 #
 # Run with: nix build .#opengym-test -L   (needs KVM)
 {
-  lib,
   testers,
   python3,
   writeText,
   writeShellScriptBin,
-  opengym-api,
-  opengym-web,
-  opengym-media,
+  opengym,
 }:
 let
   host = "gym.test";
@@ -26,9 +24,26 @@ let
   issuer = "http://${idpHost}:${toString idpPort}/application/o/opengym/";
   clientSecret = "test-client-secret";
 
+  # A profile as openGym 1.2.9 with our patch stored it: linked by `oidc_sub`.
+  oldDb = writeText "db.json" (builtins.toJSON {
+    users = [
+      {
+        id = "AAAAAAAAAAAAAAAA";
+        name = "Test User";
+        oidc_sub = "stable-subject-0001";
+        admin = true;
+        created = "2026-08-23T00:00:00.000Z";
+      }
+    ];
+    creds = [];
+    subs = [];
+    invites = [];
+  });
+  oldState = writeText "state.json" (builtins.toJSON {workouts = [{d = "2026-08-23";}];});
+
   # A minimal but honest identity provider: it checks the client secret, checks
   # the PKCE code_verifier against the challenge it was sent, and echoes the
-  # nonce back inside the id_token. Those are exactly the three things a broken
+  # nonce back inside a signed id_token. Those are exactly the three things a broken
   # client implementation gets wrong, so a stub that skipped them would pass on
   # code that no real provider would accept.
   # Plain writeText rather than writePython3Bin: the latter runs flake8 over
@@ -40,6 +55,11 @@ let
     import time
     import urllib.parse
     from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
     ISSUER = "${issuer}"
     CLIENT_ID = "opengym"
@@ -99,6 +119,14 @@ let
                     "code_challenge_methods_supported": ["S256"],
                 })
 
+            if url.path.endswith("/jwks"):
+                pub = KEY.public_key().public_numbers()
+                return self.reply(200, {"keys": [{
+                    "kty": "RSA", "kid": "test", "alg": "RS256", "use": "sig",
+                    "n": b64u(pub.n.to_bytes(256, "big")),
+                    "e": b64u(pub.e.to_bytes(3, "big")),
+                }]})
+
             if url.path.endswith("/authorize"):
                 # No login form: this stands in for a provider where the user is
                 # already authenticated and the application auto-consents.
@@ -124,7 +152,8 @@ let
             length = int(self.headers.get("Content-Length", 0))
             form = dict(urllib.parse.parse_qsl(self.rfile.read(length).decode()))
 
-            if form.get("client_id") != CLIENT_ID or form.get("client_secret") != CLIENT_SECRET:
+            basic = base64.b64encode(f"{CLIENT_ID}:{CLIENT_SECRET}".encode()).decode()
+            if self.headers.get("Authorization") != "Basic " + basic:
                 return self.reply(400, {"error": "invalid_client"})
 
             entry = codes.pop(form.get("code", ""), None)
@@ -157,14 +186,9 @@ let
                 "email": "test@example.com",
                 "groups": groups(),
             }
-            # openGym does not verify the JWS (the token came straight from this
-            # endpoint over an authenticated channel), so the signature segment
-            # only has to be present and well-formed.
-            id_token = ".".join([
-                b64u(json.dumps(header).encode()),
-                b64u(json.dumps(payload).encode()),
-                b64u(b"not-a-real-signature"),
-            ])
+            signed = b64u(json.dumps(header).encode()) + "." + b64u(json.dumps(payload).encode())
+            signature = KEY.sign(signed.encode(), padding.PKCS1v15(), hashes.SHA256())
+            id_token = signed + "." + b64u(signature)
             self.reply(200, {
                 "access_token": "test-access-token",
                 "token_type": "Bearer",
@@ -181,9 +205,8 @@ let
   passkeyScript = writeText "opengym-passkey-client.py" ''
     # A software WebAuthn authenticator, enough of one to register and use a passkey
     # against openGym. This exists because the passkey path is the app's original and
-    # still-supported way in, and the OIDC patch touches session handling that both
-    # paths share -- a test suite that only drove SSO would not notice if adding it
-    # broke the thing it was added beside.
+    # still-supported way in, and shares its session handling with SSO -- a test
+    # suite that only drove SSO would not notice if it broke.
     #
     # It is a real client, not a stub: ES256 keys, a CBOR "none" attestation object,
     # and a genuine ECDSA signature over authenticatorData || SHA256(clientDataJSON).
@@ -373,6 +396,9 @@ in
 testers.runNixOSTest {
   name = "opengym";
 
+  # Only there to look at the machine from outside.
+  nodes.outsider = {pkgs, ...}: {environment.systemPackages = [pkgs.curl];};
+
   nodes.machine = {pkgs, ...}: {
     virtualisation.memorySize = 2048;
     virtualisation.diskSize = 4096;
@@ -387,24 +413,23 @@ testers.runNixOSTest {
       enable = true;
       inherit host;
       # Passed explicitly: a test node's `pkgs` is plain nixpkgs and does not
-      # carry this repo's `additions` overlay, so the module's defaults would
+      # carry this repo's `additions` overlay, so the module's default may
       # not resolve here.
-      package = opengym-api;
-      webPackage = opengym-web;
-      mediaPackage = opengym-media;
+      package = opengym;
       # No ACME in a VM with no DNS and no reachable CA.
       useACME = false;
       dataDir = "/var/lib/opengym";
       # Matches romeo: SSO is the only way a profile comes into existence. The
       # passkey subtests below re-enable it with a drop-in so both states are
       # covered on one VM.
-      allowPasskeySignup = false;
+      inviteOnly = false;
       environmentFile = "/etc/opengym-secret.env";
       oidc = {
         enable = true;
         inherit issuer;
         clientId = "opengym";
         name = "TestIdP";
+        only = true;
         adminGroups = ["service_admins"];
       };
     };
@@ -428,17 +453,36 @@ testers.runNixOSTest {
         ExecStartPre = "${pkgs.writeShellScript "idp-groups" ''
           echo 'service_admins household' > /run/idp-groups
         ''}";
-        ExecStart = "${lib.getExe python3} ${idpScript}";
+        ExecStart = "${python3.withPackages (ps: [ps.cryptography])}/bin/python3 ${idpScript}";
         Restart = "on-failure";
       };
+    };
+
+    systemd.services.opengym-old-data = {
+      description = "Data left behind by openGym 1.2.9 with our OIDC patch";
+      requiredBy = ["opengym-api.service"];
+      before = ["opengym-api.service"];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        cd /var/lib/opengym
+        install -o opengym -g opengym -m 600 ${oldDb} db.json
+        install -o opengym -g opengym -m 600 ${oldState} state-AAAAAAAAAAAAAAAA.json
+      '';
     };
 
     environment.systemPackages = [pkgs.curl pkgs.jq passkey];
   };
 
   testScript = ''
+    import base64
+    import hashlib
     import json
+    import re
 
+    start_all()
     machine.wait_for_unit("opengym-test-idp.service")
     machine.wait_for_unit("opengym-api.service")
     machine.wait_for_unit("nginx.service")
@@ -449,18 +493,12 @@ testers.runNixOSTest {
         return machine.succeed(f"curl -sS {' '.join(args)} http://${host}{path}")
 
     with subtest("the API is only reachable through nginx"):
-        # HOST=127.0.0.1 in the unit. If this ever regresses to a wildcard bind,
-        # the port is exposed to the whole network with none of nginx's header
-        # scrubbing in front of it.
-        #
-        # wait_for_open_port first: the unit is Type=simple, so systemd calls it
-        # active the moment it forks, well before node has bound anything.
-        machine.wait_for_open_port(3111, addr="127.0.0.1")
-        table = machine.succeed("ss -ltnH")
-        listeners = [ln for ln in table.splitlines() if ":3111" in ln]
-        assert listeners, f"nothing listening on 3111:\n{table}"
-        assert all("127.0.0.1:3111" in ln for ln in listeners), \
-            "API is listening beyond loopback:\n" + "\n".join(listeners)
+        # openGym listens on every interface and believes the X-Forwarded-For it
+        # is given, so the port must not be reachable from another machine.
+        machine.wait_for_open_port(3111)
+        outsider.wait_for_unit("multi-user.target")
+        outsider.wait_until_succeeds("ping -c1 machine", timeout=30)
+        outsider.fail("curl -sS --max-time 5 http://machine:3111/api/health")
 
     with subtest("the systemd sandbox is intact"):
         # The unit is heavily locked down on purpose; this catches a directive
@@ -474,29 +512,42 @@ testers.runNixOSTest {
     with subtest("nginx serves the app, its assets and the exercise media"):
         index = api("/")
         assert "<title>openGym</title>" in index, index
-        # SPA fallback: a client-side route must still return the shell.
-        assert "<title>openGym</title>" in api("/plan/r/whatever")
-        machine.succeed("curl -sSf http://${host}/img/0001-2gPfomN.jpg -o /tmp/i.jpg")
-        machine.succeed("test -s /tmp/i.jpg")
-        machine.succeed("curl -sSf http://${host}/gif/0001-2gPfomN.gif -o /tmp/i.gif")
-        machine.succeed("test -s /tmp/i.gif")
+        # Screens live behind the hash; any other path goes back to the root.
+        out = api("/plan/r/whatever?x=1", "-o /dev/null -w '%{http_code} %{redirect_url}'")
+        assert out == "302 http://${host}/?x=1", out
+        # Every script the page loads has to be there.
+        for src in re.findall(r'src="\./([^"]+\.js)"', index):
+            machine.succeed(f"curl -sSf http://${host}/{src} -o /dev/null")
+        for path in ["still/0001.webp", "clip/0001.mp4"]:
+            machine.succeed(f"curl -sSf http://${host}/exercise-media/{path} -o /tmp/media")
+            machine.succeed("test -s /tmp/media")
+
+    with subtest("the CSP is there and allows this release's own inline script"):
+        for path in ["/", "/index.html"]:
+            headers = api(path, "-o /dev/null -D -").lower()
+            assert "content-security-policy:" in headers, f"{path}:\n{headers}"
+        csp = api("/", "-o /dev/null -D -")
+        for script in re.findall(r"<script>(.*?)</script>", index, re.S):
+            digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+            assert f"sha256-{digest}" in csp, f"inline script {digest} is blocked by:\n{csp}"
 
     with subtest("the instance advertises SSO and nothing else"):
         cfg = json.loads(api("/api/config"))
-        assert cfg == {
-            "invite_only": True,
-            "allow_guest": False,
-            "allow_passkey_signup": False,
-            "oidc": "TestIdP",
-        }, cfg
+        assert cfg["oidc"] == {"label": "TestIdP", "only": True}, cfg
+        assert cfg["allow_guest"] is False, cfg
+        assert "password_login" not in cfg, cfg
 
-    with subtest("a full OIDC sign-in creates a profile and a session"):
+    with subtest("an OIDC sign-in lands on the profile from before the upgrade"):
         # -L walks the whole dance: /api/oidc/start -> the provider's authorize
         # endpoint -> back to /api/oidc/callback -> the app. The cookie jar is
         # what carries the anti-CSRF state cookie and then the session.
         machine.succeed("curl -sS -L -c /tmp/jar -b /tmp/jar http://${host}/api/oidc/start -o /dev/null")
         me = json.loads(machine.succeed("curl -sS -b /tmp/jar http://${host}/api/me"))
-        assert me["user"]["name"] == "Test User", me
+        assert me["user"]["id"] == "AAAAAAAAAAAAAAAA", f"a new, empty profile: {me}"
+        data = json.loads(machine.succeed("curl -sS -b /tmp/jar http://${host}/api/data"))
+        assert data["state"]["workouts"][0]["d"] == "2026-08-23", data
+        machine.succeed("jq -e '.users[0].oidc_sub' /var/lib/opengym/before-builtin-oidc/db.json")
+        machine.succeed("test -s /var/lib/opengym/before-builtin-oidc/state-AAAAAAAAAAAAAAAA.json")
         # groups from the id_token include service_admins, and the module maps
         # that to the admin dashboard.
         assert me["user"]["admin"] is True, me
@@ -507,10 +558,10 @@ testers.runNixOSTest {
         machine.succeed(
             "curl -sSf -b /tmp/jar -X PUT http://${host}/api/data "
             "-H 'Content-Type: application/json' "
-            """-d '{"state":{"workouts":[{"d":"2026-08-23"}]}}' -o /dev/null"""
+            """-d '{"state":{"workouts":[{"d":"2026-08-24"}]}}' -o /dev/null"""
         )
         data = json.loads(machine.succeed("curl -sS -b /tmp/jar http://${host}/api/data"))
-        assert data["state"]["workouts"][0]["d"] == "2026-08-23", data
+        assert data["state"]["workouts"][0]["d"] == "2026-08-24", data
         # ...and that an unauthenticated caller gets none of it.
         machine.succeed("test 401 = \"$(curl -sS -o /dev/null -w %{http_code} http://${host}/api/data)\"")
 
@@ -555,15 +606,14 @@ testers.runNixOSTest {
         # for the cost of one restart.
         machine.succeed("mkdir -p /run/systemd/system/opengym-api.service.d")
         machine.succeed(
-            "printf '[Service]\\nEnvironment=ALLOW_PASSKEY_SIGNUP=1\\n' "
+            "printf '[Service]\\nEnvironment=OIDC_ONLY=0 INVITE_ONLY=1\\n' "
             "> /run/systemd/system/opengym-api.service.d/signup.conf"
         )
         machine.succeed("systemctl daemon-reload && systemctl restart opengym-api.service")
-        machine.wait_for_open_port(3111, addr="127.0.0.1")
         machine.wait_until_succeeds("curl -sSf http://${host}/api/health -o /dev/null", timeout=30)
         cfg = json.loads(api("/api/config"))
-        assert cfg["allow_passkey_signup"] is True, cfg
-        # INVITE_ONLY is still on underneath, so signup is gated again, not open.
+        assert "only" not in cfg["oidc"], cfg
+        # INVITE_ONLY is on as well, so signup is gated, not open.
         machine.fail(
             'passkey register http://${host} http://${host} ${host} Nobody "" /tmp/nope.json'
         )
@@ -604,28 +654,26 @@ testers.runNixOSTest {
         sso_id = json.loads(machine.succeed("curl -sS -b /tmp/jar http://${host}/api/me"))["user"]["id"]
         assert pk_id != sso_id, "passkey and SSO profiles collapsed into one"
 
-    with subtest("SSO adopts a matching passkey profile instead of duplicating it"):
-        # This is the migration path an existing instance depends on: a new
-        # subject whose display name matches an account that has no subject yet
-        # is linked to it, rather than silently starting from an empty history.
-        machine.succeed("echo linked-subject-0002 > /run/idp-sub")
-        machine.succeed("echo 'Passkey Person' > /run/idp-name")
+    with subtest("someone new gets their own profile, unless it is invite-only"):
+        machine.succeed("echo new-subject-0002 > /run/idp-sub; echo 'New Person' > /run/idp-name")
+        machine.succeed("echo household > /run/idp-groups")
+        machine.succeed("curl -sS -L -c /tmp/jar4 -b /tmp/jar4 http://${host}/api/oidc/start -o /dev/null")
+        assert json.loads(api("/api/health"))["users"] == 2
+        # Back to how romeo runs it: whoever the provider lets through is welcome.
+        machine.succeed("rm /run/systemd/system/opengym-api.service.d/signup.conf")
+        machine.succeed("systemctl daemon-reload && systemctl restart opengym-api.service")
+        machine.wait_until_succeeds("curl -sSf http://${host}/api/health -o /dev/null", timeout=30)
         machine.succeed("curl -sS -L -c /tmp/jar4 -b /tmp/jar4 http://${host}/api/oidc/start -o /dev/null")
         me = json.loads(machine.succeed("curl -sS -b /tmp/jar4 http://${host}/api/me"))
-        assert me["user"]["id"] == pk_id, f"expected the existing profile {pk_id}, got {me}"
-        health = json.loads(api("/api/health"))
-        assert health["users"] == 2, f"linking created a duplicate profile: {health}"
-
-        # Restore the default identity for the checks that follow.
-        machine.succeed("echo stable-subject-0001 > /run/idp-sub")
-        machine.succeed("echo 'Test User' > /run/idp-name")
+        assert me["user"]["name"] == "New Person" and me["user"]["admin"] is False, me
+        assert me["user"]["id"] not in (pk_id, sso_id), me
 
     with subtest("a callback cannot be replayed or forged"):
         # No such state was ever issued.
-        body = machine.succeed(
-            "curl -sS 'http://${host}/api/oidc/callback?code=x&state=forged'"
-        )
-        assert "Sign-in failed" in body, body
+        def landing(path):
+            return api(path, "-o /dev/null -w '%{redirect_url}'")
+        out = landing("/api/oidc/callback?code=x\\&state=forged")
+        assert "oidc-error=state" in out, out
 
         # A state we did issue, but presented by a browser that never started the
         # flow — this is the login-CSRF case, where an attacker hands a victim
@@ -634,8 +682,8 @@ testers.runNixOSTest {
             "curl -sS -o /dev/null -D - http://${host}/api/oidc/start | "
             "grep -i '^location:' | sed 's/.*state=//;s/&.*//' | tr -d '\\r\\n'"
         )
-        body = machine.succeed(f"curl -sS 'http://${host}/api/oidc/callback?code=x&state={loc}'")
-        assert "did not start in this browser" in body, body
+        out = landing(f"/api/oidc/callback?code=x\\&state={loc}")
+        assert "oidc-error=state" in out, out
 
     with subtest("nginx does not let a client forge its own address in the audit log"):
         # openGym reads the FIRST entry of X-Forwarded-For, and CF-Connecting-IP
@@ -658,7 +706,7 @@ testers.runNixOSTest {
         machine.wait_for_unit("opengym-api.service")
         machine.wait_until_succeeds("curl -sSf http://${host}/api/health -o /dev/null", timeout=30)
         health = json.loads(api("/api/health"))
-        assert health["users"] == 2, health
+        assert health["users"] == 3, health
         # The session cookie is signed with the on-disk secret, so a session that
         # survives a restart proves the secret was persisted rather than
         # regenerated into a fresh data directory.
