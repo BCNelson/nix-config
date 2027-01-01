@@ -24,9 +24,11 @@ in {
   age-template.files.opengym-env = {
     vars = {
       clientSecret = config.age.secrets.opengym-oauth-client-secret.path;
+      llmKey = config.age.secrets.llm-key-opengym.path;
     };
     content = ''
       OIDC_CLIENT_SECRET=$clientSecret
+      COACH_API_KEY=sk-bf-$llmKey
     '';
   };
 
@@ -61,6 +63,17 @@ in {
       adminGroups = ["service_admins"];
       # Who may have a profile at all is decided by the application's policy
       # bindings in authentik; openGym makes one for anyone who gets this far.
+    };
+
+    # ChatGPT through the Bifrost gateway (./bifrost.nix, which also holds the
+    # monthly spending limit). By its public name, not loopback: openGym takes a
+    # private address for a local model and then doesn't ask people before their
+    # training data is sent, and this does leave the house.
+    coach = {
+      enable = true;
+      baseUrl = "https://llm.h.b.nel.family/v1";
+      model = "gpt-6-sol";
+      account = "ChatGPT";
     };
 
     extraEnvironment = {

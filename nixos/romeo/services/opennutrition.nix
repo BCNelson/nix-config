@@ -19,9 +19,13 @@ in {
   };
 
   age-template.files.opennutrition-env = {
-    vars.clientSecret = config.age.secrets.opennutrition-oauth-client-secret.path;
+    vars = {
+      clientSecret = config.age.secrets.opennutrition-oauth-client-secret.path;
+      llmKey = config.age.secrets.llm-key-opennutrition.path;
+    };
     content = ''
       OIDC_CLIENT_SECRET=$clientSecret
+      OPENAI_COMPAT_API_KEY=sk-bf-$llmKey
     '';
   };
 
@@ -41,6 +45,13 @@ in {
       # Suggested when someone links the two apps, and the one web origin that
       # may read a nutrition summary (with a token).
       OPENGYM_URL = "https://gym.nel.family";
+      # Meal photos, labels and described meals: ChatGPT through the Bifrost
+      # gateway (./bifrost.nix, which also holds the monthly spending limit).
+      # openNutrition treats this provider as a third party, so each person has
+      # to agree in Settings first. Settings saved in the app win over these.
+      AI_PROVIDER = "openai-compatible";
+      OPENAI_COMPAT_BASE_URL = "http://127.0.0.1:8098/v1";
+      OPENAI_COMPAT_MODEL = "gpt-6-sol";
       # Shown on /privacy.
       PRIVACY_OPERATOR = "nel.family";
       PRIVACY_CONTACT = "admin@nel.family";

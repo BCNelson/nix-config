@@ -17,6 +17,8 @@ let
     goose = [ "goose-env" ];
     librechat = [ "llm-vk-librechat" ];
     openclaw = [ "openclaw-env" ];
+    opengym-api = [ "opengym-env" ];
+    opennutrition = [ "opennutrition-env" ];
     tendant = [ "llm-vk-tendant" ];
   };
 

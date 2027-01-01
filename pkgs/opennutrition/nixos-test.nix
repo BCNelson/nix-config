@@ -115,6 +115,12 @@ testers.runNixOSTest {
         name = "TestIdP";
         adminGroups = ["service_admins"];
       };
+      # As on romeo: a hosted model, so people must agree before anything is sent.
+      extraEnvironment = {
+        AI_PROVIDER = "openai-compatible";
+        OPENAI_COMPAT_BASE_URL = "http://127.0.0.1:9998/v1";
+        OPENAI_COMPAT_MODEL = "stub-model";
+      };
     };
 
     environment.etc."opennutrition-secret.env".text = "OIDC_CLIENT_SECRET=${clientSecret}\n";
@@ -172,6 +178,10 @@ testers.runNixOSTest {
         assert "Zzyzx testfood 1" in found, found
         machine.succeed("systemctl restart opennutrition-import-foods.service")
         machine.wait_until_succeeds("journalctl -u opennutrition-import-foods | grep -q 'already loaded'", timeout=30)
+
+    with subtest("the AI provider comes from Nix, and counts as a third party"):
+        ai = json.loads(machine.succeed(f"curl -sSf {base}/api/v1/sources"))["ai"]
+        assert ai == {"provider": "openai-compatible", "thirdParty": True}, ai
 
     with subtest("the image library loads"):
         # sharp is a prebuilt binary from npm; it is first needed when somebody

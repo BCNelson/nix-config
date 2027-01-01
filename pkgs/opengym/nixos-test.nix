@@ -21,6 +21,40 @@ let
   host = "gym.test";
   idpHost = "idp.test";
   idpPort = 9999;
+  llmPort = 9998;
+  llmKey = "sk-bf-test";
+
+  # An OpenAI-shaped endpoint for the AI Coach that insists on the key and model.
+  llmScript = writeText "llm.py" ''
+    import json
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def reply(self, code, body):
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def authed(self):
+            return self.headers.get("authorization") == "Bearer ${llmKey}"
+
+        def do_GET(self):
+            if not self.authed():
+                return self.reply(401, {"error": {"message": "bad key"}})
+            self.reply(200, {"data": [{"id": "stub-model"}]})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            if not self.authed() or body["model"] != "stub-model":
+                return self.reply(401, {"error": {"message": "bad key or model"}})
+            content = json.dumps({"coach_contract": 1, "ok": True})
+            self.reply(200, {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]})
+
+    HTTPServer(("127.0.0.1", ${toString llmPort}), H).serve_forever()
+  '';
   issuer = "http://${idpHost}:${toString idpPort}/application/o/opengym/";
   clientSecret = "test-client-secret";
 
@@ -424,6 +458,12 @@ testers.runNixOSTest {
       # covered on one VM.
       inviteOnly = false;
       environmentFile = "/etc/opengym-secret.env";
+      coach = {
+        enable = true;
+        baseUrl = "http://127.0.0.1:${toString llmPort}/v1";
+        model = "stub-model";
+        account = "Stub account";
+      };
       oidc = {
         enable = true;
         inherit issuer;
@@ -441,7 +481,7 @@ testers.runNixOSTest {
     # Unlike the real thing this is store-backed and world-readable, which is
     # fine for a throwaway VM and wrong for anything else.
     environment.etc."opengym-secret.env" = {
-      text = "OIDC_CLIENT_SECRET=${clientSecret}\n";
+      text = "OIDC_CLIENT_SECRET=${clientSecret}\nCOACH_API_KEY=${llmKey}\n";
       mode = "0400";
     };
 
@@ -456,6 +496,11 @@ testers.runNixOSTest {
         ExecStart = "${python3.withPackages (ps: [ps.cryptography])}/bin/python3 ${idpScript}";
         Restart = "on-failure";
       };
+    };
+
+    systemd.services.test-llm = {
+      wantedBy = ["multi-user.target"];
+      serviceConfig.ExecStart = "${python3}/bin/python3 ${llmScript}";
     };
 
     systemd.services.opengym-old-data = {
@@ -564,6 +609,19 @@ testers.runNixOSTest {
         assert data["state"]["workouts"][0]["d"] == "2026-08-24", data
         # ...and that an unauthenticated caller gets none of it.
         machine.succeed("test 401 = \"$(curl -sS -o /dev/null -w %{http_code} http://${host}/api/data)\"")
+
+    with subtest("the AI Coach is set up from Nix and reaches its endpoint with the key"):
+        machine.wait_for_open_port(${toString llmPort})
+        coach = json.loads(machine.succeed("curl -sS -b /tmp/jar http://${host}/api/admin/coach"))
+        assert coach["enabled"] and coach["provider"] == "compatible", coach
+        assert coach["model"] == "stub-model", coach
+        assert coach["auth"]["state"] == "connected" and coach["auth"]["account"] == "Stub account", coach
+        run = json.loads(machine.succeed(
+            "curl -sS -b /tmp/jar -X POST -H 'Origin: http://${host}' -H 'content-type: application/json' "
+            "-d '{}' http://${host}/api/admin/coach/test"
+        ))
+        assert run["ok"], run
+        machine.fail("grep -q ${llmKey} /var/lib/opengym/coach.json")
 
     with subtest("signing in again reuses the profile rather than duplicating it"):
         machine.succeed("curl -sS -L -c /tmp/jar2 -b /tmp/jar2 http://${host}/api/oidc/start -o /dev/null")

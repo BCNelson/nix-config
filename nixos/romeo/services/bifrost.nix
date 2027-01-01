@@ -100,6 +100,11 @@ let
 
   # Declarative consumers on romeo. `grants` picks from the set above; a
   # consumer reads its key at config.age.secrets."llm-key-<name>".path.
+  #
+  # `monthlyBudget` is in dollars, per calendar month. Only the metered API
+  # fallback counts: cliproxy has no price, so subscription requests cost 0.
+  # Once it is spent the key is refused everywhere, the subscription included,
+  # until the month turns (or the budget is raised here or in the UI).
   consumers = {
     librechat.grants = [ "local" "gpt" "claude" ]; # + "gemini" once enabled
     goose.grants = [ "local" "gpt" ];
@@ -107,6 +112,15 @@ let
     tendant.grants = [ "local" "gpt" ];
     # Local models only, for now (nixos/romeo/services/almanac.nix).
     almanac.grants = [ "local" ];
+    # Household-facing apps, so anyone signed in can cause spending.
+    opengym = {
+      grants = [ "gpt" ];
+      monthlyBudget = 5;
+    };
+    opennutrition = {
+      grants = [ "gpt" ];
+      monthlyBudget = 5;
+    };
     # Not yet: foreman still talks to cli-proxy-api directly, because its
     # Codex steps use the Responses API and that path through Bifrost is
     # unverified. Add `foreman.grants = [ "local" "gpt" ];` when it moves.
@@ -301,8 +315,19 @@ in
               value = "env.${envName name}";
               is_active = true;
               provider_configs = providerConfigs c.grants;
-            })
+            }
+            // lib.optionalAttrs (c ? monthlyBudget) { calendar_aligned = true; })
             consumers;
+
+        budgets =
+          lib.mapAttrsToList
+            (name: c: {
+              id = "budget-${name}";
+              virtual_key_id = "vk-${name}";
+              max_limit = c.monthlyBudget;
+              reset_duration = "1M";
+            })
+            (lib.filterAttrs (_: c: c ? monthlyBudget) consumers);
       };
     };
   };

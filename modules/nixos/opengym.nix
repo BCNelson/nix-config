@@ -77,6 +77,31 @@ let
     mv "$db.new" "$db"
     echo "moved profiles to the built-in OIDC sign-in; previous data in $backup"
   '';
+
+  # The AI Coach has no environment settings: upstream keeps them in coach.json,
+  # written by the admin page, with the key encrypted under the instance secret.
+  # So this writes them through the release's own config module, before every
+  # start. Only what is declared is overwritten; the limits, job log and other
+  # providers' settings stay as the admin page left them.
+  configureCoach = pkgs.writeText "opengym-configure-coach.mjs" ''
+    import crypto from 'node:crypto';
+    import fs from 'node:fs';
+    import path from 'node:path';
+
+    // As server.js does on a first start, which has not happened yet by now.
+    const secret = path.join(process.env.DATA_DIR, 'secret');
+    if (!fs.existsSync(secret)) fs.writeFileSync(secret, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+
+    const { baseUrl, model, account } = ${builtins.toJSON {inherit (cfg.coach) baseUrl model account;}};
+    const coach = await import('${cfg.package}/lib/opengym/coach/config.js');
+    coach.save({ enabled: true, provider: 'compatible', authMode: 'instance' });
+    coach.saveOptions('compatible', { baseUrl });
+    coach.saveModel('compatible', model);
+    const token = process.env.COACH_API_KEY;
+    coach.saveAuth('compatible', token
+      ? { type: 'apikey', account, data: coach.encrypt({ token }), connectedAt: new Date().toISOString() }
+      : null);
+  '';
 in {
   options.services.bcnelson.opengym = {
     enable = mkEnableOption "openGym gym and body-weight tracker";
@@ -176,6 +201,39 @@ in {
         Additional environment variables. Goes into the nix store, so never
         secrets — see {option}`environmentFile`.
       '';
+    };
+
+    coach = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Run the AI Coach on an OpenAI-compatible endpoint. If the endpoint
+          wants a key, put it in {option}`environmentFile` as COACH_API_KEY.
+          Applied at every start, so changing these on the admin page only
+          lasts until then.
+        '';
+      };
+
+      baseUrl = mkOption {
+        type = types.str;
+        example = "https://llm.example.com/v1";
+        description = ''
+          Base URL of the endpoint. People are asked before their data goes to
+          it, unless its host is a private address or a .local/.lan name.
+        '';
+      };
+
+      model = mkOption {
+        type = types.str;
+        description = "Model name to request.";
+      };
+
+      account = mkOption {
+        type = types.str;
+        default = "";
+        description = "Whose account pays, as shown to people in the Coach.";
+      };
     };
 
     oidc = {
@@ -397,8 +455,12 @@ in {
           TasksMax = 64;
           LimitNOFILE = 4096;
         }
-        // optionalAttrs cfg.oidc.enable {
-          ExecStartPre = adoptPatchedProfiles;
+        // {
+          ExecStartPre =
+            lib.optional cfg.oidc.enable adoptPatchedProfiles
+            # "-": a release that moves its config module costs the Coach's
+            # settings, not the whole app. The VM test catches it.
+            ++ lib.optional cfg.coach.enable "-${lib.getExe pkgs.nodejs-slim} ${configureCoach}";
         }
         // optionalAttrs (cfg.environmentFile != null) {
           EnvironmentFile = cfg.environmentFile;
