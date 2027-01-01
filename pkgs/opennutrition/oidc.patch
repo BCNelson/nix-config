@@ -1,0 +1,794 @@
+diff --git a/.env.example b/.env.example
+index 9a97f0d..58c46a0 100644
+--- a/.env.example
++++ b/.env.example
+@@ -28,6 +28,19 @@ SESSION_DAYS=30
+ # false = invite only: the admin makes one-time codes in Settings, Account, Invites
+ # (or: npm run invite -- "Name"). Use false on a server the internet can reach.
+ REGISTRATION_OPEN=true
++# false = no account is made here with a password, a passkey or an invite, not even the first one.
++# For a server where single sign-on (below) is the only way to get an account.
++LOCAL_SIGNUP=true
++# Single sign-on (OpenID Connect: Authentik, Authelia, Keycloak, ...). On when all three are set.
++# Redirect URI to register: <APP_URL>/api/v1/auth/oidc/callback
++OIDC_ISSUER=
++OIDC_CLIENT_ID=
++OIDC_CLIENT_SECRET=
++# Name on the button, "Sign in with ..."
++OIDC_NAME=SSO
++OIDC_SCOPES=openid profile email
++# Groups (claim "groups", comma separated) whose members are admins, checked at every sign-in.
++OIDC_ADMIN_GROUPS=
+ # false = no sign-in at all: whoever opens the app is the one user. ONLY for a server that
+ # nothing but you can reach (home network, VPN). Never with a public URL.
+ LOGIN_REQUIRED=true
+diff --git a/src/app/(auth)/AuthForm.tsx b/src/app/(auth)/AuthForm.tsx
+index ce3aef1..8f50aa3 100644
+--- a/src/app/(auth)/AuthForm.tsx
++++ b/src/app/(auth)/AuthForm.tsx
+@@ -44,10 +44,12 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
+     () => '',
+   )
+   // what this server lets a stranger do: sign up freely, with an invite code, or not at all
+-  const server = useApi<{ login: boolean; registration: 'open' | 'invite' | 'closed'; first: boolean }>('/api/v1/auth/config')
++  const server = useApi<{ login: boolean; registration: 'open' | 'invite' | 'closed'; first: boolean; sso?: string }>('/api/v1/auth/config')
+   const [invite, setInvite] = useState(() => params.get('invite') ?? '')
+   const needsInvite = mode === 'register' && (server.data?.registration === 'invite' || (!server.data && !!invite))
+   const closed = mode === 'register' && server.data?.registration === 'closed'
++  // not in the phone app: it opens other sites in the browser, so the way back would end there (it signs in with a code)
++  const sso = inApp ? undefined : server.data?.sso
+   const showPassword = withPassword || !canPasskey
+ 
+   const next = params.get('next')
+@@ -131,9 +133,14 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
+           </div>
+         )}
+       </div>
++      {sso && (
++        <a className="btn primary mb-3" href={'/api/v1/auth/oidc/start?next=' + encodeURIComponent(target)}>
++          {t('auth.ssoSignIn', { name: sso })}
++        </a>
++      )}
+       {mode === 'login' && canPasskey && (
+         <>
+-          <button className="btn primary" disabled={busy} onClick={() => passkey()}>
++          <button className={'btn ' + (sso ? 'tinted' : 'primary')} disabled={busy} onClick={() => passkey()}>
+             <Icon name="key" /> {busy && !showPassword ? t('common.loading') : t('auth.passkeySignIn')}
+           </button>
+           <p className="text-center small muted mt-2">{t('auth.passkeyHint')}</p>
+@@ -210,7 +217,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
+       )}
+       <p className="text-center muted small mt-6">
+         {mode === 'login' ? (
+-          <>
++          server.data?.registration !== 'closed' && <>
+             {t('auth.noAccount')} <Link href="/register" className="text-acc-ink">{t('auth.signUp')}</Link>
+           </>
+         ) : (
+diff --git a/src/app/api/v1/auth/config/route.ts b/src/app/api/v1/auth/config/route.ts
+index b853624..74ecefb 100644
+--- a/src/app/api/v1/auth/config/route.ts
++++ b/src/app/api/v1/auth/config/route.ts
+@@ -1,13 +1,14 @@
+ import { getDb } from '@/db'
+ import { registrationMode } from '@/modules/account/service'
+-import { loginRequired } from '@/server/config'
++import { config, loginRequired, oidcEnabled } from '@/server/config'
+ import { json, route } from '@/server/http'
+ 
+ /**
+  * What the sign-in screens need to know before anyone is signed in: does this server use sign-in
+  * at all, and can a new account be made freely, with an invite code, or not at all.
++ * `sso` is the identity provider's name, only there when single sign-on is set up.
+  */
+ export const GET = route(async () => {
+   const { mode, first } = await registrationMode(await getDb())
+-  return json({ login: loginRequired(), registration: mode, first })
++  return json({ login: loginRequired(), registration: mode, first, ...(oidcEnabled() ? { sso: config().OIDC_NAME || 'SSO' } : {}) })
+ })
+diff --git a/src/app/api/v1/auth/oidc/callback/route.ts b/src/app/api/v1/auth/oidc/callback/route.ts
+new file mode 100644
+index 0000000..f183dce
+--- /dev/null
++++ b/src/app/api/v1/auth/oidc/callback/route.ts
+@@ -0,0 +1,26 @@
++import { getDb } from '@/db'
++import { failurePage, finishFlow, flowCookie, flowCookieName, OidcError } from '@/modules/account/oidc'
++import { clientIp, limit } from '@/server/http'
++import { LIMITS } from '@/server/ratelimit'
++import { createSession, readCookie, sessionCookie, setupCookie } from '@/server/session'
++
++/** The identity provider sends the browser back here: a session cookie out, then into the app. */
++export async function GET(req: Request): Promise<Response> {
++  try {
++    try {
++      limit('oidc', clientIp(req), LIMITS.oidc)
++    } catch {
++      throw new OidcError('Too many sign-ins from this address. Try again in a few minutes.')
++    }
++    const db = await getDb()
++    const { user, created, next } = await finishFlow(db, new URL(req.url).searchParams, readCookie(req, flowCookieName()))
++    const s = await createSession(db, user.id, req.headers.get('user-agent'))
++    const headers = new Headers({ location: created ? '/welcome' : next, 'cache-control': 'no-store' })
++    headers.append('set-cookie', sessionCookie(s.token, s.expiresAt))
++    headers.append('set-cookie', flowCookie(''))
++    if (created) headers.append('set-cookie', setupCookie(true))
++    return new Response(null, { status: 302, headers })
++  } catch (e) {
++    return failurePage(e)
++  }
++}
+diff --git a/src/app/api/v1/auth/oidc/start/route.ts b/src/app/api/v1/auth/oidc/start/route.ts
+new file mode 100644
+index 0000000..479495e
+--- /dev/null
++++ b/src/app/api/v1/auth/oidc/start/route.ts
+@@ -0,0 +1,11 @@
++import { failurePage, startFlow } from '@/modules/account/oidc'
++
++/** A page load, not a fetch: sends the browser to the identity provider. */
++export async function GET(req: Request): Promise<Response> {
++  try {
++    const { location, cookie } = await startFlow(new URL(req.url).searchParams.get('next'))
++    return new Response(null, { status: 302, headers: { location, 'set-cookie': cookie, 'cache-control': 'no-store' } })
++  } catch (e) {
++    return failurePage(e)
++  }
++}
+diff --git a/src/i18n/de.ts b/src/i18n/de.ts
+index 5e202d1..9b8be8a 100644
+--- a/src/i18n/de.ts
++++ b/src/i18n/de.ts
+@@ -120,6 +120,7 @@ const de: Record<MessageKey, string> = {
+   'settings.inviteUnnamed': 'Einladung',
+   'settings.noLogin': 'Dieser Server läuft ohne Anmeldung. Wer ihn erreicht, sieht und ändert diese Daten. Lass ihn also im Heimnetz oder hinter dem VPN.',
+   'settings.noLoginPassword': 'Später doch mit Anmeldung? Setz hier zuerst ein Passwort und schalte dann LOGIN_REQUIRED wieder ein. Du meldest dich als {email} an.',
++  'auth.ssoSignIn': 'Mit {name} anmelden',
+   'auth.passkeySignIn': 'Mit Passkey anmelden',
+   'auth.passkeyHint': 'Gesicht, Fingerabdruck oder Bildschirmsperre. Kein Passwort zum Vergessen.',
+   'auth.passkeySignUp': 'Konto mit Passkey erstellen',
+diff --git a/src/i18n/en.ts b/src/i18n/en.ts
+index 54b412f..05dd919 100644
+--- a/src/i18n/en.ts
++++ b/src/i18n/en.ts
+@@ -119,6 +119,7 @@ const en = {
+   'settings.inviteUnnamed': 'Invite',
+   'settings.noLogin': 'This server runs without sign-in. Anyone who can reach it sees and changes this data, so keep it on your home network or VPN.',
+   'settings.noLoginPassword': 'Want sign-in later? Set a password here first, then turn LOGIN_REQUIRED back on. You sign in as {email}.',
++  'auth.ssoSignIn': 'Sign in with {name}',
+   'auth.passkeySignIn': 'Sign in with a passkey',
+   'auth.passkeyHint': 'Face, fingerprint or screen lock. No password to forget.',
+   'auth.passkeySignUp': 'Create account with a passkey',
+diff --git a/src/i18n/es.ts b/src/i18n/es.ts
+index 3701023..ff5138b 100644
+--- a/src/i18n/es.ts
++++ b/src/i18n/es.ts
+@@ -120,6 +120,7 @@ const es: Record<MessageKey, string> = {
+   'settings.inviteUnnamed': 'Invitación',
+   'settings.noLogin': 'Este servidor funciona sin inicio de sesión. Cualquiera que llegue a él ve y cambia estos datos, así que déjalo en tu red de casa o detrás de la VPN.',
+   'settings.noLoginPassword': '¿Quieres inicio de sesión más adelante? Pon primero una contraseña aquí y luego vuelve a activar LOGIN_REQUIRED. Entras como {email}.',
++  'auth.ssoSignIn': 'Iniciar sesión con {name}',
+   'auth.passkeySignIn': 'Entrar con una llave de acceso',
+   'auth.passkeyHint': 'Cara, huella o bloqueo de pantalla. Ninguna contraseña que olvidar.',
+   'auth.passkeySignUp': 'Crear cuenta con una llave de acceso',
+diff --git a/src/i18n/fr.ts b/src/i18n/fr.ts
+index 0d8d22f..147e31f 100644
+--- a/src/i18n/fr.ts
++++ b/src/i18n/fr.ts
+@@ -120,6 +120,7 @@ const fr: Record<MessageKey, string> = {
+   'settings.inviteUnnamed': 'Invitation',
+   'settings.noLogin': 'Ce serveur tourne sans connexion. Toute personne qui y accède voit et modifie ces données, alors garde-le sur ton réseau local ou derrière ton VPN.',
+   'settings.noLoginPassword': "Envie d'une connexion plus tard ? Définis d'abord un mot de passe ici, puis réactive LOGIN_REQUIRED. Tu te connectes avec {email}.",
++  'auth.ssoSignIn': 'Se connecter avec {name}',
+   'auth.passkeySignIn': 'Se connecter avec une clé d’accès',
+   'auth.passkeyHint': "Visage, empreinte ou verrouillage d'écran. Aucun mot de passe à oublier.",
+   'auth.passkeySignUp': 'Créer un compte avec une clé d’accès',
+diff --git a/src/i18n/it.ts b/src/i18n/it.ts
+index 686cf40..7bd8663 100644
+--- a/src/i18n/it.ts
++++ b/src/i18n/it.ts
+@@ -120,6 +120,7 @@ const it: Record<MessageKey, string> = {
+   'settings.inviteUnnamed': 'Invito',
+   'settings.noLogin': 'Questo server funziona senza accesso. Chiunque lo raggiunga vede e modifica questi dati, quindi tienilo nella rete di casa o dietro la VPN.',
+   'settings.noLoginPassword': "Vuoi l'accesso più avanti? Imposta prima una password qui, poi riattiva LOGIN_REQUIRED. Accedi come {email}.",
++  'auth.ssoSignIn': 'Accedi con {name}',
+   'auth.passkeySignIn': 'Accedi con una passkey',
+   'auth.passkeyHint': 'Volto, impronta o blocco schermo. Nessuna password da dimenticare.',
+   'auth.passkeySignUp': 'Crea account con una passkey',
+diff --git a/src/i18n/pt.ts b/src/i18n/pt.ts
+index 3b48832..92e7e67 100644
+--- a/src/i18n/pt.ts
++++ b/src/i18n/pt.ts
+@@ -120,6 +120,7 @@ const pt: Record<MessageKey, string> = {
+   'settings.inviteUnnamed': 'Convite',
+   'settings.noLogin': 'Este servidor funciona sem início de sessão. Quem chegar a ele vê e altera estes dados, por isso deixa-o na rede de casa ou atrás da VPN.',
+   'settings.noLoginPassword': 'Queres início de sessão mais tarde? Define primeiro uma palavra-passe aqui e depois volta a ligar LOGIN_REQUIRED. Entras como {email}.',
++  'auth.ssoSignIn': 'Entrar com {name}',
+   'auth.passkeySignIn': 'Entrar com uma chave de acesso',
+   'auth.passkeyHint': 'Rosto, impressão digital ou bloqueio do ecrã. Nenhuma palavra-passe para esquecer.',
+   'auth.passkeySignUp': 'Criar conta com uma chave de acesso',
+diff --git a/src/i18n/vi.ts b/src/i18n/vi.ts
+index d16ccac..21c4a11 100644
+--- a/src/i18n/vi.ts
++++ b/src/i18n/vi.ts
+@@ -121,6 +121,7 @@ const vi: Record<MessageKey, string> = {
+   'settings.inviteUnnamed': 'Lời mời',
+   'settings.noLogin': 'Máy chủ này chạy không cần đăng nhập. Ai truy cập được cũng có thể xem và thay đổi dữ liệu này, vì vậy hãy chỉ dùng nó trong mạng gia đình hoặc qua VPN.',
+   'settings.noLoginPassword': 'Muốn bật đăng nhập sau này? Hãy đặt mật khẩu ở đây trước, rồi bật lại LOGIN_REQUIRED. Bạn sẽ đăng nhập bằng {email}.',
++  'auth.ssoSignIn': 'Đăng nhập bằng {name}',
+   'auth.passkeySignIn': 'Đăng nhập bằng passkey',
+   'auth.passkeyHint': 'Khuôn mặt, vân tay hoặc khóa màn hình. Không có mật khẩu nào để quên.',
+   'auth.passkeySignUp': 'Tạo tài khoản bằng passkey',
+diff --git a/src/i18n/zh-Hant.ts b/src/i18n/zh-Hant.ts
+index 4f9cec0..0d8435e 100644
+--- a/src/i18n/zh-Hant.ts
++++ b/src/i18n/zh-Hant.ts
+@@ -118,6 +118,7 @@ const zhHant: Record<MessageKey, string> = {
+   'settings.inviteUnnamed': '邀請',
+   'settings.noLogin': '這台伺服器不需要登入。任何連得到它的人都能看到並修改這些資料，請只在家用網路或 VPN 內使用。',
+   'settings.noLoginPassword': '之後想啟用登入嗎？請先在這裡設定密碼，再把 LOGIN_REQUIRED 開回來。你會以 {email} 登入。',
++  'auth.ssoSignIn': '使用 {name} 登入',
+   'auth.passkeySignIn': '用通行密鑰登入',
+   'auth.passkeyHint': '用臉部、指紋或螢幕鎖定來登入，不用再記密碼。',
+   'auth.passkeySignUp': '用通行密鑰建立帳號',
+diff --git a/src/i18n/zh.ts b/src/i18n/zh.ts
+index e2eea39..c4d8e27 100644
+--- a/src/i18n/zh.ts
++++ b/src/i18n/zh.ts
+@@ -121,6 +121,7 @@ const zh: Record<MessageKey, string> = {
+   'settings.inviteUnnamed': '邀请',
+   'settings.noLogin': '这台服务器无需登录即可使用。任何能访问它的人都能查看和修改这些数据，因此请将它放在家庭网络或 VPN 中。',
+   'settings.noLoginPassword': '以后想启用登录？请先在这里设置密码，然后重新打开 LOGIN_REQUIRED。你将使用 {email} 登录。',
++  'auth.ssoSignIn': '使用 {name} 登录',
+   'auth.passkeySignIn': '使用通行密钥登录',
+   'auth.passkeyHint': '面容、指纹或屏幕锁定。不用担心忘记密码。',
+   'auth.passkeySignUp': '使用通行密钥注册',
+diff --git a/src/modules/account/oidc.ts b/src/modules/account/oidc.ts
+new file mode 100644
+index 0000000..f1b7234
+--- /dev/null
++++ b/src/modules/account/oidc.ts
+@@ -0,0 +1,273 @@
++// Single sign-on with OpenID Connect: authorization code flow with PKCE, next to passkeys and
++// passwords. Off unless OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are all set. It ends in
++// the same session cookie as every other sign-in.
++import { createHash, randomBytes } from 'node:crypto'
++import { and, eq, sql } from 'drizzle-orm'
++import { pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core'
++import { z } from 'zod'
++import type { Db } from '@/db'
++import { users } from '@/db/schema'
++import { config, cookieSecure, oidcEnabled } from '@/server/config'
++import type { User } from '@/server/session'
++import { createAccount } from './service'
++
++const TIMEOUT_MS = 10_000
++const FLOW_SECONDS = 600
++
++/** A reason a person can act on. The message is always one of ours, never the provider's. */
++export class OidcError extends Error {}
++
++// --------------------------------------------------------------- identities --
++
++/**
++ * Which account a provider's subject signs in to. Not part of the Drizzle schema and its
++ * migrations: Drizzle applies only migrations newer than the last one it ran, so an extra one
++ * carried in a patch could make a later release's migration be skipped without a word.
++ */
++const identities = pgTable(
++  'oidc_identities',
++  {
++    issuer: text('issuer').notNull(),
++    subject: text('subject').notNull(),
++    userId: uuid('user_id').notNull(),
++    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
++  },
++  (t) => [primaryKey({ columns: [t.issuer, t.subject] })],
++)
++
++const ready = new WeakMap<object, Promise<unknown>>()
++function ensureTable(db: Db): Promise<unknown> {
++  let p = ready.get(db)
++  if (!p) {
++    p = db
++      .execute(
++        sql`CREATE TABLE IF NOT EXISTS oidc_identities (
++          issuer text NOT NULL,
++          subject text NOT NULL,
++          user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
++          created_at timestamptz NOT NULL DEFAULT now(),
++          PRIMARY KEY (issuer, subject)
++        )`,
++      )
++      .catch((e) => {
++        ready.delete(db)
++        throw e
++      })
++    ready.set(db, p)
++  }
++  return p
++}
++
++// ---------------------------------------------------------------- discovery --
++
++interface Provider {
++  issuer: string
++  authorization_endpoint: string
++  token_endpoint: string
++}
++let cached: { url: string; at: number; meta: Provider } | null = null
++
++/** Read on the first sign-in rather than at start: a provider that is down must not stop the app. */
++async function provider(): Promise<Provider> {
++  const url = config().OIDC_ISSUER!.replace(/\/+$/, '') + '/.well-known/openid-configuration'
++  if (cached && cached.url === url && Date.now() - cached.at < 3_600_000) return cached.meta
++  const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) })
++  if (!res.ok) throw new Error('discovery: HTTP ' + res.status)
++  const meta = z.object({ issuer: z.string().min(1), authorization_endpoint: z.url(), token_endpoint: z.url() }).parse(await res.json())
++  cached = { url, at: Date.now(), meta }
++  return meta
++}
++
++/** Tests only. */
++export function clearProvider() {
++  cached = null
++}
++
++const redirectUri = () => new URL('/api/v1/auth/oidc/callback', config().APP_URL).toString()
++
++// ------------------------------------------------------------------ the flow --
++
++/**
++ * State, nonce and PKCE verifier travel in an HttpOnly cookie, so the callback only works in the
++ * browser that started (no login CSRF) and the server keeps nothing for an anonymous caller.
++ * __Host- stops a sibling subdomain from planting one.
++ */
++export const flowCookieName = () => (cookieSecure() ? '__Host-on_oidc' : 'on_oidc')
++export function flowCookie(value: string): string {
++  const parts = [`${flowCookieName()}=${value}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${value ? FLOW_SECONDS : 0}`]
++  if (cookieSecure()) parts.push('Secure')
++  return parts.join('; ')
++}
++
++/** Only a path on this server: anything else would make the sign-in an open redirect. */
++export function safeNext(v: string | null | undefined): string {
++  if (!v || !/^\/(?![/\\])/.test(v) || /[\u0000-\u0020\\]/.test(v) || v.length > 500) return '/'
++  return v
++}
++
++export async function startFlow(next: string | null): Promise<{ location: string; cookie: string }> {
++  if (!oidcEnabled()) throw new OidcError('Single sign-on is not set up on this server.')
++  let meta: Provider
++  try {
++    meta = await provider()
++  } catch (e) {
++    console.error('oidc discovery:', (e as Error).message)
++    throw new OidcError('The identity provider could not be reached. Try again in a moment.')
++  }
++  const [state, nonce, verifier] = [0, 1, 2].map(() => randomBytes(32).toString('base64url'))
++  const u = new URL(meta.authorization_endpoint)
++  for (const [k, v] of Object.entries({
++    response_type: 'code',
++    client_id: config().OIDC_CLIENT_ID!,
++    redirect_uri: redirectUri(),
++    scope: config().OIDC_SCOPES,
++    state,
++    nonce,
++    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
++    code_challenge_method: 'S256',
++  }))
++    u.searchParams.set(k, v)
++  return { location: u.toString(), cookie: flowCookie([state, nonce, verifier, Buffer.from(safeNext(next)).toString('base64url')].join('.')) }
++}
++
++const claimsSchema = z.looseObject({
++  iss: z.string(),
++  aud: z.union([z.string(), z.array(z.string())]),
++  exp: z.number(),
++  nonce: z.string(),
++  sub: z.string().min(1).max(255),
++})
++type Claims = z.infer<typeof claimsSchema>
++
++/**
++ * The signature is not checked: the token comes straight from the token endpoint over a connection
++ * we opened and authenticated, where OpenID Connect Core 3.1.3.7 lets TLS stand in for it. The
++ * claims are checked, against a genuine token that was meant for someone else or is replayed.
++ */
++function readIdToken(token: unknown, meta: Provider, nonce: string): Claims {
++  const parts = String(token ?? '').split('.')
++  if (parts.length !== 3) throw new Error('id_token is not a JWT')
++  const c = claimsSchema.parse(JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')))
++  if (c.iss !== meta.issuer) throw new Error('id_token issuer mismatch')
++  if (![c.aud].flat().includes(config().OIDC_CLIENT_ID!)) throw new Error('id_token audience mismatch')
++  if (c.exp * 1000 < Date.now()) throw new Error('id_token expired')
++  if (c.nonce !== nonce) throw new Error('id_token nonce mismatch')
++  return c
++}
++
++export async function finishFlow(db: Db, query: URLSearchParams, cookie: string | null): Promise<{ user: User; created: boolean; next: string }> {
++  if (!oidcEnabled()) throw new OidcError('Single sign-on is not set up on this server.')
++  const [state, nonce, verifier, next] = (cookie ?? '').split('.')
++  if (!state || !nonce || !verifier || query.get('state') !== state) throw new OidcError('This sign-in took too long or did not start in this browser. Please try again.')
++  if (query.get('error')) {
++    console.error('oidc provider error:', JSON.stringify(query.get('error')))
++    throw new OidcError('The identity provider refused the sign-in. Your account may not have access to this app.')
++  }
++  let claims: Claims
++  try {
++    const meta = await provider()
++    const res = await fetch(meta.token_endpoint, {
++      method: 'POST',
++      headers: { accept: 'application/json' },
++      body: new URLSearchParams({
++        grant_type: 'authorization_code',
++        code: query.get('code') ?? '',
++        redirect_uri: redirectUri(),
++        client_id: config().OIDC_CLIENT_ID!,
++        client_secret: config().OIDC_CLIENT_SECRET!,
++        code_verifier: verifier,
++      }),
++      signal: AbortSignal.timeout(TIMEOUT_MS),
++    })
++    if (!res.ok) throw new Error('token endpoint: HTTP ' + res.status)
++    claims = readIdToken(((await res.json()) as { id_token?: unknown }).id_token, meta, nonce)
++  } catch (e) {
++    console.error('oidc exchange:', (e as Error).message)
++    throw new OidcError('The sign-in with the identity provider could not be completed. Please try again.')
++  }
++  const { user, created } = await accountFor(db, claims)
++  return { user, created, next: safeNext(Buffer.from(next ?? '', 'base64url').toString('utf8')) }
++}
++
++// ------------------------------------------------------------------ accounts --
++
++const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
++
++async function accountFor(db: Db, claims: Claims): Promise<{ user: User; created: boolean }> {
++  await ensureTable(db)
++  const adminGroups = config().OIDC_ADMIN_GROUPS.split(',').map((s) => s.trim()).filter(Boolean)
++  const groups = Array.isArray(claims.groups) ? claims.groups : []
++  // without OIDC_ADMIN_GROUPS the role is left alone (the first account is the admin, as ever)
++  const role = adminGroups.length ? (groups.some((g) => adminGroups.includes(g)) ? ('admin' as const) : ('user' as const)) : undefined
++
++  const known = await find(db, claims)
++  if (known) {
++    // read again at every sign-in, so taking someone out of the group takes their admin away
++    if (role && known.role !== role) {
++      const [u] = await db.update(users).set({ role, updatedAt: new Date() }).where(eq(users.id, known.id)).returning()
++      return { user: u, created: false }
++    }
++    return { user: known, created: false }
++  }
++  try {
++    const user = await db.transaction(async (txRaw) => {
++      const tx = txRaw as unknown as Db
++      const u = await createAccount(tx, {
++        email: await freeEmail(tx, claims),
++        displayName: (str(claims.name) || str(claims.preferred_username) || 'User').slice(0, 60),
++        passwordHash: null,
++        sso: { role },
++      })
++      await tx.insert(identities).values({ issuer: claims.iss, subject: claims.sub, userId: u.id })
++      return u
++    })
++    return { user, created: true }
++  } catch (e) {
++    // the same person twice at once (a double click): the other request made the account
++    const won = await find(db, claims)
++    if (won) return { user: won, created: false }
++    throw e
++  }
++}
++
++async function find(db: Db, c: Claims): Promise<User | undefined> {
++  const [row] = await db
++    .select({ user: users })
++    .from(identities)
++    .innerJoin(users, eq(users.id, identities.userId))
++    .where(and(eq(identities.issuer, c.iss), eq(identities.subject, c.sub)))
++    .limit(1)
++  return row?.user
++}
++
++/**
++ * The address is a label here, never a key: providers let people change it, leave it out (children)
++ * or share it. So an existing account with the same address is never signed in to; the new one gets
++ * a placeholder instead.
++ */
++async function freeEmail(db: Db, c: Claims): Promise<string> {
++  const email = str(c.email).toLowerCase()
++  if (z.email().max(254).safeParse(email).success) {
++    const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1)
++    if (!taken) return email
++  }
++  return `${createHash('sha256').update(`${c.iss}\n${c.sub}`).digest('hex').slice(0, 24)}@sso.invalid`
++}
++
++// --------------------------------------------------------------------- pages --
++
++const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
++
++/** Both routes are page loads, not fetches, so a failure has to be a page too. */
++export function failurePage(e: unknown): Response {
++  if (!(e instanceof OidcError)) console.error(e)
++  const msg = e instanceof OidcError ? e.message : 'Something went wrong. Please try again.'
++  const html =
++    '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Sign-in failed</title>' +
++    '<body style="font:16px/1.6 system-ui,sans-serif;max-width:32rem;margin:16vh auto;padding:0 1.25rem">' +
++    `<h1 style="font-size:1.3rem">Sign-in failed</h1><p>${esc(msg)}</p><p><a href="/login">Back to openNutrition</a></p>`
++  return new Response(html, {
++    status: e instanceof OidcError ? 400 : 500,
++    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': flowCookie('') },
++  })
++}
+diff --git a/src/modules/account/service.ts b/src/modules/account/service.ts
+index 35039ca..e7e6333 100644
+--- a/src/modules/account/service.ts
++++ b/src/modules/account/service.ts
+@@ -106,7 +106,7 @@ export type RegistrationMode = 'open' | 'invite' | 'closed'
+  * runs without sign-in has its one local user and takes no sign-ups at all.
+  */
+ export async function registrationMode(db: Db): Promise<{ mode: RegistrationMode; first: boolean }> {
+-  if (!config().LOGIN_REQUIRED) return { mode: 'closed', first: false }
++  if (!config().LOGIN_REQUIRED || !config().LOCAL_SIGNUP) return { mode: 'closed', first: false }
+   const [{ n }] = await db.select({ n: count() }).from(users)
+   if (n === 0) return { mode: 'open', first: true }
+   return { mode: config().REGISTRATION_OPEN ? 'open' : 'invite', first: false }
+@@ -123,8 +123,9 @@ export async function registrationGate(db: Db, invite?: string): Promise<{ needs
+ }
+ 
+ /** A new account, with a password or (passkey sign-up) without one. The first one administers the server. */
+-export async function createAccount(db: Db, input: { id?: string; email: string; displayName: string; locale?: Locale; passwordHash: string | null; invite?: string }): Promise<User> {
+-  const gate = await registrationGate(db, input.invite)
++export async function createAccount(db: Db, input: { id?: string; email: string; displayName: string; locale?: Locale; passwordHash: string | null; invite?: string; sso?: { role?: 'user' | 'admin' } }): Promise<User> {
++  // single sign-on: the identity provider already decided who gets in, so the sign-up door does not apply
++  const gate = input.sso ? { needsInvite: false, first: (await db.select({ n: count() }).from(users))[0].n === 0 } : await registrationGate(db, input.invite)
+   const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, input.email)).limit(1)
+   if (existing[0]) throw new HttpError(409, 'email_taken', 'An account with this email already exists')
+   // the invite is used up in the same transaction as the insert: if the account is not created,
+@@ -140,7 +141,7 @@ export async function createAccount(db: Db, input: { id?: string; email: string;
+         passwordHash: input.passwordHash,
+         displayName: input.displayName,
+         // the first account on a fresh server administers it (moderation of contributions)
+-        role: gate.first ? 'admin' : 'user',
++        role: input.sso?.role ?? (gate.first ? 'admin' : 'user'),
+         locale: input.locale ?? 'en',
+         settings: { ...DEFAULT_SETTINGS, mealSlots: localizeSlots(DEFAULT_SETTINGS.mealSlots, 'en', input.locale ?? 'en') },
+       })
+diff --git a/src/server/config.ts b/src/server/config.ts
+index 6b01954..cac48ef 100644
+--- a/src/server/config.ts
++++ b/src/server/config.ts
+@@ -17,6 +17,20 @@ const schema = z.object({
+   /** false = no sign-in at all: whoever can reach the server is its one user. Only for a server
+    * that nothing but you can reach (home network, VPN). */
+   LOGIN_REQUIRED: bool(true),
++  /** false = nobody makes an account here with a password, a passkey or an invite, not even the
++   * first one: accounts come from single sign-on only. Existing ones keep signing in. */
++  LOCAL_SIGNUP: bool(true),
++
++  /** Single sign-on (OpenID Connect): on when issuer, client id and client secret are all set. */
++  OIDC_ISSUER: z.string().optional(),
++  OIDC_CLIENT_ID: z.string().optional(),
++  OIDC_CLIENT_SECRET: z.string().optional(),
++  /** shown on the button: "Sign in with ..." */
++  OIDC_NAME: z.string().max(40).default('SSO'),
++  OIDC_SCOPES: z.string().default('openid profile email'),
++  /** comma separated names in the `groups` claim that make an admin; empty = roles are left alone */
++  OIDC_ADMIN_GROUPS: z.string().default(''),
++
+   COOKIE_SECURE: z.enum(['auto', 'true', 'false']).default('auto'),
+   TRUST_PROXY: bool(false),
+ 
+@@ -85,6 +99,11 @@ export function resetConfig() {
+ /** Sign-in is on unless the operator turned it off for a private single-user server. */
+ export const loginRequired = () => config().LOGIN_REQUIRED
+ 
++export function oidcEnabled(): boolean {
++  const c = config()
++  return !!(c.LOGIN_REQUIRED && c.OIDC_ISSUER && c.OIDC_CLIENT_ID && c.OIDC_CLIENT_SECRET)
++}
++
+ export function cookieSecure(): boolean {
+   const c = config()
+   if (c.COOKIE_SECURE === 'true') return true
+diff --git a/src/server/ratelimit.ts b/src/server/ratelimit.ts
+index fd999a3..9c24a79 100644
+--- a/src/server/ratelimit.ts
++++ b/src/server/ratelimit.ts
+@@ -14,6 +14,7 @@ export interface Limit {
+ 
+ export const LIMITS = {
+   login: { max: 10, windowMs: 15 * 60_000 },
++  oidc: { max: 30, windowMs: 15 * 60_000 },
+   pairRedeem: { max: 10, windowMs: 15 * 60_000 },
+   deviceRedeem: { max: 10, windowMs: 15 * 60_000 },
+   // REGISTER_LIMIT_PER_HOUR: sign-ups per IP and hour (5); the e2e suite creates more than that
+diff --git a/tests/integration/oidc.test.ts b/tests/integration/oidc.test.ts
+new file mode 100644
+index 0000000..6b4ebe5
+--- /dev/null
++++ b/tests/integration/oidc.test.ts
+@@ -0,0 +1,168 @@
++// Single sign-on against a provider that checks what a real one checks: the client secret, the
++// PKCE verifier, the redirect URI and one use per code.
++import { createHash } from 'node:crypto'
++import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
++import { call, freshDb } from '../helpers'
++import { resetConfig } from '@/server/config'
++import { resetRateLimits } from '@/server/ratelimit'
++import { clearProvider, safeNext } from '@/modules/account/oidc'
++import { GET as start } from '@/app/api/v1/auth/oidc/start/route'
++import { GET as callback } from '@/app/api/v1/auth/oidc/callback/route'
++import { GET as authConfig } from '@/app/api/v1/auth/config/route'
++import { GET as me } from '@/app/api/v1/me/route'
++import { POST as register } from '@/app/api/v1/auth/register/route'
++import { POST as passkeyOptions } from '@/app/api/v1/auth/passkey/register/options/route'
++
++const ISSUER = 'https://idp.example.test/application/o/nutrition/'
++const ENV = {
++  APP_URL: 'https://food.example.test',
++  OIDC_ISSUER: ISSUER,
++  OIDC_CLIENT_ID: 'nutrition',
++  OIDC_CLIENT_SECRET: 's3cret',
++  OIDC_NAME: 'Home',
++  OIDC_ADMIN_GROUPS: 'admins, owners',
++  LOCAL_SIGNUP: 'false',
++}
++const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url')
++
++let h: Awaited<ReturnType<typeof freshDb>> | undefined
++let claims: Record<string, unknown>
++let codes: Map<string, URLSearchParams>
++
++const provider = async (url: string, init?: RequestInit) => {
++  if (url === ISSUER + '.well-known/openid-configuration')
++    return Response.json({ issuer: ISSUER, authorization_endpoint: ISSUER + 'authorize', token_endpoint: ISSUER + 'token' })
++  if (url !== ISSUER + 'token') throw new Error('unexpected request: ' + url)
++  const f = init!.body as URLSearchParams
++  const q = codes.get(f.get('code')!)
++  codes.delete(f.get('code')!)
++  const ok =
++    q &&
++    f.get('client_id') === 'nutrition' &&
++    f.get('client_secret') === 's3cret' &&
++    f.get('redirect_uri') === q.get('redirect_uri') &&
++    q.get('code_challenge_method') === 'S256' &&
++    createHash('sha256').update(f.get('code_verifier')!).digest('base64url') === q.get('code_challenge')
++  if (!ok) return Response.json({ error: 'invalid_grant' }, { status: 400 })
++  const t = { iss: ISSUER, aud: 'nutrition', exp: Date.now() / 1000 + 60, nonce: q.get('nonce'), ...claims }
++  return Response.json({ id_token: `${b64({ alg: 'RS256' })}.${b64(t)}.sig` })
++}
++
++beforeEach(async () => {
++  await h?.close()
++  h = await freshDb()
++  for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v)
++  vi.stubGlobal('fetch', vi.fn(provider))
++  resetConfig()
++  resetRateLimits()
++  clearProvider()
++  codes = new Map()
++  claims = { sub: 'u1', name: 'Mia', email: 'Mia@example.test', groups: ['family'] }
++})
++afterAll(async () => {
++  vi.unstubAllEnvs()
++  vi.unstubAllGlobals()
++  resetConfig()
++  await h?.close()
++})
++
++async function begin(next = '') {
++  const res = await call(start, 'GET', '/api/v1/auth/oidc/start' + (next && '?next=' + encodeURIComponent(next)))
++  expect(res.status).toBe(302)
++  const sent = new URL(res.headers.get('location')!).searchParams
++  codes.set('c1', sent)
++  return { sent, cookie: res.headers.get('set-cookie')!.split(';')[0], setCookie: res.headers.get('set-cookie')! }
++}
++const back = (query: string, cookie?: string) => call(callback, 'GET', '/api/v1/auth/oidc/callback?' + query, { cookie })
++async function signIn(next?: string) {
++  const { sent, cookie } = await begin(next)
++  const res = await back(`code=c1&state=${sent.get('state')}`, cookie)
++  const session = res.headers.getSetCookie().find((c) => c.startsWith('on_session='))?.split(';')[0]
++  return { res, session, user: session ? (await call(me, 'GET', '/api/v1/me', { cookie: session })).json.user : null }
++}
++
++describe('single sign-on', () => {
++  it('makes an account on the first sign-in and finds it again, whatever changed but the subject', async () => {
++    const a = await signIn()
++    expect(a.res.headers.get('location')).toBe('/welcome')
++    expect(a.user).toMatchObject({ displayName: 'Mia', email: 'mia@example.test', role: 'user' })
++    claims = { sub: 'u1', name: 'Renamed', email: 'new@example.test' }
++    const b = await signIn('/stats?range=30')
++    expect(b.res.headers.get('location')).toBe('/stats?range=30')
++    expect(b.user.id).toBe(a.user.id)
++  })
++
++  it('takes the admin role from the groups, and takes it away again', async () => {
++    claims.groups = ['owners']
++    expect((await signIn()).user.role).toBe('admin')
++    claims.groups = []
++    expect((await signIn()).user.role).toBe('user')
++  })
++
++  it('without admin groups the first account is the admin', async () => {
++    vi.stubEnv('OIDC_ADMIN_GROUPS', '')
++    resetConfig()
++    expect((await signIn()).user.role).toBe('admin')
++    claims = { sub: 'u2', name: 'Tom', email: 'tom@example.test' }
++    expect((await signIn()).user.role).toBe('user')
++  })
++
++  it('never signs in to another account because the address is the same, and works without one', async () => {
++    const a = await signIn()
++    claims = { sub: 'u2', name: 'Kid', email: 'mia@example.test' }
++    const b = await signIn()
++    expect(b.user.id).not.toBe(a.user.id)
++    expect(b.user.email).toMatch(/@sso\.invalid$/)
++    claims = { sub: 'u3', preferred_username: 'kid2' }
++    expect((await signIn()).user.displayName).toBe('kid2')
++  })
++
++  it('LOCAL_SIGNUP=false closes every other way to an account, the first one included', async () => {
++    expect((await call(authConfig, 'GET', '/x')).json).toEqual({ login: true, registration: 'closed', first: false, sso: 'Home' })
++    expect((await call(register, 'POST', '/x', { body: { email: 'a@b.test', password: 'long enough password', displayName: 'X' } })).status).toBe(403)
++    expect((await call(passkeyOptions, 'POST', '/x', { body: { email: 'a@b.test', displayName: 'X' } })).status).toBe(403)
++  })
++
++  it('refuses a callback from another browser, a wrong state, a used code and a refusal', async () => {
++    const { sent, cookie, setCookie } = await begin()
++    expect(setCookie).toMatch(/^__Host-on_oidc=.*; Path=\/; HttpOnly; SameSite=Lax; .*Secure/)
++    const state = sent.get('state')
++    expect((await back(`code=c1&state=${state}`)).status).toBe(400)
++    expect((await back('code=c1&state=other', cookie)).status).toBe(400)
++    expect((await back(`error=access_denied&state=${state}&error_description=<script>`, cookie)).json).not.toContain('<script>')
++    expect((await back(`code=c1&state=${state}`, cookie)).status).toBe(302)
++    const again = await back(`code=c1&state=${state}`, cookie)
++    expect(again.status).toBe(400)
++    expect(again.headers.getSetCookie().some((c) => c.startsWith('on_session='))).toBe(false)
++  })
++
++  it.each([
++    ['issuer', { iss: 'https://evil.test/' }],
++    ['audience', { aud: 'other-app' }],
++    ['expiry', { exp: 1000 }],
++    ['nonce', { nonce: 'replayed' }],
++    ['subject', { sub: '' }],
++  ])('refuses a token with the wrong %s', async (_n, bad) => {
++    Object.assign(claims, bad)
++    const r = await signIn()
++    expect(r.res.status).toBe(400)
++    expect(r.session).toBeUndefined()
++  })
++
++  it('a provider that is down is a message, not a crash', async () => {
++    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('down') }))
++    expect((await call(start, 'GET', '/x')).status).toBe(400)
++  })
++
++  it('is off unless everything is set', async () => {
++    vi.stubEnv('OIDC_CLIENT_SECRET', '')
++    resetConfig()
++    expect((await call(start, 'GET', '/x')).status).toBe(400)
++    expect((await call(authConfig, 'GET', '/x')).json).not.toHaveProperty('sso')
++  })
++
++  it('only goes on to a path on this server', () => {
++    for (const bad of ['https://evil.test', '//evil.test', '/\\evil.test', '/\t/evil.test', 'x', '', null]) expect(safeNext(bad)).toBe('/')
++    expect(safeNext('/stats?a=1')).toBe('/stats?a=1')
++  })
++})
+diff --git a/tests/integration/route-sweep.test.ts b/tests/integration/route-sweep.test.ts
+index a591dc2..90b4127 100644
+--- a/tests/integration/route-sweep.test.ts
++++ b/tests/integration/route-sweep.test.ts
+@@ -11,7 +11,7 @@ const ROOT = join(__dirname, '../../src/app/api/v1')
+ // routes that reach out to other servers or wait on a model even with a valid body: no value in fuzzing them here
+ const SKIP = new Set(['integration/opengym/discover', 'integration/opengym/sync', 'push/test', 'admin/ai/test', 'admin/ai/models'])
+ // meant to work without a session
+-const PUBLIC = new Set(['health', 'sources', 'supplements/compounds', 'auth/login', 'auth/register', 'auth/logout', 'auth/config', 'auth/passkey', 'auth/passkey/options', 'integration/pair/redeem'])
++const PUBLIC = new Set(['health', 'sources', 'supplements/compounds', 'auth/login', 'auth/register', 'auth/logout', 'auth/config', 'auth/passkey', 'auth/passkey/options', 'auth/oidc/start', 'auth/oidc/callback', 'integration/pair/redeem'])
+ 
+ function routes(dir = ROOT): string[] {
+   const out: string[] = []

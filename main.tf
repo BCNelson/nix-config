@@ -591,6 +591,15 @@ resource "porkbun_dns_record" "gym_nel_family-CNAME" {
   content = "h.b.nel.family"
 }
 
+# nutrition CNAME h.b.nel.family.   (openNutrition on romeo; LAN answered by romeo's unbound)
+# Passkeys people add to their account are bound to this exact hostname.
+resource "porkbun_dns_record" "nutrition_nel_family-CNAME" {
+  domain  = "nel.family"
+  name    = "nutrition"
+  type    = "CNAME"
+  content = "h.b.nel.family"
+}
+
 # tendant  CNAME  h.b.nel.family.   (tendant on romeo; LAN answered by romeo's unbound)
 resource "porkbun_dns_record" "tendant_nel_family-CNAME" {
   domain  = "nel.family"

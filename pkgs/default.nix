@@ -76,6 +76,7 @@ pkgs: rec {
   cursor = pkgs.callPackage ./code-cursor { };
   openclaw = pkgs.callPackage ./openclaw.nix { };
   inherit (pkgs.callPackage ./opengym { }) opengym-api opengym-web opengym-media;
+  inherit (pkgs.callPackage ./opennutrition { }) opennutrition opennutrition-foods;
   # Not `silo`: that nixpkgs attribute is an unrelated MinIO fork.
   inherit (pkgs.callPackage ./silo { }) silo-server silo-ffmpeg;
   holyarrs = pkgs.callPackage ./holyarrs/package.nix { };
@@ -83,6 +84,7 @@ pkgs: rec {
   silo-requests-holyarrs-test = pkgs.callPackage ./silo-holyarrs/nixos-test.nix {
     inherit holyarrs silo-server silo-requests-holyarrs;
   };
+  opennutrition-test = pkgs.callPackage ./opennutrition/nixos-test.nix { inherit opennutrition; };
   opengym-test = pkgs.callPackage ./opengym/nixos-test.nix {
     inherit opengym-api opengym-web opengym-media;
   };

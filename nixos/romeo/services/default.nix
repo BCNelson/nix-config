@@ -40,6 +40,7 @@ in {
     ./ci-thrash-guard
     ./openbao.nix
     ./opengym.nix
+    ./opennutrition.nix
     ./foreman.nix
     ./almanac.nix
     ./peertube.nix

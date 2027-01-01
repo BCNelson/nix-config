@@ -62,6 +62,13 @@ in {
     generator.script = "alnum";
   };
 
+  # OAuth2 client secret for the openNutrition provider — same rekeyFile as
+  # nixos/romeo/services/opennutrition.nix.
+  age.secrets.opennutrition-oauth-client-secret = {
+    rekeyFile = ../../../secrets/store/shared/opennutrition_auth_client_secret.age;
+    generator.script = "alnum";
+  };
+
   age.secrets.peertube-oauth-client-secret = {
     rekeyFile = ../../../secrets/store/shared/peertube_auth_client_secret.age;
     generator.script = "alnum";
@@ -167,6 +174,7 @@ in {
       GOTOSOCIAL_SECRET = config.age.secrets.gotosocial-oauth-client-secret.path;
       GRAFANA_SECRET = config.age.secrets.grafana-oauth-client-secret.path;
       OPENGYM_SECRET = config.age.secrets.opengym-oauth-client-secret.path;
+      OPENNUTRITION_SECRET = config.age.secrets.opennutrition-oauth-client-secret.path;
       PEERTUBE_SECRET = config.age.secrets.peertube-oauth-client-secret.path;
       TENDANT_SECRET = config.age.secrets.tendant-oauth-client-secret.path;
       LINKWARDEN_SECRET = config.age.secrets.linkwarden-oauth-client-secret.path;
@@ -190,6 +198,7 @@ in {
       GOTOSOCIAL_OAUTH_CLIENT_SECRET=$GOTOSOCIAL_SECRET
       GRAFANA_OAUTH_CLIENT_SECRET=$GRAFANA_SECRET
       OPENGYM_OAUTH_CLIENT_SECRET=$OPENGYM_SECRET
+      OPENNUTRITION_OAUTH_CLIENT_SECRET=$OPENNUTRITION_SECRET
       PEERTUBE_OAUTH_CLIENT_SECRET=$PEERTUBE_SECRET
       TENDANT_OAUTH_CLIENT_SECRET=$TENDANT_SECRET
       LINKWARDEN_OAUTH_CLIENT_SECRET=$LINKWARDEN_SECRET

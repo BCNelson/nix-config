@@ -13,6 +13,7 @@
   thinClient = import ./thinClient;
   thinClientBuilder = import ./thinClientBuilder;
   opengym = import ./opengym.nix;
+  opennutrition = import ./opennutrition.nix;
   foreman = import ./foreman.nix;
   almanac = import ./almanac.nix;
   forgejoProvision = import ./forgejoProvision;
