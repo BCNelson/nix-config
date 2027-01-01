@@ -9,11 +9,11 @@
         "rust-overlay": "rust-overlay_2"
       },
       "locked": {
-        "lastModified": 1797659226,
-        "narHash": "sha256-ixmBuxu2dDEKChJRTRB/sEg3TfovgoAi60AlyO7P8yQ=",
+        "lastModified": 1798829343,
+        "narHash": "sha256-kwUAPGNeAPHuxhQ2UMoP3FH2f6ssQWDza2L7btA01IU=",
         "ref": "refs/heads/main",
-        "rev": "3277750194aa56c35d84deaca10f0f27d78b7887",
-        "revCount": 20,
+        "rev": "177e314460464eb739c9c189c6862b751fe1df21",
+        "revCount": 21,
         "type": "git",
         "url": "https://git.bcnelson.dev/bcnelson/ABSync"
       },
