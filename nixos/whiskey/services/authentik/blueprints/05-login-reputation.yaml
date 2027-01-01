@@ -35,6 +35,25 @@ version: 1
 metadata:
   name: nel-family-login-reputation
 entries:
+  # The flows, only so the bindings below can name them with !KeyOf. `created`
+  # leaves an existing flow alone. Not !Find: that gives the flow's own pk,
+  # but a binding stores the flow's policy-binding id (pbm_uuid). Creating the
+  # binding translates one to the other, looking it up again doesn't, so every
+  # apply after the first tried to create a duplicate and the whole file was
+  # refused ("policy, target, order must make a unique set"). !KeyOf gives
+  # the right id.
+  - model: authentik_flows.flow
+    id: authentication-flow
+    state: created
+    identifiers:
+      slug: default-authentication-flow
+
+  - model: authentik_flows.flow
+    id: recovery-flow
+    state: created
+    identifiers:
+      slug: default-recovery-flow
+
   - model: authentik_policies_reputation.reputationpolicy
     id: login-reputation
     identifiers:
@@ -46,7 +65,7 @@ entries:
 
   - model: authentik_policies.policybinding
     identifiers:
-      target: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+      target: !KeyOf authentication-flow
       policy: !KeyOf login-reputation
     attrs:
       order: 0
@@ -56,7 +75,7 @@ entries:
 
   - model: authentik_policies.policybinding
     identifiers:
-      target: !Find [authentik_flows.flow, [slug, default-recovery-flow]]
+      target: !KeyOf recovery-flow
       policy: !KeyOf login-reputation
     attrs:
       order: 0
