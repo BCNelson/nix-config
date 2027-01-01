@@ -54,7 +54,7 @@ in {
     # Forgejo Authorized Integrations trust JWTs from
     # https://foreman.h.b.nel.family/.well-known/openid-configuration.
     issuer.enable = true;
-    # Foreman selects one trust rule per issuer. Only these two bump jobs on
+    # Foreman selects one trust rule per issuer. Only these bump jobs on
     # main may trigger the repair workflows with a Forgejo Actions ID token.
     trustedIssuers.forgejo-ci = {
       issuer = "${forge.url}/api/actions";
@@ -65,9 +65,10 @@ in {
         workflow_ref = [
           "bcnelson/nix-config/.forgejo/workflows/update.yml@*"
           "bcnelson/nix-config/.forgejo/workflows/silo.yml@*"
+          "bcnelson/nix-config/.forgejo/workflows/opennutrition.yml@*"
         ];
       };
-      scopes = ["workflow:flake-bump-fix:trigger" "workflow:silo-bump-fix:trigger"];
+      scopes = ["workflow:flake-bump-fix:trigger" "workflow:silo-bump-fix:trigger" "workflow:opennutrition-bump-fix:trigger"];
     };
     workflows = [./foreman/workflows];
 

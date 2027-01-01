@@ -12,7 +12,7 @@
   url = "https://git.bcnelson.dev";
   user = "foreman";
   # Workflows (the JWT `workflow` claim) allowed to act as the bot.
-  workflows = ["forge-smoke" "flake-bump-fix" "silo-bump-fix" "obsolete-bumps" "alert-triage" "deploy-failure-triage" "issue-fix" "pr-watch" "issue-followup" "workaround-cleanup"];
+  workflows = ["forge-smoke" "flake-bump-fix" "silo-bump-fix" "opennutrition-bump-fix" "obsolete-bumps" "alert-triage" "deploy-failure-triage" "issue-fix" "pr-watch" "issue-followup" "workaround-cleanup"];
   # Repositories the integration may touch.
   repos = ["bcnelson/nix-config" "foreman/sandbox"];
 }

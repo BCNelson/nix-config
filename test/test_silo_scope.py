@@ -1,11 +1,11 @@
-"""The Silo shortcut must not ship unrelated changes waiting on main."""
+"""The Silo and openNutrition shortcuts must not ship unrelated changes waiting on main."""
 
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parents[1] / ".forgejo/scripts/silo-only.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / ".forgejo/scripts/pkg-only.sh"
 
 
 class SiloScope(unittest.TestCase):
@@ -23,7 +23,7 @@ class SiloScope(unittest.TestCase):
                     "commit", "-qm", "fixture", "--", path)
 
             def allowed():
-                return subprocess.run(["bash", SCRIPT, "auto-update"], cwd=tmp).returncode == 0
+                return subprocess.run(["bash", SCRIPT, "auto-update", "pkgs/silo"], cwd=tmp).returncode == 0
 
             git("init", "-q")
             commit("flake.nix")

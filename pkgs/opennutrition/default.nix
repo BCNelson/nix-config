@@ -18,6 +18,9 @@
 #
 # Consumed by modules/nixos/opennutrition.nix.
 let
+  # Moved by update.sh, daily: .forgejo/workflows/opennutrition.yml.
+  pins = lib.importJSON ./pins.json;
+
   usda = name: hash:
     fetchurl {
       url = "https://fdc.nal.usda.gov/fdc-datasets/${name}.zip";
@@ -25,15 +28,15 @@ let
     };
 in
 {
-  opennutrition = buildNpmPackage {
+  opennutrition = buildNpmPackage (finalAttrs: {
     pname = "opennutrition";
-    version = "0.3.3";
+    inherit (pins) version npmDepsHash;
 
     src = fetchFromGitHub {
       owner = "DuarteSantos8";
       repo = "openNutrition";
-      tag = "v0.3.3";
-      hash = "sha256-U7CHnK86icY31Er+67i7pMBKRdPks443356t47oHKDg=";
+      tag = "v${pins.version}";
+      inherit (pins) hash;
     };
 
     # Adds OpenID Connect sign-in beside passkeys and passwords, and a switch
@@ -50,7 +53,6 @@ in
     patches = [ ./oidc.patch ];
 
     nodejs = nodejs_22;
-    npmDepsHash = "sha256-iXPgVrj+DlBXjjqq+NJMUH+5AV90aUau6xhG7UevzfQ=";
     # No install script is needed: sharp and esbuild ship prebuilt binaries as
     # optional dependencies, and sharp's script would try to reach the network.
     npmFlags = [ "--ignore-scripts" ];
@@ -96,6 +98,24 @@ in
       runHook postInstall
     '';
 
+    # Upstream's tests plus the ones oidc.patch adds, on an in-process database.
+    # Apart from the package so that a deploy never waits for them; the daily
+    # update does (.forgejo/scripts/check-opennutrition.sh).
+    passthru.unitTests = finalAttrs.finalPackage.overrideAttrs {
+      pname = "opennutrition-unit-tests";
+      buildPhase = ''
+        runHook preBuild
+        # One test writes and runs a script; the sandbox has no /usr/bin/env.
+        grep -rl '#!/usr/bin/env node' tests | xargs -r sed -i 's|#!/usr/bin/env node|#!${lib.getExe nodejs_22}|'
+        npm run typecheck
+        npm test
+        runHook postBuild
+      '';
+      postBuild = "";
+      installPhase = "touch $out";
+      dontFixup = true;
+    };
+
     meta = {
       description = "Self-hosted food, supplement and body-weight diary";
       homepage = "https://github.com/DuarteSantos8/openNutrition";
@@ -103,7 +123,7 @@ in
       platforms = lib.platforms.linux;
       mainProgram = "opennutrition";
     };
-  };
+  });
 
   # The seed upstream bundles is 363 foods, too few to log real meals with. These
   # two are what its docs recommend on top: about 13,000 generic foods and

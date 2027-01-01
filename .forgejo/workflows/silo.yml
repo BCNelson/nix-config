@@ -53,7 +53,7 @@ jobs:
         if: env.FOREMAN_TEST != 'true'
         run: |
           git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" auto-update
-          if ! bash .forgejo/scripts/silo-only.sh FETCH_HEAD; then
+          if ! bash .forgejo/scripts/pkg-only.sh FETCH_HEAD pkgs/silo; then
             echo "::notice::Deferring Silo until other changes on main have deployed"
             echo "deferred=true" >> "$GITHUB_OUTPUT"
             exit 0
