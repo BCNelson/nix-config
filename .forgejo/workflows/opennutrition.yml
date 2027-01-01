@@ -1,0 +1,120 @@
+name: Bump openNutrition
+
+# openNutrition isn't in nixpkgs and carries our single sign-on patch, so the
+# daily flake bump doesn't move it. This follows upstream's releases, and hands
+# over to foreman (opennutrition-bump-fix) when any step fails: the patch stops
+# applying, a test breaks, or it runs out of time. Dispatching with test_foreman,
+# or pushing a change to this file, skips the update and sends a safe test
+# instead (a deliberately broken updater, dry run: nothing is pushed).
+
+# Share the host-check budget with the 09:00 UTC flake job. Actions pushes
+# do not start check.yml, so this job builds and ships the pins itself.
+concurrency:
+  group: nix-config-check-hosts
+  cancel-in-progress: false
+
+on:
+  schedule:
+    - cron: "0 17 * * *"
+  push:
+    branches: [main]
+    paths: [".forgejo/workflows/opennutrition.yml"]
+  workflow_dispatch:
+    inputs:
+      test_foreman:
+        description: Skip the bump; test the foreman handoff (dry run)
+        type: boolean
+        default: false
+
+jobs:
+  update:
+    runs-on: docker
+    # romeo's nix-daemon and store, not a throwaway one: see check.yml.
+    container:
+      image: ghcr.io/catthehacker/ubuntu:act-22.04
+      volumes: ["/nix:/nix:ro"]
+    timeout-minutes: 180
+    # A job with its own container defaults to sh, which is dash here.
+    defaults:
+      run:
+        shell: bash
+    # The ID token foreman accepts instead of a stored foreman token
+    # (trustedIssuers in nixos/romeo/services/foreman.nix).
+    enable-openid-connect: true
+    env:
+      NIX_REMOTE: daemon
+      FOREMAN_TEST: ${{ forgejo.event_name == 'push' || forgejo.event.inputs.test_foreman == 'true' }}
+      NIX_CONFIG: |
+        experimental-features = nix-command flakes
+        accept-flake-config = true
+    steps:
+      - name: Use romeo's Nix
+        run: echo /nix/var/ci/bin >> "$GITHUB_PATH"
+
+      - name: Checkout
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" main
+          git checkout -q -B main FETCH_HEAD
+          git log --oneline -1
+
+      - name: Update, test and build openNutrition and check romeo-2
+        id: pins
+        # Under the job's limit: a job that hits its own is cancelled, which
+        # would skip the handoff to foreman.
+        timeout-minutes: 150
+        if: env.FOREMAN_TEST != 'true'
+        run: |
+          git fetch -q --depth 1 "${{ forgejo.server_url }}/${{ forgejo.repository }}.git" auto-update
+          if ! bash .forgejo/scripts/pkg-only.sh FETCH_HEAD pkgs/opennutrition; then
+            echo "::notice::Deferring openNutrition until other changes on main have deployed"
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          bash pkgs/opennutrition/update.sh
+          if ! git diff --quiet -- pkgs/opennutrition/pins.json; then
+            bash .forgejo/scripts/check-opennutrition.sh
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The main push is a plain fast-forward; auto-update goes through the
+      # same forward-only script check.yml uses, so a bump can never roll
+      # hosts back past a commit check.yml has already shipped.
+      - name: Commit and advance auto-update branch
+        id: advance
+        if: steps.pins.outputs.changed == 'true'
+        env:
+          TOKEN: ${{ forgejo.token }}
+        run: |
+          remote="${{ forgejo.server_url }}/${{ forgejo.repository }}.git"
+          remote="${remote/:\/\//://forgejo-actions:$TOKEN@}"
+          git -c user.name="openNutrition Bot" -c user.email="actions@git.bcnelson.dev" \
+            commit --no-verify --signoff -m "chore(opennutrition): update to $(jq -r .version pkgs/opennutrition/pins.json)" -- pkgs/opennutrition/pins.json
+          git push "$remote" HEAD:main || {
+            echo "Failed to push openNutrition bump"
+            exit 1
+          }
+          REMOTE="$remote" .forgejo/scripts/advance-auto-update.sh "$(git rev-parse HEAD)"
+
+      - name: Send notification
+        if: steps.advance.outputs.advanced == 'true'
+        run: |
+          curl -fsS -d "Forgejo Actions Update" "https://ntfy.sh/${{ secrets.NTFY_UPDATE_TOPIC }}" || {
+            echo "Failed to send notification"
+            exit 1
+          }
+
+      - name: Hand the failure to foreman
+        if: failure() || env.FOREMAN_TEST == 'true'
+        env:
+          RUN_URL: ${{ forgejo.server_url }}/${{ forgejo.repository }}/actions/runs/${{ forgejo.run_number }}
+          FOREMAN: https://foreman.h.b.nel.family
+        run: bash .forgejo/scripts/bump-failure.sh opennutrition-bump-fix
+
+      - name: Close stale opennutrition-fix PRs
+        if: success() && env.FOREMAN_TEST != 'true' && steps.pins.outputs.deferred != 'true'
+        env:
+          TOKEN: ${{ forgejo.token }}
+          API: ${{ forgejo.server_url }}/api/v1/repos/${{ forgejo.repository }}
+          RUN_URL: ${{ forgejo.server_url }}/${{ forgejo.repository }}/actions/runs/${{ forgejo.run_number }}
+        run: bash .forgejo/scripts/close-bump-prs.sh opennutrition
