@@ -13,42 +13,6 @@
   modifications = inputs.nixpkgs-unstable.lib.composeExtensions (import ./bumps { inherit inputs; }) (final: prev: {
     # libsForQt5.sddm = nixpkgs-unstable.libsForQt5.sddm;
 
-    # moviepy 2.2.1's ffmpeg_reader tests fail against nixpkgs' current ffmpeg
-    # (OSError from the reader; 2026-12-26 nixpkgs-unstable). It only reaches
-    # us through kokoro -> ... -> wandb in herdr-voice-kokoro on sierra, which
-    # never touches video, so skip the suite. Drop once nixpkgs' builds again.
-    # devenv's nix (nixComponents_git) now builds against libgit2 2.0, whose
-    # renamed status API (GIT_STATUS_OPT_*, git_status_foreach_ext) nix 2.35's
-    # fetchers don't compile against. Build it on the regular libgit2, as in
-    # https://github.com/NixOS/nixpkgs/issues/606560; drop once that's fixed.
-    # workaround: devenv-libgit2
-    devenv = prev.devenv.override {
-      nixVersions = prev.nixVersions // {
-        nixComponents_git = prev.nixVersions.nixComponents_git.overrideScope (
-          _: _: { inherit (prev) libgit2; }
-        );
-      };
-    };
-
-    pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
-      (_: pyprev: {
-        moviepy = pyprev.moviepy.overridePythonAttrs { doCheck = false; }; # workaround: moviepy-tests
-
-        # nixpkgs PR 607160 (merged 2026-12-26, not yet in nixos-unstable):
-        # hid-parser pins flit_core < 4 but builds fine with 4.2. Needed for
-        # solaar on sierra. --replace-quiet so it turns into a no-op rather
-        # than a build failure once the channel has the fix; foreman's
-        # workaround-cleanup then removes it (lib/workarounds.nix).
-        # workaround: hid-parser-flit
-        hid-parser = pyprev.hid-parser.overridePythonAttrs (old: {
-          postPatch = (old.postPatch or "") + ''
-            substituteInPlace pyproject.toml \
-              --replace-quiet "'flit_core >=3.2,<4'" "'flit_core'"
-          '';
-        });
-      })
-    ];
-
     # gdal 3.13.1's zarr sharding test expects a `zarr.json.gmac` sidecar that
     # isn't produced in the `useMinimalFeatures = true` build (pulled in by
     # vtk -> freecad), so it fails with `assert None is not None` in

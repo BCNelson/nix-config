@@ -1,4 +1,4 @@
-{inputs, outputs, ...}: {
+{outputs, ...}: {
   # Voice calls with this machine's agents from the Android app. See the module
   # for what runs and why.
   imports = [outputs.homeModules.herdr-voice];
@@ -16,12 +16,6 @@
       url = "https://ollama.h.b.nel.family/v1";
       model = "gemma4:12b";
     };
-    # Speech to text stays here, on this GPU (the Vulkan build): with the
-    # model on romeo, small.en's ~0.5 GB is easily spared. Pinned to
-    # nixpkgs-last-good (flake.nix) while today's whisper-cpp-vulkan fails to
-    # build; drop the line once it does.
-    whisper.package = inputs.nixpkgs-last-good.legacyPackages.x86_64-linux.whisper-cpp-vulkan; # workaround: whisper-cpp-vulkan
-    #
     # Speech: Kokoro's af_sarah, picked by ear from Kokoro's and Piper's voices,
     # at 1.35x. Kokoro stays loaded on the CPU here: ~0.4 s for a short
     # sentence, ~0.8 s for a long one.

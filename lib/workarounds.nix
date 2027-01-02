@@ -28,52 +28,12 @@ in
     probe = pkgs.ollama-vulkan;
   };
 
-  whisper-cpp-vulkan = {
-    description = "herdr-voice's whisper.package pinned to nixpkgs-last-good, for the same llama.cpp/shaderc break as ollama-vulkan.";
-    files = [ "home-manager/bcnelson/_mixins/herdr/voice.nix" ];
-    undo = "Delete the whisper.package line (the module's default is pkgs.whisper-cpp-vulkan) and its comment; drop the now-unused inputs argument.";
-    check = "cache";
-    probe = pkgs.whisper-cpp-vulkan;
-  };
-
   absync = {
     description = "absync built from nixpkgs-last-good: an old crate in its Cargo.lock fails const-eval (E0080) on the newer rustc.";
     files = [ "home-manager/bcnelson/sierra.nix" ];
     undo = "Build it with pkgs.callPackage again instead of inputs.nixpkgs-last-good.legacyPackages.x86_64-linux.callPackage, and drop the pin comment.";
     check = "build";
     probe = pkgs.callPackage "${inputs.absync}/nix/package.nix" { };
-  };
-
-  devenv-libgit2 = {
-    description = "devenv's nix built against libgit2 1.x; nix 2.35's fetchers don't compile against libgit2 2.0 (nixpkgs issue 606560).";
-    files = [ "overlays/default.nix" ];
-    undo = "Delete the devenv override and its comment.";
-    check = "build";
-    probe = pkgs.devenv;
-  };
-
-  moviepy-tests = {
-    description = "moviepy's test suite skipped: its ffmpeg reader tests fail against nixpkgs' ffmpeg.";
-    files = [ "overlays/default.nix" ];
-    undo = "Delete the moviepy line (and its comment) from pythonPackagesExtensions.";
-    check = "cache";
-    probe = pkgs.python3Packages.moviepy;
-  };
-
-  hid-parser-flit = {
-    description = "hid-parser's flit_core < 4 bound relaxed (nixpkgs PR 607160, merged 2026-12-26).";
-    files = [ "overlays/default.nix" ];
-    undo = "Delete the hid-parser override and its comment from pythonPackagesExtensions; if that leaves the extension empty, delete pythonPackagesExtensions too.";
-    check = "cache";
-    probe = pkgs.python3Packages.hid-parser;
-  };
-
-  python-doc = {
-    description = "documentation.doc off in romeo's bwnelson container: python3.doc (the HTML manual) fails to build (nixpkgs issue 607229, fixed by PR 607275).";
-    files = [ "nixos/romeo/containers/bwnelson.nix" ];
-    undo = "Delete the documentation.doc.enable = false line and its comment.";
-    check = "cache";
-    probe = pkgs.python3.doc;
   };
 
   gam-pname = {
