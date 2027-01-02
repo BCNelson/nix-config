@@ -363,7 +363,14 @@ in
       # Mealie writes its log continuously; borg's "file changed while we
       # backed it up" is a warning (exit 1), which systemd counts as a failed
       # unit and SystemdUnitFailed alerted on. The archive was fine.
-      exclude = [ "/mnt/vault/data/level2/mealie/mealie.log" ];
+      # Immich's live Postgres files trip the same warning, and a file-by-file
+      # copy of a running cluster isn't a usable database anyway: borg keeps
+      # the dumps Immich writes to immich/photos/backups. (ZFS snapshots and
+      # syncoid still cover the cluster itself.)
+      exclude = [
+        "/mnt/vault/data/level2/mealie/mealie.log"
+        "/mnt/vault/data/level2/immich/database"
+      ];
       prune.keep = {
         within = "7d";
         daily = 7;
