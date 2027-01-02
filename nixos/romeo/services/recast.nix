@@ -24,7 +24,12 @@
     };
   };
   services.holyarrs.apiKeys.recast.scopes = [ "all" ];
-  services.silo.provision.apiKeys = [ "recast" ];
+  services.silo.provision = {
+    apiKeys = [ "recast" ];
+    # Silo shows a title's tags only to a profile, and the key's account (the
+    # owner silo-provision made, which nobody signs in to) had none.
+    profiles.nixos-provision.recast = { };
+  };
 
   systemd.services.recast = {
     # Both apps make their keys on start. The media folder is a ZFS-native
