@@ -83,6 +83,8 @@ pkgs: rec {
   silo-requests-holyarrs-test = pkgs.callPackage ./silo-holyarrs/nixos-test.nix {
     inherit holyarrs silo-server silo-requests-holyarrs;
   };
+  recast = pkgs.callPackage ./recast { };
+  recast-test = pkgs.callPackage ./recast/nixos-test.nix { inherit recast; };
   opennutrition-test = pkgs.callPackage ./opennutrition/nixos-test.nix { inherit opennutrition; };
   # openGym itself is nixpkgs' package (../overlays/bumps/opengym.nix until the
   # channel has it). `pkgs` here may lack our overlays, hence the fallback.

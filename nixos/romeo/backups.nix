@@ -133,12 +133,14 @@ in
         useTemplate = [ "common" ];
         recursive = true;
       };
+      # Two months, and no longer: a deleted or re-encoded original keeps its
+      # space until the last snapshot holding it goes (services/recast.nix).
       "trove/replaceable" = {
         hourly = 24;
-        daily = 31;
-        weekly = 8;
-        monthly = 6;
-        yearly = 1;
+        daily = 60;
+        weekly = 0;
+        monthly = 0;
+        yearly = 0;
         useTemplate = [ "common" ];
         recursive = true;
       };

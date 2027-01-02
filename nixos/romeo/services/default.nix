@@ -50,6 +50,7 @@ in {
     ./linkwarden.nix
     ./graphene-ota.nix
     ./silo.nix
+    ./recast.nix
     ./ytdl-sub.nix
     ./ytdl-sub-nebula.nix
     ./ytdl-sub-dropout.nix
