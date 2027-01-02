@@ -84,7 +84,7 @@ type daemon struct {
 }
 
 func newDaemon(cfg *Config, st *store) *daemon {
-	return &daemon{
+	d := &daemon{
 		cfg: cfg, store: st,
 		qbit:  qbit{newAPI(cfg.Qbittorrent.URL, nil)},
 		holy:  holyarrs{newAPI(cfg.Holyarrs.URL, keyHeader(cfg.Holyarrs.KeyFile, "X-Api-Key", ""))},
@@ -92,6 +92,10 @@ func newDaemon(cfg *Config, st *store) *daemon {
 		wake:  make(chan struct{}, 1),
 		later: map[string]time.Time{},
 	}
+	// Silo allows a key 20 requests a second (HTTP 429 above), and every round
+	// asks it about each title.
+	d.silo.every = 100 * time.Millisecond
+	return d
 }
 
 func (d *daemon) snapshot() Status {

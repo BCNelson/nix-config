@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,6 +20,65 @@ type api struct {
 	base   string
 	header func() (http.Header, error)
 	hc     *http.Client
+	// every is the least time between two requests; 0 doesn't pace.
+	every time.Duration
+	mu    sync.Mutex
+	next  time.Time
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// turn waits for this request's place in the pace.
+func (a *api) turn(ctx context.Context) error {
+	a.mu.Lock()
+	now := time.Now()
+	at := a.next
+	if at.Before(now) {
+		at = now
+	}
+	a.next = at.Add(a.every)
+	a.mu.Unlock()
+	return sleep(ctx, at.Sub(now))
+}
+
+// send does the request, and again when told to come back later.
+func (a *api) send(req *http.Request) (*http.Response, error) {
+	for try := 1; ; try++ {
+		if err := a.turn(req.Context()); err != nil {
+			return nil, err
+		}
+		if try > 1 && req.GetBody != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			req.Body = body
+		}
+		resp, err := a.hc.Do(req)
+		if err != nil || resp.StatusCode != http.StatusTooManyRequests || try == 5 {
+			return resp, err
+		}
+		resp.Body.Close()
+		wait, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+		if err != nil || wait < 1 {
+			wait = 1
+		}
+		if err := sleep(req.Context(), time.Duration(min(wait, 60))*time.Second); err != nil {
+			return nil, err
+		}
+	}
 }
 
 func newAPI(base string, header func() (http.Header, error)) *api {
@@ -53,7 +114,7 @@ func (a *api) do(ctx context.Context, method, path string, extra http.Header, bo
 	for k, v := range extra {
 		req.Header[http.CanonicalHeaderKey(k)] = v
 	}
-	resp, err := a.hc.Do(req)
+	resp, err := a.send(req)
 	if err != nil {
 		return err
 	}

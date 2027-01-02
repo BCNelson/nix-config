@@ -31,6 +31,8 @@ type world struct {
 	protected int
 	rescans   int
 	unknown   bool // HolyArrs doesn't know the file
+	busy      int  // this many requests are answered 429
+	scans     []string
 }
 
 func TestMain(m *testing.M) {
@@ -107,6 +109,12 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(path, "/holy") && r.Header.Get("X-Api-Key") != "k" {
 		http.Error(rw, "no", 401)
+		return
+	}
+	if w.busy > 0 {
+		w.busy--
+		rw.Header().Set("Retry-After", "1")
+		http.Error(rw, "slow down", 429)
 		return
 	}
 	switch {
@@ -195,6 +203,9 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		reply(m{"items": ss})
 	case path == "/silo/api/v2/scan":
+		var b struct{ Path string }
+		json.NewDecoder(r.Body).Decode(&b)
+		w.scans = append(w.scans, b.Path)
 		rw.WriteHeader(202)
 	default:
 		w.t.Errorf("unexpected request %s %s", r.Method, r.URL)
@@ -471,5 +482,22 @@ func TestUnknownToHolyarrs(t *testing.T) {
 	w.unknown = true
 	if err := w.d.encode(context.Background(), w.look().Queue[0]); err == nil {
 		t.Error("encoded a file HolyArrs doesn't know")
+	}
+}
+
+func TestRateLimited(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.busy = 2
+	start := time.Now()
+	if err := w.d.silo.scan(context.Background(), "/x"); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took < 2*time.Second || len(w.scans) != 1 || w.scans[0] != "/x" {
+		t.Errorf("took %s, scans %q", took, w.scans)
+	}
+	w.busy = 5
+	if err := w.d.silo.scan(context.Background(), "/x"); err == nil {
+		t.Error("gave up quietly")
 	}
 }
